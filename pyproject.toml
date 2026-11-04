@@ -9,7 +9,7 @@ name = "mini-ork"
 # attribute keeps the CLI, the ACP handshake and the distribution metadata in
 # lock-step (the hand-maintained copies had drifted before this).
 dynamic = ["version"]
-description = "Python framework facade for the mini-ork agent workflow runtime"
+description = "Python runtime for agent workflows: execution-anchored verification, multi-model dispatch, cost-governed routing"
 readme = "README.md"
 requires-python = ">=3.11"
 # jsonschema powers the behavioral oracle's deep (nested/typed) JSON-Schema
@@ -24,12 +24,17 @@ dependencies = ["PyYAML>=6.0", "jsonschema>=4.0"]
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Amir Khakshour" }]
-keywords = ["agents", "workflow", "orchestration", "multi-agent", "llm"]
+keywords = ["agents", "agent-workflows", "workflow", "orchestration", "multi-agent", "llm", "ai-agents", "code-generation", "verification", "cost-governance", "dispatch", "routing"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Software Development :: Libraries :: Application Frameworks",
+  "Topic :: Software Development :: Quality Assurance",
 ]
 
 [project.optional-dependencies]
@@ -96,14 +101,29 @@ full = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/SourceShift/mini-ork"
-Documentation = "https://github.com/SourceShift/mini-ork/tree/main/docs"
+Homepage = "https://miniork.dev/"
+Documentation = "https://docs.miniork.dev/"
+Repository = "https://github.com/SourceShift/mini-ork"
+Changelog = "https://github.com/SourceShift/mini-ork/blob/main/CHANGELOG.md"
+Issues = "https://github.com/SourceShift/mini-ork/issues"
 
 [project.scripts]
 mini-ork-python = "mini_ork.cli.facade:main"
 
 [tool.setuptools.packages.find]
 include = ["mini_ork*"]
+
+# setuptools ships `.py` files only unless a non-Python file is listed here —
+# and it drops them silently, so the code installs cleanly and then fails
+# opening a missing prompt or probe corpus. `.github/workflows/release.yml`
+# checks the built wheel for exactly these two paths.
+#
+# `mini_ork/web/static/` (the SPA bundle) is not listed on purpose: it is a
+# gitignored build artifact of `ui/`, absent from a clean checkout, so shipping
+# it would make two builds of the same tag differ.
+[tool.setuptools.package-data]
+"mini_ork.acp_orchestrator" = ["*.md"]
+"mini_ork.gates" = ["probes/*.json"]
 
 [tool.setuptools.dynamic]
 version = { attr = "mini_ork.version.__version__" }

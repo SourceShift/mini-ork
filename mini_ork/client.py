@@ -31,7 +31,14 @@ class MiniOrk:
         home: Path | str | None = None,
         db: Path | str | None = None,
     ) -> None:
-        self.root = Path(root or Path(__file__).resolve().parents[1]).resolve()
+        # Explicit argument, then the run-context contract, then the checkout
+        # this module was imported from. The last resort is only correct for a
+        # source checkout: a PyPI install lands in site-packages, which has no
+        # `bin/mini-ork`, so `_cli_command` refuses there with a message that
+        # names the two ways to point at a real checkout.
+        self.root = Path(
+            root or os.environ.get("MINI_ORK_ROOT") or Path(__file__).resolve().parents[1]
+        ).resolve()
         self.home = Path(home).resolve() if home else None
         self.db = Path(db).resolve() if db else None
 
@@ -43,7 +50,14 @@ class MiniOrk:
         deps are importable (it imported this module), so pin sys.executable
         instead of trusting whatever PATH's `python3` resolves to.
         """
-        return [sys.executable, str(self.root / "bin" / "mini-ork"), *args]
+        launcher = self.root / "bin" / "mini-ork"
+        if not launcher.is_file():
+            raise MiniOrkError(
+                f"the mini-ork runner is not at {launcher}. A pip/PyPI install "
+                "ships the importable primitives only; pass root=<mini-ork "
+                "checkout> or set MINI_ORK_ROOT to one."
+            )
+        return [sys.executable, str(launcher), *args]
 
     def run(self, request: RunRequest) -> RunResult:
         cwd = Path(request.cwd or Path.cwd()).resolve()

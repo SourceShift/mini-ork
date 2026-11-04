@@ -70,8 +70,12 @@ jobs:
           python -m build
 
       # Verify the built artifact carries the tag's version, so a stale build
-      # backend or a caching surprise cannot publish a mislabelled wheel.
-      - name: Verify the built artifact's version
+      # backend or a caching surprise cannot publish a mislabelled wheel — and
+      # that it still carries its runtime data. setuptools ships `.py` files
+      # only unless `[tool.setuptools.package-data]` lists the rest, and it
+      # drops them silently: the failure mode is a wheel that installs and then
+      # raises FileNotFoundError from the ACP harness or the gate fuzzer.
+      - name: Verify the built artifact's version and package data
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -86,7 +90,29 @@ jobs:
           if f"-{expected}-" not in name:
               raise SystemExit(f"wheel {name} does not carry version {expected}")
           print(f"wheel {name} carries version {expected}")
+
+          # The SPA bundle under mini_ork/web/static is a gitignored build
+          # artifact of ui/ and is deliberately not shipped: two builds of the
+          # same tag must produce the same wheel.
+          required = {
+              "mini_ork/acp_orchestrator/prompt.md",
+              "mini_ork/gates/probes/artifact_contract_probes.json",
+          }
+          names = set(zipfile.ZipFile(whl[0]).namelist())
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"wheel is missing package data: {missing}")
+          print(f"wheel carries package data ({len(names)} entries)")
           PY
+
+      # Uploaded so the PyPI job publishes the exact bytes this job attached to
+      # the GitHub release, not a second build that could differ.
+      - name: Upload dist
+        uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
 
       - name: Create GitHub release
         env:
@@ -95,3 +121,48 @@ jobs:
           gh release create "${{ github.ref_name }}" \
             --generate-notes \
             dist/*.tar.gz dist/*.whl
+
+  # Trusted Publishing: GitHub mints a short-lived OIDC token and PyPI swaps it
+  # for an upload credential scoped to this repository, workflow and
+  # environment. Nothing long-lived is stored in the repo or in Actions
+  # secrets, and a stolen checkout is not a stolen publish credential.
+  #
+  # One-time setup on PyPI (Account → Publishing): owner `SourceShift`,
+  # repository `mini-ork`, workflow `release.yml`, environment `pypi`.
+  # The operator runbook is docs/operator/pypi-publish.md.
+  publish-pypi:
+    name: publish to PyPI
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/mini-ork
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # `twine check` validates the long description renders and the metadata
+      # parses before anything reaches an index that cannot be edited.
+      - name: Check metadata
+        run: |
+          python -m pip install --upgrade twine
+          python -m twine check --strict dist/*
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # A re-run of the same tag must fail rather than overwrite: PyPI
+          # cannot replace a file, so a silent "already exists" would hide a
+          # release that differs from what the tag names.
+          skip-existing: false

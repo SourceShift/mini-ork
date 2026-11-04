@@ -69,6 +69,29 @@ mini-ork version        # open a new terminal if PATH changed
 ([`SourceShift/mini-ork-ui`](https://github.com/SourceShift/mini-ork-ui)). The Python
 runtime does not need it; see [docs/UI.md](docs/UI.md) to build the IDE.
 
+### Install as a Python package
+
+The same runtime is published to [PyPI](https://pypi.org/project/mini-ork/) for
+applications that want to *embed* mini-ork rather than run it:
+
+~~~bash
+pip install mini-ork          # or: uv add mini-ork
+~~~
+
+That gives you the in-process primitives — `Crucible` (execution-anchored
+verification), `dispatch_model` (heterogeneous model dispatch), `memory` and
+`router` — plus the typed spec objects, the extension registries, and a
+`mini-ork-python` entry point that prints the package version as a smoke check.
+
+It does **not** give you a runner. `recipes/`, `schemas/`, `config/`, `bin/mini-ork`
+and the installer live in the checkout, and the `MiniOrk` orchestrator shells out
+to `bin/mini-ork` — so it needs `root=` (or `MINI_ORK_ROOT`) pointing at a
+checkout. For the full system, use the installer above.
+
+See [docs/PYTHON-SDK.md](docs/PYTHON-SDK.md) for both layers, and
+[docs/operator/pypi-publish.md](docs/operator/pypi-publish.md) for how a release
+reaches PyPI.
+
 ## First run: `mini-ork onboard`
 
 One command takes a fresh machine to a workspace you can run a recipe in. It never
