@@ -64,6 +64,10 @@ def make_boxd_fake(rec):
     module.ConflictError = ConflictError
 
     class Machines:
+        def __init__(self):
+            self.files = Files()
+            self.proxies = Proxies()
+
         def create(self, name, *, image=None, from_snapshot=None, org=None,
                    env=None, isolated=False, labels=None, vcpu=None,
                    memory=None, disk=None, delete_after=None, region=None):
@@ -144,8 +148,6 @@ def make_boxd_fake(rec):
             rec["clients"].append({"api_key": api_key, "token": token,
                                    "base_url": base_url, "region": region})
             self.machines = Machines()
-            self.files = Files()
-            self.proxies = Proxies()
 
     module.Boxd = Boxd
     return module
@@ -436,6 +438,17 @@ def test_find_run_sandbox_skips_dead_machines(monkeypatch):
                                 "mo-node": node_label("implementer:0")}
     rec["list_result"] = [deleted, failed]
     assert provider.find_run_sandbox(run_id="run-find", env=env) is None
+
+
+def test_fake_client_mirrors_the_real_shape_no_top_level_files_or_proxies():
+    rec = new_rec()
+    client = make_boxd_fake(rec).Boxd(api_key="bxd-shape")
+    with pytest.raises(AttributeError):
+        client.files
+    with pytest.raises(AttributeError):
+        client.proxies
+    assert client.machines.files is not None
+    assert client.machines.proxies is not None
 
 
 def test_handle_home_files_and_proxy_conflict(monkeypatch):

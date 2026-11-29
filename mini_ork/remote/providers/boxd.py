@@ -236,12 +236,12 @@ class _BoxdMachine:
 
     def upload(self, data: bytes, path: str) -> None:
         try:
-            self._client.files.upload(self.id, path, data)
+            self._client.machines.files.upload(self.id, path, data)
         except Exception as exc:  # noqa: BLE001
             raise _unavailable(f"upload {path}", exc) from exc
 
     def download(self, path: str) -> bytes:
-        return bytes(self._client.files.download(self.id, path))
+        return bytes(self._client.machines.files.download(self.id, path))
 
     def run(self, command: str, *, timeout: int) -> tuple[int, str]:
         # boxd's exec RAISES on a timeout and loses the partial output, so wrap
@@ -262,7 +262,7 @@ class _BoxdMachine:
             raise ProviderUnavailableError(f"boxd: node-agent start exited {rc}: {out[-500:]}")
 
     def endpoint(self, port: int) -> tuple[str, dict[str, str]]:
-        proxies = self._client.proxies
+        proxies = self._client.machines.proxies
         try:
             proxies.create(self.name, "agent", port)
         except Exception as exc:  # noqa: BLE001
