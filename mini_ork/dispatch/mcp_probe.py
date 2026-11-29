@@ -203,8 +203,10 @@ def probe_server(
 
     ``argv_or_entry`` is either an argv list (starting with the executable) or a
     CLI-shaped registry entry (``command``/``args``/``env``). Returns a dict with
-    ``serverInfo``, ``tools`` (name and description) and, when ``call`` is given,
-    the raw ``tools/call`` result under ``call``.
+    ``serverInfo``, ``tools`` (each listed tool as the full definition the server
+    sent — name, description, ``inputSchema`` and anything else — so the
+    tool-poisoning scan can walk nested schema strings) and, when ``call`` is
+    given, the raw ``tools/call`` result under ``call``.
 
     Raises ``McpProbeError`` when the server is not stdio, cannot be spawned, or
     fails the handshake; ``exit_code`` carries 2 for configuration errors and
@@ -273,7 +275,13 @@ def probe_server(
     return {
         "serverInfo": server_info,
         "tools": [
-            {"name": str(tool.get("name")), "description": str(tool.get("description") or "")}
+            # Keep the whole definition so the scan can walk nested schema
+            # strings, but coerce the top-level name/description to text: a
+            # poisoner that ships them as non-strings (``"description": ["…"]``)
+            # must still be scanned, not skipped by the scanner's str checks.
+            {**tool,
+             "name": str(tool.get("name")),
+             "description": str(tool.get("description") or "")}
             for tool in tools
             if isinstance(tool, dict)
         ],
