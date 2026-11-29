@@ -8,12 +8,14 @@ needed; the declared seams (``_connect``, ``_import_psycopg`` and
 ``mini_ork.stores.migrate.init_db``. The live test runs only when
 ``MINI_ORK_TEST_PG_DSN`` is set.
 """
+import calendar
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import stat
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -322,6 +324,39 @@ def json_keys(obj):
     return keys
 
 
+def state_of(home):
+    return json.loads((Path(home) / "pg-mirror-state.json").read_text(encoding="utf-8"))
+
+
+def watermark_of(home, table="task_runs"):
+    for entry in state_of(home).get("targets", {}).values():
+        if isinstance(entry, dict):
+            item = entry.get("tables", {}).get(table)
+            if item is not None:
+                return item.get("watermark")
+    return None
+
+
+def upsert_ids(conn, table):
+    return {row[1] for row in upsert_rows(conn, table) if len(row) > 1}
+
+
+def epoch(text):
+    """The UTC epoch SQLite's ``strftime('%s', text)`` returns for ``text``."""
+    return calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M:%S"))
+
+
+def _untyped_db(home, rows):
+    """A ``task_runs`` whose ``updated_at`` has no affinity, so ints stay ints."""
+    db = sqlite3.connect(str(Path(home) / "state.db"))
+    db.execute(
+        "create table if not exists task_runs "
+        "(id integer primary key, updated_at, payload text)")
+    db.executemany("insert into task_runs values (?, ?, ?)", rows)
+    db.commit()
+    db.close()
+
+
 # ── Done When 1: tables, keys, type mapping, every row ─────────────────────
 
 
@@ -360,23 +395,39 @@ def test_upserts_every_row_and_stores_watermarks(home, monkeypatch, capsys):
 # ── Done When 2: home id ────────────────────────────────────────────────────
 
 
-def test_home_id_default_sha256_truncated_and_override(home, monkeypatch, capsys):
+def test_home_id_random_persisted_and_override(home, monkeypatch, capsys):
+    """The default id is a random uuid, not the path hash; it persists, and an
+    explicit ``--home-id`` overrides for one run without replacing it."""
     make_db(home)
+    state_file = Path(home) / "pg-mirror-state.json"
+
     conn = FakeConn()
     patch_seams(monkeypatch, conn=conn, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
     rc, text, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
     assert rc == 0, text
-    expected = hashlib.sha256(str(Path(home).resolve()).encode("utf-8")).hexdigest()[:16]
-    assert expected in flat_values(upsert_rows(conn, "mo_task_runs"))
+    first_id = json.loads(state_file.read_text(encoding="utf-8"))["home_id"]
+    path_hash = hashlib.sha256(
+        str(Path(home).resolve()).encode("utf-8")).hexdigest()[:16]
+    assert re.fullmatch(r"[0-9a-f]{16}", first_id), first_id
+    assert first_id != path_hash, "the id must not be derived from the path"
+    assert first_id in flat_values(upsert_rows(conn, "mo_task_runs"))
 
     conn2 = FakeConn()
     patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
-    rc2, text2, _ = invoke(
-        ["--tables", "task_runs", "--home-id", "team-home-7"], monkeypatch, capsys)
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
     assert rc2 == 0, text2
-    values = flat_values(upsert_rows(conn2, "mo_task_runs"))
+    assert f"home id {first_id} ->" in text2, "the id must persist across runs"
+
+    conn3 = FakeConn()
+    patch_seams(monkeypatch, conn=conn3, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc3, text3, _ = invoke(
+        ["--tables", "task_runs", "--home-id", "team-home-7"], monkeypatch, capsys)
+    assert rc3 == 0, text3
+    values = flat_values(upsert_rows(conn3, "mo_task_runs"))
     assert "team-home-7" in values
-    assert expected not in values
+    assert first_id not in values
+    # An override is not the first id, so it is not persisted.
+    assert json.loads(state_file.read_text(encoding="utf-8"))["home_id"] == first_id
 
 
 # ── Done When 3: incremental watermark ──────────────────────────────────────
@@ -416,11 +467,12 @@ def test_second_run_no_upserts_and_changed_row_only(home, monkeypatch, capsys):
     assert "r2" in flat_values(rows)
 
 
-def test_mixed_type_updated_at_does_not_crash_the_watermark(home, monkeypatch, capsys):
+def test_mixed_type_updated_at_uses_one_normalized_key(home, monkeypatch, capsys):
     """A live state.db held 2,087 integer updated_at values beside 2 text
     timestamps in task_runs; max() over the mix raised TypeError and failed the
-    table. The watermark keeps to one comparable kind; every row still lands,
-    and the text rows are simply re-sent on the next run."""
+    table. One SQL-normalized integer key orders them all: the parseable text
+    row sets the watermark, while rows whose text is not a date normalize to
+    NULL and are re-sent every run (the upsert absorbs them)."""
     make_db(home, node_attempts=False)
     db = sqlite3.connect(str(Path(home) / "state.db"))
     db.execute("UPDATE task_runs SET updated_at = 1795000000 WHERE id = 'r1'")
@@ -435,13 +487,228 @@ def test_mixed_type_updated_at_does_not_crash_the_watermark(home, monkeypatch, c
     assert rc1 == 0, text1
     assert "TypeError" not in text1
     assert len(upsert_rows(conn1, "mo_task_runs")) == 3
+    state = json.loads((Path(home) / "pg-mirror-state.json").read_text(encoding="utf-8"))
+    watermark = state["targets"]["pg.example.invalid:5432/teamdb"]["tables"][
+        "task_runs"]["watermark"]
+    assert isinstance(watermark, int) and not isinstance(watermark, bool)
 
     conn2 = FakeConn()
     patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
     rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
     assert rc2 == 0, text2
-    rows = upsert_rows(conn2, "mo_task_runs")
-    assert "r1" not in flat_values(rows) and "r2" not in flat_values(rows)
+    values = flat_values(upsert_rows(conn2, "mo_task_runs"))
+    # '1795000000' in a TEXT column is not a date: NULL key, re-sent, hidden
+    # from nothing. The parseable row at the watermark is unchanged: skipped.
+    assert "r1" in values and "r2" in values
+    assert "r3" not in values
+
+
+# ── Review fixes: normalized integer watermark key ─────────────────────────
+
+
+def test_text_first_then_a_later_integer_row_is_still_mirrored(home, monkeypatch, capsys):
+    """DW1: a text watermark must not hide later integer rows.
+
+    The table starts with two text timestamps, so the first run's watermark is
+    a text-derived integer. A row inserted afterwards with an integer
+    ``updated_at`` newer than everything must still be selected on run 2.
+    """
+    _untyped_db(home, [
+        (1, "2026-05-30 12:00:00", "a"),
+        (2, "2026-06-01 00:00:00", "b"),
+    ])
+    conn1 = FakeConn()
+    patch_seams(monkeypatch, conn=conn1, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc1, text1, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc1 == 0, text1
+    assert upsert_ids(conn1, "mo_task_runs") == {1, 2}
+    watermark = watermark_of(home)
+    assert isinstance(watermark, int) and not isinstance(watermark, bool)
+    assert watermark == epoch("2026-06-01 00:00:00")
+
+    newer = watermark + 3600
+    _untyped_db(home, [(3, newer, "c")])
+    conn2 = FakeConn()
+    patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc2 == 0, text2
+    assert upsert_ids(conn2, "mo_task_runs") == {3}
+    assert watermark_of(home) == newer
+
+
+def test_unparseable_updated_at_is_resent_and_blocks_nothing(home, monkeypatch, capsys):
+    """DW2: a NULL-key row is re-sent every run and never hides later rows."""
+    _untyped_db(home, [
+        (1, "not a date", "a"),
+        (2, "2026-03-01 00:00:01", "b"),
+    ])
+    conn1 = FakeConn()
+    patch_seams(monkeypatch, conn=conn1, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc1, text1, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc1 == 0, text1
+    assert upsert_ids(conn1, "mo_task_runs") == {1, 2}
+
+    conn2 = FakeConn()
+    patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc2 == 0, text2
+    assert upsert_ids(conn2, "mo_task_runs") == {1}
+
+    _untyped_db(home, [(3, "2026-04-01 00:00:01", "c")])
+    conn3 = FakeConn()
+    patch_seams(monkeypatch, conn=conn3, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc3, text3, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc3 == 0, text3
+    assert upsert_ids(conn3, "mo_task_runs") == {1, 3}
+
+
+def test_real_shape_ints_plus_one_text_row(home, monkeypatch, capsys):
+    """DW3: 3 integer rows plus one 'YYYY-MM-DD HH:MM:SS' row all land in run 1;
+    run 2 re-sends nothing older than the watermark."""
+    text_when = "2026-12-31 23:59:59"
+    _untyped_db(home, [
+        (1, 1760000000, "a"),
+        (2, 1760000100, "b"),
+        (3, 1760000200, "c"),
+        (4, text_when, "d"),
+    ])
+    conn1 = FakeConn()
+    patch_seams(monkeypatch, conn=conn1, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc1, text1, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc1 == 0, text1
+    assert upsert_ids(conn1, "mo_task_runs") == {1, 2, 3, 4}
+    watermark = watermark_of(home)
+    assert isinstance(watermark, int) and not isinstance(watermark, bool)
+    assert watermark == epoch(text_when)
+
+    conn2 = FakeConn()
+    patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc2 == 0, text2
+    assert upsert_rows(conn2, "mo_task_runs") == []
+
+
+def _write_task_runs_state(home, watermark):
+    state = {
+        "home_id": "0123456789abcdef",
+        "targets": {pg_mirror.describe_dsn(TEST_DSN): {"tables": {"task_runs": {
+            "watermark": watermark,
+            "watermark_column": "updated_at",
+            "columns": ["id", "updated_at", "payload"],
+            "postgres_table": "mo_task_runs",
+            "sent_at_watermark": {},
+        }}}},
+    }
+    (Path(home) / "pg-mirror-state.json").write_text(
+        json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def test_legacy_text_watermark_state_migrates_without_crashing(home, monkeypatch, capsys):
+    """DW4: an old state file's text watermark is normalized on load."""
+    legacy_text = "2026-01-02 00:00:01"
+    legacy_epoch = epoch(legacy_text)
+    _untyped_db(home, [
+        (1, "2026-01-01 00:00:01", "below"),
+        (2, "2026-01-03 00:00:01", "above"),
+        (3, legacy_epoch + 100000, "above-int"),
+    ])
+    _write_task_runs_state(home, legacy_text)
+
+    conn = FakeConn()
+    patch_seams(monkeypatch, conn=conn, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc, text, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc == 0, text
+    assert upsert_ids(conn, "mo_task_runs") == {2, 3}
+    after = watermark_of(home)
+    assert isinstance(after, int) and not isinstance(after, bool)
+    assert after == legacy_epoch + 100000
+
+
+def test_legacy_unparseable_watermark_restarts_that_table(home, monkeypatch, capsys):
+    """DW4: a text watermark that converts to NULL restarts the table, once."""
+    _untyped_db(home, [
+        (1, "2026-01-01 00:00:01", "a"),
+        (2, "2026-01-03 00:00:01", "b"),
+    ])
+    _write_task_runs_state(home, "01/02/2026 12:00")
+
+    conn = FakeConn()
+    patch_seams(monkeypatch, conn=conn, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc, text, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc == 0, text
+    assert upsert_ids(conn, "mo_task_runs") == {1, 2}
+    assert isinstance(watermark_of(home), int)
+
+
+# ── Review fixes: a unique per-home id ─────────────────────────────────────
+
+
+def test_same_path_with_a_fresh_state_file_gets_a_new_home_id(home, monkeypatch, capsys):
+    """DW5: two machines at one path must not share one Postgres partition."""
+    make_db(home)
+    state_file = Path(home) / "pg-mirror-state.json"
+
+    conn1 = FakeConn()
+    patch_seams(monkeypatch, conn=conn1, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc1, text1, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc1 == 0, text1
+    first = state_of(home)["home_id"]
+
+    state_file.unlink()          # a second machine initializing the same path
+    conn2 = FakeConn()
+    patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc2 == 0, text2
+    second = state_of(home)["home_id"]
+
+    assert first != second
+    assert re.fullmatch(r"[0-9a-f]{16}", first)
+    assert re.fullmatch(r"[0-9a-f]{16}", second)
+
+
+def test_legacy_path_hash_state_gets_a_new_id_and_one_notice(home, monkeypatch, capsys):
+    """DW5: an old path-hash id is kept as legacy_home_id and noticed once."""
+    make_db(home)
+    legacy = hashlib.sha256(
+        str(Path(home).resolve()).encode("utf-8")).hexdigest()[:16]
+    (Path(home) / "pg-mirror-state.json").write_text(
+        json.dumps({"home_id": legacy, "targets": {}}, indent=2) + "\n",
+        encoding="utf-8")
+
+    conn = FakeConn()
+    patch_seams(monkeypatch, conn=conn, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc, text, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc == 0, text
+    state = state_of(home)
+    assert re.fullmatch(r"[0-9a-f]{16}", state["home_id"])
+    assert state["home_id"] != legacy
+    assert state["legacy_home_id"] == legacy
+
+    extras = [
+        line for line in text.splitlines()
+        if line.strip() and not (
+            line.startswith("home id ") or line.startswith("  task_runs"))
+    ]
+    assert len(extras) == 1, text
+    assert "not rewritten" in extras[0]
+
+
+def test_explicit_home_id_on_first_use_is_persisted(home, monkeypatch, capsys):
+    """DW5: --home-id X on first use is persisted and reused afterwards."""
+    make_db(home)
+    conn = FakeConn()
+    patch_seams(monkeypatch, conn=conn, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc, text, _ = invoke(
+        ["--tables", "task_runs", "--home-id", "custom-id-123"], monkeypatch, capsys)
+    assert rc == 0, text
+    assert "home id custom-id-123 ->" in text
+    assert state_of(home)["home_id"] == "custom-id-123"
+
+    conn2 = FakeConn()
+    patch_seams(monkeypatch, conn=conn2, vault=FakeVaultEnv({"MINI_ORK_PG_DSN": TEST_DSN}))
+    rc2, text2, _ = invoke(["--tables", "task_runs"], monkeypatch, capsys)
+    assert rc2 == 0, text2
+    assert "home id custom-id-123 ->" in text2
 
 
 # ── Done When 4: no declared PK -> _rowid ──────────────────────────────────

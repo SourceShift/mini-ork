@@ -29,15 +29,25 @@ Design points that matter:
   to ``text`` (``ALTER COLUMN ... TYPE ... USING``) before that batch inserts.
   A column created from NULL-only or empty data therefore still accepts a
   text id on a later run instead of failing every time.
-* **Incremental.** A table with ``updated_at`` uses it as its watermark and
-  re-reads ``>=`` the watermark (skipping keys whose row content is
-  unchanged), so writes landing in the same second as the previous run are
-  not lost. Other tables use the SQLite ``rowid``. Rows are upserted
-  (``INSERT ... ON CONFLICT ... DO UPDATE``) in batches of 500, and the
-  watermark advances after each batch commit rather than once per table.
+* **Incremental, on a normalized key.** SQLite does not enforce column types,
+  so a live ``updated_at`` can hold integers *and* text in one table and the
+  two cannot be ordered against each other. The incremental query therefore
+  selects and orders by one integer key computed in SQL —
+  ``CASE typeof(updated_at) WHEN 'integer' THEN updated_at WHEN 'real' THEN
+  CAST(updated_at AS INTEGER) WHEN 'text' THEN CAST(strftime('%s',
+  updated_at) AS INTEGER) ELSE NULL END`` — and re-reads ``key >= watermark OR
+  key IS NULL``. Rows whose key is NULL (unparseable text, SQL NULL) are
+  re-sent every run and absorbed by the idempotent upsert, so they can never
+  hide later rows; rows at the watermark are skipped when their content is
+  unchanged, so same-second writes are still picked up. Other tables use the
+  SQLite ``rowid``. Rows are upserted (``INSERT ... ON CONFLICT ... DO
+  UPDATE``) in batches of 500, and the watermark advances after each batch
+  commit rather than once per table.
 * **Watermarks** live in ``<home>/pg-mirror-state.json`` (mode 0600, written
   atomically) keyed by home id *and* target (``host[:port]/dbname``), so
-  pointing a home at a different Postgres starts a fresh full copy.
+  pointing a home at a different Postgres starts a fresh full copy. The same
+  file holds the home's own id: a random ``uuid4().hex[:16]`` generated on
+  first use, never derived from the path or hostname.
 * **Secrets.** The DSN never comes from argv: ``--dsn-env`` names an environment
   / vault key resolved through :func:`_vault_env`. It never appears in output,
   logs or raised errors — only host and database name are described.
@@ -51,6 +61,8 @@ import hashlib
 import json
 import os
 import re
+import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -200,10 +212,30 @@ def describe_dsn(dsn: str) -> str:
     return f"{host}/{dbname}"
 
 
-def default_home_id(home: str | os.PathLike) -> str:
-    """sha256 of the resolved home path, truncated to 16 hex."""
+def _path_home_id(home: str | os.PathLike) -> str:
+    """The id the *previous* version derived: sha256 of the resolved path.
+
+    Kept only to recognise a state file written by that version, so its id can
+    be preserved as ``legacy_home_id`` rather than silently reused.
+    """
     resolved = str(Path(home).resolve()).encode("utf-8")
     return hashlib.sha256(resolved).hexdigest()[:16]
+
+
+def default_home_id(home: str | os.PathLike) -> str:
+    """This home's id: its persisted random id, or a fresh one on first use.
+
+    The id is ``uuid4().hex[:16]``, never derived from the path or hostname:
+    two machines that both keep state under ``/home/dev/.mini-ork`` must not
+    share one Postgres partition. A state file written by the previous version
+    still carries its path-hash id; that is not reused (the mirror migrates it
+    to a random id and keeps the old one as ``legacy_home_id``).
+    """
+    state = _load_raw_state(home)
+    stored = state.get("home_id")
+    if isinstance(stored, str) and stored and stored != _path_home_id(home):
+        return stored
+    return uuid.uuid4().hex[:16]
 
 
 def _read_tier(home: str | os.PathLike) -> str:
@@ -511,6 +543,48 @@ def _fingerprint(values: list) -> str:
     return hashlib.sha256(repr(tuple(values)).encode("utf-8", "backslashreplace")).hexdigest()
 
 
+def _updated_at_key_sql() -> str:
+    """One integer watermark key from a mixed-kind ``updated_at`` column.
+
+    SQLite sorts TEXT above INTEGER, so comparing raw values lets a text
+    watermark hide every later integer row. Normalizing here — the same
+    expression in the SELECT, WHERE and ORDER BY — makes the watermark a
+    single comparable integer. Text SQLite cannot parse (and SQL NULL)
+    becomes NULL; those rows are selected on every run instead of hidden.
+    """
+    col = _q("updated_at")
+    return (
+        f"case typeof({col}) "
+        f"when 'integer' then {col} "
+        f"when 'real' then cast({col} as integer) "
+        f"when 'text' then cast(strftime('%s', {col}) as integer) "
+        f"else null end"
+    )
+
+
+def _normalize_watermark(sqlite_conn, value):
+    """Convert a stored watermark to the normalized integer key (or None).
+
+    A state file written by the previous version can hold a text (or float)
+    ``updated_at`` watermark; the same SQLite normalization the query uses
+    converts it, so an old file continues instead of crashing. A text shape
+    ``strftime`` cannot parse yields NULL: that table restarts from the
+    beginning and re-sends everything once, which the upsert absorbs.
+    """
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        row = sqlite_conn.execute(
+            "select cast(strftime('%s', ?) as integer)", (value,)
+        ).fetchone()
+        return row[0] if row else None
+    return None
+
+
 def _iter_source_rows(
     sqlite_conn,
     table: str,
@@ -524,13 +598,16 @@ def _iter_source_rows(
     sent_map: dict,
     home_id: str,
 ):
-    """Stream ``(bound_params, key_token, fingerprint, watermark_value)``.
+    """Stream ``(bound_params, key_token, fingerprint, watermark_key)``.
 
     Rows are read lazily from the SQLite cursor, so a large table is never
-    materialised in memory. With ``updated_at`` the query re-reads ``>=`` the
-    watermark; keys already sent at that value with an unchanged fingerprint
-    are skipped, so a no-change run emits no upserts while a row updated in
-    the same second is still picked up.
+    materialised in memory. With ``updated_at`` the query re-reads the rows
+    whose normalized key is ``>=`` the watermark *or* NULL (unparseable text,
+    SQL NULL), ordered by that key; keys already sent at the watermark with an
+    unchanged fingerprint are skipped, so a no-change run emits no upserts
+    while a row updated in the same second is still picked up. The value bound
+    for Postgres remains the original column value; only selection uses the
+    normalized key.
 
     The cursor stays open across each Postgres batch commit and state fsync —
     that is what keeps the copy streaming without re-reading rows. In WAL mode
@@ -539,14 +616,19 @@ def _iter_source_rows(
     or after the watermark, so the window is the new rows, not the table.
     """
     selected = (["rowid"] if need_rowid else []) + [_q(name) for name in names]
+    key_expr = _updated_at_key_sql() if has_updated else None
+    if has_updated:
+        selected.append(f"{key_expr} as _mirror_key")
     sql = f"select {', '.join(selected)} from {_q(table)}"
     params: list = []
     if watermark is not None:
-        sql += " where updated_at >= ?" if has_updated else " where rowid > ?"
+        if has_updated:
+            sql += f" where ({key_expr}) >= ? or ({key_expr}) is null"
+        else:
+            sql += " where rowid > ?"
         params.append(watermark)
-    sql += " order by updated_at" if has_updated else " order by rowid"
+    sql += f" order by ({key_expr})" if has_updated else " order by rowid"
 
-    updated_index = names.index("updated_at") if has_updated else None
     pk_indices = [names.index(name) for name in pk_cols]
 
     cursor = sqlite_conn.execute(sql, params)
@@ -557,8 +639,8 @@ def _iter_source_rows(
             if need_rowid:
                 rowid = raw_row[0]
                 offset = 1
-            values = list(raw_row[offset:])
-            candidate = values[updated_index] if updated_index is not None else rowid
+            values = list(raw_row[offset:offset + len(names)])
+            candidate = raw_row[offset + len(names)] if has_updated else rowid
             if use_rowid_key:
                 key_values: tuple = (rowid,)
             else:
@@ -614,60 +696,84 @@ def _state_path(home: str | os.PathLike) -> Path:
     return Path(home) / STATE_FILENAME
 
 
-def _load_state(home: str | os.PathLike, home_id: str) -> dict:
-    """Load this home's watermarks for *every* target (``host[:port]/dbname``).
+def _load_raw_state(home: str | os.PathLike) -> dict:
+    """The state file as a mapping (``{}`` when absent, unreadable or corrupt).
 
-    All targets are kept: a run updates only the one it mirrors to, so
-    alternating between two Postgres targets must not erase the other's
-    watermarks (which would re-copy every row on the next alternation).
+    A corrupt/unreadable watermark file costs one safe re-mirror; upserts are
+    idempotent, and starting from scratch cannot lose data. Only well-shaped
+    target entries are kept, so an old or hand-edited file can never crash a
+    run; every target's watermarks survive, so alternating between two
+    Postgres targets does not re-copy rows.
     """
     path = _state_path(home)
-    state: dict = {"home_id": home_id, "targets": {}}
     if not path.is_file():
-        return state
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        # A corrupt/unreadable watermark file costs one safe re-mirror; upserts
-        # are idempotent, and starting from scratch cannot lose data.
-        return state
+        return {}
     if not isinstance(data, dict):
-        return state
-    if data.get("home_id") not in (None, home_id):
-        # A different home id must not inherit another id's watermarks.
-        return state
+        return {}
     targets = data.get("targets")
-    if not isinstance(targets, dict):
-        return state
-    for name, entry in targets.items():
-        if isinstance(entry, dict) and isinstance(entry.get("tables"), dict):
-            state["targets"][str(name)] = {"tables": entry["tables"]}
-    return state
+    clean: dict = {}
+    if isinstance(targets, dict):
+        for name, entry in targets.items():
+            if isinstance(entry, dict) and isinstance(entry.get("tables"), dict):
+                clean[str(name)] = {"tables": entry["tables"]}
+    data["targets"] = clean
+    return data
 
 
-def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+def _notify_legacy_home_id(legacy: str, home_id: str) -> None:
+    """One line: the path-hash id was retired, and old rows are not rewritten."""
+    sys.stderr.write(
+        f"mini-ork db-mirror: home id {home_id} replaces the path-derived "
+        f"{legacy}; rows mirrored under it are not rewritten\n"
+    )
 
 
-def _watermark_candidates(values: list, current) -> list:
-    """The batch's watermark values that are comparable with ``current``.
+def _resolve_home_id(
+    home: str | os.PathLike, requested: str
+) -> tuple[str, dict, bool]:
+    """Resolve the id this run mirrors under; persist it only when allowed.
 
-    SQLite does not enforce a declared column type, so a live ``updated_at``
-    column can hold integers *and* text in one table (seen in a real state.db:
-    2,087 epoch ints beside 2 ``'YYYY-MM-DD HH:MM:SS'`` strings), and Python
-    cannot order the two. The watermark therefore keeps to one kind: the kind
-    of the current watermark, else numbers when the batch has any, else
-    strings. Rows of the other kind are still copied; SQLite sorts TEXT above
-    INTEGER, so they are re-selected each run and the idempotent upsert
-    absorbs them.
+    Returns ``(home_id, state, persist)``. ``state`` keeps every target's
+    watermarks (so alternating between two Postgres targets does not re-copy).
+    ``persist`` is False for an explicit ``--home-id`` on a home that already
+    has an id: the override is used for this run, but the stored id and the
+    watermarks recorded under it are left untouched.
     """
-    numbers = [v for v in values if _is_number(v)]
-    strings = [v for v in values if isinstance(v, str)]
-    if _is_number(current):
-        return numbers
-    if isinstance(current, str):
-        return strings
-    return numbers or strings
+    state = _load_raw_state(home)
+    stored = state.get("home_id")
+    legacy_path_id = _path_home_id(home)
+    requested = requested or ""
+
+    if not isinstance(stored, str) or not stored:
+        # First id for this home: whatever the caller supplied is persisted.
+        home_id = requested or uuid.uuid4().hex[:16]
+        state["home_id"] = home_id
+        return home_id, state, True
+
+    if stored == legacy_path_id:
+        # Written by the previous version, which derived the id from the path.
+        # Keep it as legacy_home_id (rows already mirrored under it stay put)
+        # and take a new random id from here on.
+        if requested and requested != stored:
+            home_id = requested
+        else:
+            home_id = uuid.uuid4().hex[:16]
+        state["legacy_home_id"] = stored
+        state["home_id"] = home_id
+        _notify_legacy_home_id(stored, home_id)
+        return home_id, state, True
+
+    if requested and requested != stored:
+        # An explicit override: mirror into that id's partition from scratch
+        # (its watermarks are unknown), and do not persist anything, so the
+        # stored id and its watermarks survive.
+        return requested, {"home_id": stored, "targets": {}}, False
+
+    return stored, state, True
 
 
 def _write_state(home: str | os.PathLike, state: dict) -> None:
@@ -785,6 +891,8 @@ def _sync_table(
     target: str,
     home: str | os.PathLike,
     lock_timeout: str,
+    *,
+    persist_state: bool = True,
 ) -> dict:
     columns = _table_info(sqlite_conn, table)
     if not columns:
@@ -801,8 +909,14 @@ def _sync_table(
     pg_table = "mo_" + table
 
     tables_state = state["targets"][target]["tables"]
-    previous = tables_state.get(table) or {}
+    previous = tables_state.get(table)
+    if not isinstance(previous, dict):
+        previous = {}
     watermark = previous.get("watermark")
+    if has_updated and watermark is not None:
+        # An old state file can hold a text/float watermark; convert it with
+        # the query's normalization before it is compared as an integer.
+        watermark = _normalize_watermark(sqlite_conn, watermark)
     sent_map = previous.get("sent_at_watermark")
     if not isinstance(sent_map, dict):
         sent_map = {}
@@ -837,8 +951,7 @@ def _sync_table(
             total += len(batch)
         pg_conn.commit()
         committed = True
-        candidates = _watermark_candidates(
-            [item[3] for item in batch if item[3] is not None], new_watermark)
+        candidates = [item[3] for item in batch if item[3] is not None]
         if candidates:
             batch_max = max(candidates)
             if new_watermark is None or batch_max > new_watermark:
@@ -858,7 +971,8 @@ def _sync_table(
             "sent_at_watermark": dict(sorted(sent_map.items())),
         }
         # Advance the durable watermark only after this batch committed.
-        _write_state(home, state)
+        if persist_state:
+            _write_state(home, state)
         batch.clear()
 
     try:
@@ -911,8 +1025,12 @@ def mirror(
     dsn, tier = _resolve_dsn(dsn_env, home)
     lock_timeout = _lock_timeout()   # validate before touching any table
     target = describe_dsn(dsn)
-    state = _load_state(home, home_id)
-    state["targets"].setdefault(target, {"tables": {}})
+    home_id, state, persist_state = _resolve_home_id(home, home_id)
+    targets = state.get("targets")
+    if not isinstance(targets, dict):
+        targets = {}
+        state["targets"] = targets
+    targets.setdefault(target, {"tables": {}})
 
     sqlite_conn = _open_sqlite(db_path)
     try:
@@ -929,7 +1047,7 @@ def mirror(
                 try:
                     results.append(_sync_table(
                         sqlite_conn, pg_conn, table, home_id, state, target,
-                        home, lock_timeout))
+                        home, lock_timeout, persist_state=persist_state))
                 except MirrorConfigError as exc:
                     results.append({
                         "table": table, "status": "failed", "rows": 0,
@@ -945,7 +1063,8 @@ def mirror(
     finally:
         sqlite_conn.close()
 
-    _write_state(home, state)
+    if persist_state:
+        _write_state(home, state)
     return {
         "home_id": home_id,
         "tier": tier,

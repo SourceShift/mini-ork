@@ -93,10 +93,69 @@ a type the sample got wrong.
 The default set is those five tables; `--tables a,b,c` narrows or extends it.
 A table missing from the SQLite database is skipped with a warning.
 
+## Watermarks
+
+For a table with an `updated_at` column the incremental query uses one
+**normalized integer key**, computed in SQL:
+
+```sql
+CASE typeof(updated_at)
+  WHEN 'integer' THEN updated_at
+  WHEN 'real'    THEN CAST(updated_at AS INTEGER)
+  WHEN 'text'    THEN CAST(strftime('%s', updated_at) AS INTEGER)
+  ELSE NULL
+END
+```
+
+SQLite does not enforce a column type, so a live `updated_at` can hold epoch
+integers *and* text timestamps in one table. Selecting and ordering by raw
+values would let a text watermark sort above every integer and silently hide
+later integer rows forever; normalizing to one integer makes them comparable.
+The watermark stored in `pg-mirror-state.json` is always this integer. The
+value written to Postgres is still the original column value — only selection
+uses the key.
+
+A row whose key is `NULL` (SQL `NULL`, or text that `strftime('%s', …)` cannot
+parse) is selected on **every** run
+(`WHERE key >= :watermark OR key IS NULL`) and re-sent; the idempotent upsert
+absorbs it, so such a row can never hide the rows after it. The cost is that a
+dirty table re-sends those rows each time. Rows at the watermark are skipped
+only when their content is unchanged, so a row written in the same second as
+the previous run is still picked up.
+
+Tables without `updated_at` use the SQLite `rowid` instead.
+
+### Migrating an old state file
+
+A state file written by an earlier version may hold a **text** `updated_at`
+watermark. On load it is converted with the same normalization (against the
+source SQLite database) and the table continues from there — an old file never
+crashes the run. If the stored text cannot be parsed, the conversion is `NULL`
+and that table restarts from the beginning, re-sending every row once; the
+upsert makes that safe.
+
 ## Querying across homes
 
-`_home_id` is `--home-id`, or by default the sha256 of the resolved home path
-truncated to 16 hex — so two machines never collide.
+`_home_id` is `--home-id`. With no flag it is a **random id generated on first
+use** — `uuid4().hex[:16]` — read from and persisted in
+`<home>/pg-mirror-state.json` key `home_id`. It is never derived from the path
+or the hostname: two machines whose home both resolves to
+`/home/dev/.mini-ork` therefore get different ids and different partitions
+instead of overwriting each other. The id stays the same across runs of one
+home; deleting the state file (a different machine at the same path) yields a
+new one.
+
+`--home-id X` overrides. It is persisted only when it is the first id for the
+home: on a home that already has one, the run mirrors under `X` (from scratch,
+since `X`'s watermarks are unknown) but the stored id and its watermarks are
+left untouched.
+
+A state file written by an earlier version carries the old path-derived sha256
+id. On the next run it is replaced by a random id and the old value is kept as
+`legacy_home_id`; the command prints a one-line notice. Rows already mirrored
+in Postgres under the legacy id are **not rewritten**, so a query that wants
+continuity reads `legacy_home_id` from the state file and treats both ids as
+the same home.
 
 ```sql
 -- One team dashboard row per home.
@@ -171,9 +230,10 @@ One config file chooses the tier; call sites do not change.
   `docs/plans/2026-11-29-postgres-run-store.md`.
 * **Not real-time, and only partly update-aware.** It is a scheduled pull.
   `task_runs.updated_at` is the only updated-at column among the default
-  tables; the mirror re-reads `>=` that watermark and skips rows whose content
-  is unchanged, so a row written in the same second as the previous run is
-  still picked up on the next run. The other four default tables
+  tables; the mirror re-reads rows whose normalized integer key is `>=` the
+  watermark (plus every `NULL`-key row) and skips rows at the watermark whose
+  content is unchanged, so a row written in the same second as the previous
+  run is still picked up on the next run. The other four default tables
   (`node_attempts`, `verifier_results`, `llm_calls`, `execution_traces`) have
   no `updated_at`, so they use a SQLite `rowid` watermark and are
   insert-only: an UPDATE to an already-mirrored row is not seen. In
