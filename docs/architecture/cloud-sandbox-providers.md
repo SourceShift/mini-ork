@@ -66,7 +66,7 @@ flowchart LR
     RW --> PR{{"node provider<br/>registry"}}
     PR --> ST["static<br/>nodes.yaml / MO_NODE_URL"]
     PR --> DT["daytona<br/>sandbox per run"]
-    PR -.-> NX["e2b · modal · k8s<br/>(one module each)"]
+    PR -.-> NX["e2b · modal · k8s · boxd · tenki · opensandbox · vefaas<br/>(one module each)"]
   end
   ST -- "node-agent v1 HTTP" --> VM["your VM<br/>node-agent --runtime docker"]
   DT -- "create / attach / delete<br/>(Daytona API)" --> DAPI[(Daytona API)]
@@ -165,6 +165,18 @@ from the on-disk locator:
 
 `RemoteWorkspace._request` is the single HTTP call site. It adds the headers to
 every request, including streams.
+
+`SandboxNodeProvider.node_bind` defaults to `127.0.0.1`. A provider whose cloud
+reaches a port only on `0.0.0.0` and terminates TLS at its own HTTPS edge (boxd,
+Tenki) sets `node_bind = "0.0.0.0"`; the node-agent then runs with `--edge-tls`
+(accepted only with `--runtime host`), and `_endpoint` fails closed unless the
+endpoint is `https://`.
+
+Provider connection settings come from the environment only: `find_run_sandbox`,
+`get_sandbox` and `list_sandboxes` receive `env` but not the profile, so a
+`provider_options` value would apply to `create` alone and leave the other verbs
+reaching the wrong server. That is why OpenSandbox, boxd and Tenki read their
+connection from the environment.
 
 ### One node per run, across processes
 

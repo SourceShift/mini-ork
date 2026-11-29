@@ -158,6 +158,12 @@ SOFTWARE.
   `Sync*` API. The AIO backend's run flags and readiness probe are likewise read from
   deer-flow's `community/aio_sandbox/` (the `DISABLE_*` env vars, `SANDBOX_API_KEY`
   auth and `GET /v1/sandbox` probe).
+- **Provider vendor knowledge (same commit `8e5a1202c32c960d29c47df92198f6ceacc6f8f8`):**
+  the boxd provider ports deer-flow's `community/boxd_sandbox/`, the Tenki
+  provider ports `community/tenki/`, the OpenSandbox provider ports
+  `community/opensandbox/`, and the veFaaS provider ports
+  `community/vefaas_sandbox/` (its BytePlus SigV4 signer is a standard-library
+  port of `client.py::sign_v4_headers`).
 
 ```
 MIT License
@@ -182,3 +188,47 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## boxd — optional extra
+
+- **Package:** `boxd` on PyPI (https://boxd.sh).
+- **License:** MIT, as declared in the package metadata (checked on `boxd` 0.3.7).
+- **Version:** `boxd>=0.3.7,<1` — the `boxd` **optional** extra
+  (`pip install 'mini-ork[boxd]'`); imported only when `provider: boxd` is
+  selected.
+- **Used by:** `mini_ork/remote/providers/boxd.py` (the `boxd` node provider).
+- **What we use it for:** creating, listing and deleting a boxd Ubuntu microVM
+  per run and running commands and file transfers in it through the SDK's API;
+  the node-agent inside the VM is then reached through boxd's HTTPS edge proxy.
+
+---
+
+## Tenki (Luxor) — optional extra
+
+- **Package:** `tenki` on PyPI (https://luxor.ai).
+- **License:** MIT, as declared in the package metadata (checked on `tenki` 1.6.0).
+- **Version:** `tenki>=1.6,<2` — the `tenki` **optional** extra
+  (`pip install 'mini-ork[tenki]'`); imported only when `provider: tenki` is
+  selected.
+- **Used by:** `mini_ork/remote/providers/tenki.py` (the Tenki node provider).
+- **What we use it for:** creating, listing and deleting a Tenki Ubuntu
+  microVM per run and running commands and file transfers in it through the
+  SDK's API; the node-agent inside the VM is then reached through the generated
+  `…sb.tenki.sh` preview host.
+
+---
+
+## OpenSandbox — optional extra
+
+- **Package:** `opensandbox` on PyPI (https://open-sandbox.ai).
+- **License:** Apache-2.0, as declared in the package metadata (license text and the
+  OSI classifier; checked on `opensandbox` 1.2.1).
+- **Version:** `opensandbox>=1.2,<2` — the `opensandbox` **optional** extra
+  (`pip install 'mini-ork[opensandbox]'`); imported only when
+  `provider: opensandbox` is selected.
+- **Used by:** `mini_ork/remote/providers/opensandbox.py` (the OpenSandbox
+  node provider).
+- **What we use it for:** creating, listing and deleting a self-hosted
+  OpenSandbox container per run and driving exec through its execd proxy.

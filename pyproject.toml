@@ -72,6 +72,12 @@ daytona = ["daytona>=0.224,<1"]
 e2b = ["e2b>=2.56,<3"]
 # Modal Sandboxes (gVisor) as remote nodes (mini_ork/remote/providers/modal_sandbox.py).
 modal = ["modal>=1.6,<2"]
+# Boxd Ubuntu micro-VMs as remote nodes (mini_ork/remote/providers/boxd.py).
+boxd = ["boxd>=0.3.7,<1"]
+# Tenki (Luxor) Ubuntu micro-VMs as remote nodes (mini_ork/remote/providers/tenki.py).
+tenki = ["tenki>=1.6,<2"]
+# OpenSandbox self-hosted sandboxes as remote nodes (mini_ork/remote/providers/opensandbox.py).
+opensandbox = ["opensandbox>=1.2,<2"]
 # BoxLite daemonless micro-VMs as a workspace backend (mini_ork/runtime/backends/boxlite.py).
 # Imported only when MO_SANDBOX_BACKEND=boxlite is selected. Attribution: THIRD_PARTY.md
 boxlite = ["boxlite>=0.15,<1"]
