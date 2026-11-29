@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -922,3 +922,138 @@ def test_up_warmup_failure_removes_box_and_raises(fake_sdk, make_ws):
         name == ws.session_id() and force is True
         for name, force in fake_sdk.rt.removed
     )
+
+
+# --- pre-push review hardening (Done When 1-4) ------------------------------
+
+
+def test_reap_all_under_fixtures_never_reaches_sweep_boxes(monkeypatch):
+    """Done When 1: ``reap_sandboxes(backend="all")`` under the boxlite test
+    fixtures dispatches the boxlite sweep through ``_SWEEP_REAPERS`` — replaced
+    with a no-op here — and never reaches the real ``sweep_boxes``, which on a
+    host with the SDK installed would list and force-remove real ``mo-bl-``
+    boxes. ``sweep_boxes`` is monkeypatched to raise AND record a call-flag,
+    because the reaper's fail-open ``except Exception`` would otherwise absorb a
+    bare raise into ``[]``."""
+    reached: list[bool] = []
+
+    def _forbidden_sweep(**kwargs):
+        reached.append(True)
+        raise RuntimeError(
+            "the real sweep_boxes must not run under reap_sandboxes(backend='all')"
+        )
+
+    monkeypatch.setattr(boxlite_backend, "sweep_boxes", _forbidden_sweep)
+    monkeypatch.setitem(sandbox_reaper._SWEEP_REAPERS, "boxlite", lambda **kw: [])
+    # Neutralize the other "all" members so the proof only exercises boxlite and
+    # never shells out to a real docker daemon or a cloud provider.
+    monkeypatch.setattr(sandbox_reaper.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sandbox_reaper, "_provider_sweep_names", lambda backend: [])
+
+    out = sandbox_reaper.reap_sandboxes(backend="all", max_age_s=3600)
+    assert out["boxlite"] == []
+    assert not reached, "sweep_boxes ran despite the boxlite sweep being replaced"
+
+
+def test_sweep_naive_created_at_matches_aware(fake_sdk):
+    """Done When 2: a naive ``created_at`` (no offset) is UTC, so it reaps at
+    the same ``max_age_s`` as the ``+00:00`` form instead of host-local time."""
+    fake_sdk.rt.list_info_result = [
+        _box_info("mo-bl-naive", "2000-01-01T00:00:00"),
+        _box_info("mo-bl-aware", "2000-01-01T00:00:00+00:00"),
+    ]
+    reaped = boxlite_backend.sweep_boxes(
+        max_age_s=3600, dry_run=False, now=time.time()
+    )
+    assert sorted(reaped) == ["mo-bl-aware", "mo-bl-naive"]
+
+
+def test_sweep_naive_recent_stamp_not_reaped_under_far_east_tz(fake_sdk):
+    """Done When 2: a naive timestamp one minute old is NOT reaped at
+    ``max_age_s=3600`` regardless of the host ``TZ``. Set ``TZ`` to
+    Pacific/Kiritimati (UTC+14), where a host-local reading would age the
+    one-minute-old stamp by ~14h and reap it; the UTC reading keeps it."""
+    one_minute_ago = datetime.now(timezone.utc) - timedelta(minutes=1)
+    fake_sdk.rt.list_info_result = [
+        _box_info(
+            "mo-bl-fresh-naive", one_minute_ago.replace(tzinfo=None).isoformat()
+        ),
+        _box_info("mo-bl-ancient-naive", "2000-01-01T00:00:00"),
+    ]
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "Pacific/Kiritimati"
+    time.tzset()
+    try:
+        # Fail loudly (never skip) when the zone database lacks the zone: a UTC
+        # fallback would make this probe prove nothing.
+        assert -time.timezone == 14 * 3600, (
+            "TZ=Pacific/Kiritimati did not take effect (zone database missing?)"
+        )
+        reaped = boxlite_backend.sweep_boxes(max_age_s=3600, dry_run=False)
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+    assert "mo-bl-fresh-naive" not in reaped
+    assert "mo-bl-ancient-naive" in reaped
+
+
+def test_get_fifo_raises_value_error_without_blocking(make_ws, tmp_path):
+    """Done When 3: ``get()`` of a FIFO under the drive raises ``ValueError``
+    within a second — ``O_NONBLOCK`` opens the FIFO without a writer and
+    ``fstat`` rejects the non-regular file — so a VM that ``mkfifo``'s into the
+    bind-mounted drive can never block the host."""
+    (tmp_path / "drive").mkdir(parents=True, exist_ok=True)
+    fifo = tmp_path / "drive" / "leaked.fifo"
+    os.mkfifo(fifo)
+    ws = make_ws()
+
+    outcome = {}
+
+    def _call():
+        try:
+            outcome["value"] = ws.get("/workspace/leaked.fifo")
+        except Exception as exc:  # noqa: BLE001 — report whatever get() raised
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_call, daemon=True)
+    thread.start()
+    thread.join(1.0)
+    if thread.is_alive():
+        # Regression: a pre-fix open(FIFO, O_RDONLY) blocks until a writer
+        # appears. Unblock the parked read so the daemon thread can finish.
+        try:
+            wfd = os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK)
+            os.close(wfd)
+        except OSError:
+            pass
+        pytest.fail("get() on a FIFO under the drive blocked for over one second")
+    exc = outcome["error"]
+    assert isinstance(exc, ValueError), f"get() on a FIFO raised {exc!r}"
+    assert str(exc) == "get() path '/workspace/leaked.fifo' is not a regular file"
+
+
+def test_get_directory_raises_value_error(make_ws, tmp_path):
+    """Done When 3: a directory under the drive is not a regular file either —
+    ``get()`` rejects it with the same ``ValueError`` instead of the old
+    ``IsADirectoryError`` from reading the directory fd."""
+    (tmp_path / "drive").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "drive" / "subdir").mkdir()
+    ws = make_ws()
+    with pytest.raises(ValueError) as excinfo:
+        ws.get("/workspace/subdir")
+    assert str(excinfo.value) == "get() path '/workspace/subdir' is not a regular file"
+
+
+def test_up_is_idempotent_creates_one_box(fake_sdk, make_ws):
+    """Done When 4: calling ``up()`` twice against the fake SDK creates exactly
+    one box (and one warm-up) — a second ``up()`` on a live box must return
+    immediately instead of creating a second box and orphaning the first."""
+    ws = make_ws()
+    ws.up()
+    ws.up()
+    assert len(fake_sdk.rt.created) == 1
+    assert len(fake_sdk.rt.warmup_calls) == 1
+    ws.down()

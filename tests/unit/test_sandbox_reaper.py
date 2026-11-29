@@ -8,7 +8,6 @@ calls it did (or, for dry-run, did not) issue.
 from __future__ import annotations
 
 import subprocess
-import sys
 from datetime import datetime, timezone
 
 import pytest
@@ -139,8 +138,9 @@ def test_reap_sandboxes_all_has_both_keys(install, monkeypatch):
     # from ever reaching a real cloud API when a provider key is present.
     monkeypatch.setattr(sandbox_reaper, "_provider_sweep_names", lambda backend: [])
     # Isolate boxlite too: on a host with the real SDK installed, the sweep
-    # would list (and force-remove) real mo-bl- boxes. ``None`` blocks the import.
-    monkeypatch.setitem(sys.modules, "boxlite", None)
+    # would list (and force-remove) real mo-bl- boxes. Replace the sweep with a
+    # no-op so reap_sandboxes(backend="all") never reaches sweep_boxes.
+    monkeypatch.setitem(sandbox_reaper._SWEEP_REAPERS, "boxlite", lambda **kw: [])
     install(FakeDocker({"old111": 946_684_800.0}))
     out = sandbox_reaper.reap_sandboxes(backend="all", max_age_s=3600)
     assert set(out) == {"docker", "microvm", "boxlite"}
@@ -194,8 +194,8 @@ def test_reap_sandboxes_all_without_registrations_keeps_the_builtin_shape(instal
     order are the CLI's format). Node providers follow; they are isolated here."""
     monkeypatch.setattr(sandbox_reaper, "_provider_sweep_names", lambda backend: [])
     # Isolate boxlite so a host with the real SDK installed cannot list/remove
-    # real mo-bl- boxes from this "SDK absent" shape assertion.
-    monkeypatch.setitem(sys.modules, "boxlite", None)
+    # real mo-bl- boxes from this shape assertion.
+    monkeypatch.setitem(sandbox_reaper._SWEEP_REAPERS, "boxlite", lambda **kw: [])
     install(FakeDocker({"old111": 946_684_800.0}))
     out = sandbox_reaper.reap_sandboxes(backend="all", max_age_s=3600)
     assert out == {"docker": ["old111"], "microvm": [], "boxlite": []}

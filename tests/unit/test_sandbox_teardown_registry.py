@@ -65,6 +65,11 @@ def _isolated_registries(monkeypatch: pytest.MonkeyPatch) -> None:
     observes only the backend under test.
     """
     monkeypatch.setattr(sandbox_reaper, "_SWEEP_REAPERS", dict(sandbox_reaper._SWEEP_REAPERS))
+    # Isolate boxlite too: reap_sandboxes(backend="all") would otherwise reach
+    # the real reap_boxlite, which lists (and force-removes) real mo-bl- boxes
+    # on a host with the SDK installed. Replace the boxlite sweep with a no-op;
+    # the key-set/order assertions still hold (setitem keeps the key's position).
+    monkeypatch.setitem(sandbox_reaper._SWEEP_REAPERS, "boxlite", lambda **kw: [])
     monkeypatch.setattr(sandbox_reaper, "_MARKER_REAPERS", dict(sandbox_reaper._MARKER_REAPERS))
     monkeypatch.setattr(sandbox_reaper, "shutil", _Which(None))
 

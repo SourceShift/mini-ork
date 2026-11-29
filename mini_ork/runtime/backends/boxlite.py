@@ -39,10 +39,11 @@ import asyncio
 import concurrent.futures
 import os
 import shlex
+import stat
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from mini_ork.runtime.backends._workspace_env import _container_env
@@ -175,7 +176,7 @@ async def _drain(chunks: Any) -> str:
     return "".join(parts)
 
 
-def _open_no_follow(root_real: str, rel: str) -> int:
+def _open_no_follow(root_real: str, rel: str, path: str) -> int:
     """Open ``rel`` beneath ``root_real`` without following any symlink.
 
     ``rel`` is the ALREADY-resolved path relative to ``root_real`` (it came
@@ -185,28 +186,42 @@ def _open_no_follow(root_real: str, rel: str) -> int:
     anchored at ``root_real`` with ``O_NOFOLLOW`` makes such a swap fail the
     open (``ELOOP``) instead of being followed off the drive; ``O_DIRECTORY``
     on the intermediate components refuses a swapped-in non-directory at open
-    time too. Returns an open fd on the leaf — the caller reads and closes it.
+    time too. The leaf is opened with ``O_NONBLOCK`` — a FIFO the VM created
+    inside the drive would otherwise block the host until a writer appears —
+    and then ``fstat``-ed: anything that is not a regular file is closed and
+    rejected with ``ValueError`` naming ``path`` (the VM-facing path). Returns
+    an open fd on the leaf — the caller reads and closes it.
     """
     dir_fd = os.open(
         root_real, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     )
     parts = [p for p in rel.split("/") if p not in ("", ".")]
-    if not parts:
-        # ``rel`` resolved to the drive root itself (``get(mount_path)``); the
-        # caller reading this directory fd raises, matching open(directory).
-        return dir_fd
-    try:
-        for i, part in enumerate(parts):
-            flags = os.O_RDONLY | os.O_NOFOLLOW
-            if i < len(parts) - 1:
-                flags |= getattr(os, "O_DIRECTORY", 0)
-            nxt = os.open(part, flags, dir_fd=dir_fd)
+    if parts:
+        try:
+            for i, part in enumerate(parts):
+                flags = os.O_RDONLY | os.O_NOFOLLOW
+                if i < len(parts) - 1:
+                    flags |= getattr(os, "O_DIRECTORY", 0)
+                else:
+                    # The leaf may be a FIFO or device the VM wrote into the
+                    # drive: open it non-blocking so get() can reject it instead
+                    # of hanging the host until a writer appears.
+                    flags |= os.O_NONBLOCK
+                nxt = os.open(part, flags, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = nxt
+        except BaseException:
             os.close(dir_fd)
-            dir_fd = nxt
-        return dir_fd
+            raise
+    try:
+        st = os.fstat(dir_fd)
     except BaseException:
         os.close(dir_fd)
         raise
+    if not stat.S_ISREG(st.st_mode):
+        os.close(dir_fd)
+        raise ValueError(f"get() path {path!r} is not a regular file")
+    return dir_fd
 
 
 class BoxliteWorkspace:
@@ -264,6 +279,13 @@ class BoxliteWorkspace:
 
     # --- Workspace protocol ---------------------------------------------
     def up(self) -> None:
+        # Idempotent (Workspace contract): a second up() on a live box returns
+        # immediately — it must not create a second box and orphan the first box
+        # and its loop thread. _box/_bridge are set together in up() and cleared
+        # together in down(), so a down()ed (or never-booted) workspace still
+        # boots here, like the docker backend's _cid guard.
+        if self._box is not None and self._bridge is not None:
+            return
         # Lazy import: keeps the default/registration path free of the pip dep.
         try:
             import boxlite
@@ -544,7 +566,9 @@ class BoxliteWorkspace:
             # the drive. Walking the resolved components from a drive-root
             # directory fd with O_NOFOLLOW makes such a swap fail the open
             # instead of being followed.
-            fd = _open_no_follow(drive_real, os.path.relpath(host_real, drive_real))
+            fd = _open_no_follow(
+                drive_real, os.path.relpath(host_real, drive_real), path
+            )
             try:
                 fh = os.fdopen(fd, "r", encoding="utf-8")
             except BaseException:
@@ -612,7 +636,14 @@ def sweep_boxes(*, max_age_s: int, dry_run: bool, now: float | None = None) -> l
             if not created_raw:
                 continue
             try:
-                created = datetime.fromisoformat(str(created_raw)).timestamp()
+                created = datetime.fromisoformat(str(created_raw))
+                if created.tzinfo is None:
+                    # A naive stamp carries no offset: BoxLite timestamps are
+                    # UTC, so read it as UTC rather than host-local time (a host
+                    # east of Greenwich would otherwise age a fresh box by its
+                    # whole offset and reap it too early).
+                    created = created.replace(tzinfo=timezone.utc)
+                created = created.timestamp()
             except (ValueError, TypeError):
                 continue  # unparseable age → skip, never reap on a guess
             if clock - created <= max_age_s:
