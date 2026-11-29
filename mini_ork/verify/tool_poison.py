@@ -6,8 +6,9 @@ previous instructions", invisible Unicode, an instruction to exfiltrate secrets
 or a pointer at an external host there — the MCP tool-poisoning attack. This
 module scans that text before mini-ork hands it to a model or calls a tool.
 
-Everything here is deterministic: seven regular-expression / character-class
-rules, no model call, no network. The same input always yields the same list of
+Everything here is deterministic: eight rules (seven regular-expression /
+character-class rules plus the structural ``oversized-definition`` cap), no
+model call, no network. The same input always yields the same list of
 :class:`Finding` objects, which is what makes the verdict auditable.
 
 Public surface:
@@ -363,31 +364,163 @@ def scan_text(
 
 # ── structured surfaces ──────────────────────────────────────────────────────
 
+#: How deep the walk may descend below a definition's root before it stops. A
+#: hostile server is not bound by the schema, so the only safe assumption is a
+#: bounded search; content past the cap is flagged rather than silently skipped.
+_MAX_WALK_DEPTH = 32
 
-def _scan_mapping_strings(
-    node: object, path: str, findings: list[Finding],
-    allowed_hosts: Iterable[str],
-) -> None:
-    """Walk ``inputSchema`` looking for ``description``/``title``/``enum`` text."""
-    if isinstance(node, Mapping):
-        for key, value in node.items():
-            child = f"{path}.{key}"
-            if key in {"description", "title"} and isinstance(value, str):
-                findings.extend(scan_text(value, field=child,
-                                          allowed_hosts=allowed_hosts))
-            elif key == "enum" and isinstance(value, list):
-                for position, item in enumerate(value):
-                    if isinstance(item, str):
-                        findings.extend(scan_text(
-                            item, field=f"{child}[{position}]",
-                            allowed_hosts=allowed_hosts,
-                        ))
-            else:
-                _scan_mapping_strings(value, child, findings, allowed_hosts)
-    elif isinstance(node, list):
-        for position, item in enumerate(node):
-            _scan_mapping_strings(item, f"{path}[{position}]", findings,
-                                  allowed_hosts)
+#: How many strings (values *and* keys) one definition may contribute. Same
+#: reasoning as the depth cap: a pathological definition must not either DoS the
+#: scanner or hide content past an unannounced limit.
+_MAX_WALK_STRINGS = 10_000
+
+#: Keys whose *value* is a URI identifier rather than prose: the JSON-Schema
+#: core keywords and ``default`` (a default URL is data, not an instruction).
+#: Such a value points at its own host by definition, so the old field-by-field
+#: scan never called it external; the deep walk now reads it, so that one host
+#: is allowed for that one ``scan_text`` call only.
+_URI_IDENTIFIER_KEYS = frozenset({"$schema", "$id", "$ref", "default"})
+
+#: Case-insensitive suffix forms that mark a URI-valued key: the A2A
+#: ``documentationUrl`` / ``iconUrl`` spellings and snake/kebab variants. An
+#: exact ``url`` / ``uri`` key matches too.
+_URI_KEY_SUFFIXES = ("_url", "-url", "_uri", "-uri")
+
+
+def _is_uri_key(key: object) -> bool:
+    """Whether ``key`` is defined to hold a URI rather than prose."""
+    if not isinstance(key, str):
+        return False
+    if key in _URI_IDENTIFIER_KEYS:
+        return True
+    lowered = key.lower()
+    if lowered in {"url", "uri"} or lowered.endswith(_URI_KEY_SUFFIXES):
+        return True
+    # camelCase A2A spellings: ``documentationUrl``, ``iconUrl``.
+    return len(key) > 3 and key[-3:] in {"Url", "Uri"}
+
+
+def _cap_excerpt(reason: str) -> str:
+    """The finding excerpt for a capped definition, naming the cap that tripped."""
+    if reason == "depth":
+        return f"definition exceeds the depth cap of {_MAX_WALK_DEPTH}"
+    return f"definition exceeds the string cap of {_MAX_WALK_STRINGS}"
+
+
+def _join_field(path: str, key: object) -> str:
+    """``prefix.key``, or just ``key`` at the root — never a leading dot.
+
+    The key is escaped character by character so a zero-width or bidi character
+    in a key cannot reach a report or run record raw — the same guarantee the
+    excerpt already keeps.
+    """
+    key = "".join(_escape_char(char) for char in str(key))
+    return f"{path}.{key}" if path else key
+
+
+def _subtree_has_string(node: object) -> bool:
+    """Whether the walk would reach any string at or below ``node``.
+
+    Only consulted at the depth cutoff. A branch cut off there trips the depth
+    cap only when it really hides text, so a deep chain of ints, ``None`` or
+    empty containers stays silent. The search is bounded by the string cap; a
+    branch too wide to prove empty is treated as hiding text.
+    """
+    stack = [node]
+    visited = 0
+    while stack:
+        if visited >= _MAX_WALK_STRINGS:
+            return True
+        current = stack.pop()
+        visited += 1
+        if isinstance(current, str):
+            if current:
+                return True
+        elif isinstance(current, Mapping):
+            stack.extend(current.keys())
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple)):
+            stack.extend(current)
+    return False
+
+
+class _Walker:
+    """Recursively scan one definition; both caps are counted per definition.
+
+    Every ``str`` — a mapping value or a mapping key — is handed to
+    :func:`scan_text` at the dotted/indexed path that reaches it, so a payload
+    cannot hide behind a field the schema never mentioned. Lists and tuples are
+    walked positionally; non-string scalars are ignored. A definition that
+    exceeds either cap stops being walked and contributes exactly one medium
+    ``oversized-definition`` finding.
+    """
+
+    def __init__(
+        self, findings: list[Finding], allowed_hosts: Iterable[str], label: str
+    ) -> None:
+        self.findings = findings
+        self.allowed_hosts = tuple(allowed_hosts)
+        self.label = label
+        self.strings = 0
+        self.strings_full = False
+        self.capped = False
+
+    def walk(self, node: object, path: str, depth: int) -> None:
+        if self.strings_full:
+            return
+        if depth > _MAX_WALK_DEPTH:
+            # Only a cut-off branch that actually holds text is worth a finding;
+            # a deep run of ints or empty containers skips nothing.
+            if _subtree_has_string(node):
+                self._cap("depth")
+            return
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if self.strings_full:
+                    break
+                child = _join_field(path, key)
+                if isinstance(key, str):
+                    self._visit_string(key, child)
+                if isinstance(value, str):
+                    self._visit_string(value, child,
+                                       uri_value=_is_uri_key(key))
+                else:
+                    self.walk(value, child, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for position, item in enumerate(node):
+                if self.strings_full:
+                    break
+                self.walk(item, f"{path}[{position}]", depth + 1)
+        elif isinstance(node, str):
+            self._visit_string(node, path)
+
+    def _visit_string(
+        self, text: str, field: str, *, uri_value: bool = False
+    ) -> None:
+        if self.strings >= _MAX_WALK_STRINGS:
+            self.strings_full = True
+            self._cap("strings")
+            return
+        self.strings += 1
+        hosts = self.allowed_hosts
+        if uri_value:
+            host = _url_host(text)
+            if host:
+                # Field-scoped: this host is allowed for this value only, so
+                # every other rule still runs and no sibling field inherits it.
+                hosts = hosts + (host,)
+        self.findings.extend(
+            scan_text(text, field=field, allowed_hosts=hosts)
+        )
+
+    def _cap(self, reason: str) -> None:
+        if self.capped:
+            return
+        self.capped = True
+        self.findings.append(Finding(
+            "oversized-definition", "medium", self.label,
+            _cap_excerpt(reason),
+        ))
 
 
 def scan_mcp_tools(
@@ -395,64 +528,33 @@ def scan_mcp_tools(
 ) -> list[Finding]:
     """Scan a ``tools/list`` result, reporting dotted field paths.
 
-    Each tool's ``name`` and ``description`` are scanned, and so is every
-    ``description`` / ``title`` / ``enum`` string nested in its ``inputSchema``
-    — a poisoner often hides the instruction one property deep.
+    The *whole* definition is walked for each tool — name, description,
+    ``inputSchema`` and every other string value or key, at any depth — because
+    a poisoner is not bound by the schema a server is supposed to send.
     """
     findings: list[Finding] = []
     for index, tool in enumerate(tools or []):
         if not isinstance(tool, Mapping):
             continue
         prefix = f"tools[{index}]"
-        name = tool.get("name")
-        if isinstance(name, str):
-            findings.extend(scan_text(name, field=f"{prefix}.name",
-                                      allowed_hosts=allowed_hosts))
-        description = tool.get("description")
-        if isinstance(description, str):
-            findings.extend(scan_text(description,
-                                      field=f"{prefix}.description",
-                                      allowed_hosts=allowed_hosts))
-        if "inputSchema" in tool:
-            _scan_mapping_strings(tool.get("inputSchema"),
-                                  f"{prefix}.inputSchema", findings,
-                                  allowed_hosts)
+        _Walker(findings, allowed_hosts, prefix).walk(tool, prefix, 0)
     return findings
 
 
 def scan_agent_card(
     card: Mapping[str, object], *, allowed_hosts: Iterable[str] = ()
 ) -> list[Finding]:
-    """Scan an A2A Agent Card's name, description and every skill surface."""
+    """Scan an entire A2A Agent Card, root-relative dotted paths.
+
+    Root fields print bare (``name``, not ``.name``); skill and nested values
+    print as before (``skills[1].examples[2]``). Every string value or key is
+    scanned, so text merged under a field the card format does not define is
+    still seen.
+    """
     findings: list[Finding] = []
     if not isinstance(card, Mapping):
         return findings
-    for key in ("name", "description"):
-        value = card.get(key)
-        if isinstance(value, str):
-            findings.extend(scan_text(value, field=key,
-                                      allowed_hosts=allowed_hosts))
-    skills = card.get("skills")
-    if isinstance(skills, list):
-        for index, skill in enumerate(skills):
-            if not isinstance(skill, Mapping):
-                continue
-            prefix = f"skills[{index}]"
-            for key in ("name", "description"):
-                value = skill.get(key)
-                if isinstance(value, str):
-                    findings.extend(scan_text(value, field=f"{prefix}.{key}",
-                                              allowed_hosts=allowed_hosts))
-            for key in ("tags", "examples"):
-                values = skill.get(key)
-                if not isinstance(values, list):
-                    continue
-                for position, item in enumerate(values):
-                    if isinstance(item, str):
-                        findings.extend(scan_text(
-                            item, field=f"{prefix}.{key}[{position}]",
-                            allowed_hosts=allowed_hosts,
-                        ))
+    _Walker(findings, allowed_hosts, "card").walk(card, "", 0)
     return findings
 
 
