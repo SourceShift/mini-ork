@@ -12,6 +12,12 @@
   <img alt="Python 3.11 | 3.12" src="https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg">
 </p>
 
+<p align="center">
+  <a href="https://aiagentsdirectory.com/agent/mini-ork" target="_blank" rel="noopener" title="Discover mini-ork on AI Agents Directory">
+    <img src="https://aiagentsdirectory.com/featured-badge.svg?v=2024" alt="mini-ork - Featured on AI Agents Directory" width="200" height="50" />
+  </a>
+</p>
+
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.ru.md">Русский</a> | <a href="README.hi.md">हिन्दी</a> | <a href="README.it.md">Italiano</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.id.md">Bahasa Indonesia</a></p>
 
 <p align="center">
