@@ -66,6 +66,20 @@ STATUS_PENDING = "pending"
 _DELIVERED_SET = frozenset({STATUS_DELIVERED})
 _FAILED_OR_BLOCKED = frozenset({STATUS_FAILED, STATUS_BLOCKED})
 
+# Verdict words, mirrored from dispatch-aggregator's _DELIVERED/_FAILED.
+_PASS_WORDS = frozenset({"pass", "passed", "approve", "approved", "delivered"})
+_FAIL_WORDS = frozenset({"fail", "failed", "request_changes", "escalate", "reject", "rejected"})
+# The advisory rubric prescreen writes panel-verdict.json holding only these
+# keys. A file that is ONLY that is a score, never a deliverable verdict — the
+# doctrine of mini_ork.cli.publisher.is_rubric_prescreen (K0.5b AC1).
+_PRESCREEN_VERDICT_KEYS = frozenset(
+    {"panel_score", "pass", "source", "task_class", "scale", "prescreen"}
+)
+
+
+def _is_pure_prescreen(panel: dict[str, Any]) -> bool:
+    return panel.get("source") == "rubric-prescreen" and set(panel) <= _PRESCREEN_VERDICT_KEYS
+
 # spec_id is the slug used in cross-spec edges; deliverable id is local to
 # the card. Both names appear in filesystem paths (child run id, kickoff
 # path, log path) and must be safe for bash + shell. The regex is the
@@ -551,6 +565,7 @@ def _parse_key_values(output: str) -> dict[str, str]:
 def _read_child_verdict(child_dir: Path) -> dict[str, Any] | None:
     """Accept ``verdict.json`` or ``panel-verdict.json`` — mirrors dispatch-aggregator."""
     verdict_path = child_dir / "verdict.json"
+    run_level: dict[str, Any] | None = None
     if verdict_path.exists() and verdict_path.stat().st_size > 0:
         try:
             data = _load_json(verdict_path)
@@ -559,6 +574,8 @@ def _read_child_verdict(child_dir: Path) -> dict[str, Any] | None:
         if isinstance(data, dict) and isinstance(data.get("pass"), bool):
             data.setdefault("_source_path", str(verdict_path))
             return data
+        if isinstance(data, dict):
+            run_level = data
 
     panel_path = child_dir / "panel-verdict.json"
     if panel_path.exists() and panel_path.stat().st_size > 0:
@@ -566,16 +583,30 @@ def _read_child_verdict(child_dir: Path) -> dict[str, Any] | None:
             panel = _load_json(panel_path)
         except (OSError, json.JSONDecodeError):
             return None
-        if isinstance(panel, dict):
-            if isinstance(panel.get("pass"), bool):
-                merged = {"pass": panel["pass"], "_source_path": str(panel_path),
-                          "_source": panel}
-                return merged
+        # A pure prescreen decides nothing. Before this check a failed child
+        # (tier2 failing closed, or tier1 abstaining so tiers 2-4 never ran)
+        # whose rubric scored 7/8 read as `pass: true` here, and _settle_one
+        # flipped it to delivered (run-practice-p00-1795957203 D1/D3).
+        if isinstance(panel, dict) and not _is_pure_prescreen(panel):
+            # tier4_synth writes `verdict` and never `pass`; a top-level `pass`
+            # beside it is the prescreen's setdefault, so the panel's own word
+            # decides and `pass` only counts when there is no word.
             verdict = _str(panel.get("verdict")).lower()
-            if verdict in {"pass", "passed", "approve", "approved", "delivered"}:
+            if verdict in _PASS_WORDS:
                 return {"pass": True, "_source_path": str(panel_path), "_source": panel}
-            if verdict in {"fail", "failed", "request_changes", "escalate", "reject", "rejected"}:
+            if verdict in _FAIL_WORDS:
                 return {"pass": False, "_source_path": str(panel_path), "_source": panel}
+            if isinstance(panel.get("pass"), bool):
+                return {"pass": panel["pass"], "_source_path": str(panel_path),
+                        "_source": panel}
+
+    # No panel decision: the executor's run-level roll-up is the verdict.
+    if run_level is not None:
+        verdict = _str(run_level.get("verdict")).lower()
+        if verdict in _PASS_WORDS:
+            return {"pass": True, "_source_path": str(verdict_path), "_source": run_level}
+        if verdict in _FAIL_WORDS:
+            return {"pass": False, "_source_path": str(verdict_path), "_source": run_level}
     return None
 
 

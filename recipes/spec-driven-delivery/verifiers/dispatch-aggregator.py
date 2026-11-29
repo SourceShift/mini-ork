@@ -54,10 +54,21 @@ from _sdd_common import (  # noqa: E402
 _DELIVERED = {"pass", "passed", "approve", "approved", "delivered"}
 _FAILED = {"fail", "failed", "request_changes", "escalate", "reject", "rejected"}
 _SHA_RE = re.compile(r"[0-9a-f]{7,40}")
+# The advisory rubric prescreen writes panel-verdict.json holding only these
+# keys. A file that is ONLY that is a score, never a deliverable verdict — the
+# doctrine of mini_ork.cli.publisher.is_rubric_prescreen (K0.5b AC1).
+_PRESCREEN_VERDICT_KEYS = frozenset(
+    {"panel_score", "pass", "source", "task_class", "scale", "prescreen"}
+)
 
 
-def parse_verdict(path: Path) -> tuple[str, str, dict | None]:
-    """(status, reason, verdict object) from one child verdict artifact."""
+def parse_verdict(path: Path, panel: bool = False) -> tuple[str, str, dict | None]:
+    """(status, reason, verdict object) from one child verdict artifact.
+
+    ``panel=True`` reads ``panel-verdict.json``: a pure rubric prescreen there
+    decides nothing, and the panel's ``verdict`` word outranks a top-level
+    ``pass`` (tier4_synth never writes ``pass``; the prescreen setdefaults it).
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
     obj = None
     try:
@@ -73,6 +84,14 @@ def parse_verdict(path: Path) -> tuple[str, str, dict | None]:
                     continue
     if not isinstance(obj, dict):
         return "pending", "child verdict is not a JSON object", None
+    if panel:
+        if obj.get("source") == "rubric-prescreen" and set(obj) <= _PRESCREEN_VERDICT_KEYS:
+            return "pending", "rubric prescreen is a score, not a verdict", obj
+        word = str(obj.get("verdict", "")).strip().lower()
+        if word in _DELIVERED:
+            return "delivered", f"child verdict '{obj['verdict']}'", obj
+        if word in _FAILED:
+            return "failed", f"child verdict '{obj['verdict']}'", obj
     if isinstance(obj.get("pass"), bool):
         return ("delivered", "child verdict pass: true", obj) if obj["pass"] else \
             ("failed", "child verdict pass: false", obj)
@@ -132,7 +151,8 @@ def check_child(rec: dict) -> tuple[str, str, str | None]:
         return "pending", "verdict_path is outside child_run_dir", None
     if not verdict_file.is_file() or verdict_file.stat().st_size == 0:
         return "pending", "child verdict artifact missing or empty", None
-    status, reason, verdict = parse_verdict(verdict_file)
+    status, reason, verdict = parse_verdict(verdict_file,
+                                            panel=verdict_file.name == "panel-verdict.json")
     # An executor roll-up is NOT a verdict about this deliverable: `execute`
     # writes `{"verdict": "fail", "source": "execute@run-level"}` whenever any
     # node of the child failed, and never rewrites it once a panel verdict
@@ -143,12 +163,21 @@ def check_child(rec: dict) -> tuple[str, str, str | None]:
     if status == "pending" or rollup:
         panel = Path(child) / "panel-verdict.json"
         if panel.is_file() and panel.resolve() != verdict_file.resolve():
-            p_status, p_reason, p_verdict = parse_verdict(panel)
+            p_status, p_reason, p_verdict = parse_verdict(panel, panel=True)
             if p_status != "pending":
                 why = ("executor roll-up is not a deliverable verdict" if rollup
                        else "cited artifact decides nothing")
                 return p_status, f"{p_reason} (panel artifact; {why})", \
                     _commit(p_verdict, Path(child))
+    # The inverse: a record citing panel-verdict.json when that file is only
+    # the prescreen's score. The run-level roll-up is then the only verdict.
+    if status == "pending" and verdict_file.name == "panel-verdict.json":
+        run_level = Path(child) / "verdict.json"
+        if run_level.is_file() and run_level.stat().st_size > 0:
+            r_status, r_reason, r_verdict = parse_verdict(run_level)
+            if r_status != "pending":
+                return r_status, f"{r_reason} (run-level; cited panel artifact decides nothing)", \
+                    _commit(r_verdict, Path(child))
     return status, reason, _commit(verdict, Path(child))
 
 

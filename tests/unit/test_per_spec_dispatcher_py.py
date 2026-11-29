@@ -698,3 +698,70 @@ def test_dispatch_settles_a_child_that_approved_after_a_nonzero_exit(tmp_path, m
     for record in _records(run_dir).values():
         assert record["status"] == "delivered"
         assert record["verdict_path"].endswith("panel-verdict.json")
+
+
+# ── a rubric prescreen is a score, never a child verdict ──────────────────
+# Doctrine owner: mini_ork.cli.publisher.is_rubric_prescreen. The advisory
+# prescreen writes `pass: true` into panel-verdict.json for a child whose
+# run-level verdict.json says fail; the reader must not count that as delivered.
+
+_RUN_LEVEL_FAIL = {"verdict": "fail", "failed_nodes": 3, "source": "execute@run-level"}
+_PURE_PRESCREEN = {"panel_score": 87.5, "pass": True, "source": "rubric-prescreen",
+                   "task_class": "code-fix", "scale": 100, "prescreen": {"rubric": "r"}}
+
+
+def _child(tmp_path: Path, run_level: dict | None, panel: dict | None) -> Path:
+    child = tmp_path / "child"
+    child.mkdir()
+    if run_level is not None:
+        (child / "verdict.json").write_text(json.dumps(run_level), encoding="utf-8")
+    if panel is not None:
+        (child / "panel-verdict.json").write_text(json.dumps(panel), encoding="utf-8")
+    return child
+
+
+def test_failed_run_level_verdict_with_pure_prescreen_pass_is_not_delivered(tmp_path):
+    child = _child(tmp_path, _RUN_LEVEL_FAIL, _PURE_PRESCREEN)
+
+    verdict = psd._read_child_verdict(child)
+
+    assert verdict is not None
+    assert verdict["pass"] is False
+    assert verdict["_source_path"].endswith("verdict.json")
+
+
+def test_request_changes_panel_with_prescreen_setdefault_pass_is_not_delivered(tmp_path):
+    panel = {"verdict": "REQUEST_CHANGES", "pass": True, "panel_score": 91.0,
+             "source": "rubric-prescreen", "prescreen": {}}
+    child = _child(tmp_path, _RUN_LEVEL_FAIL, panel)
+
+    verdict = psd._read_child_verdict(child)
+
+    assert verdict is not None
+    assert verdict["pass"] is False
+    assert verdict["_source_path"].endswith("panel-verdict.json")
+
+
+def test_approve_panel_stamped_by_the_prescreen_is_still_delivered(tmp_path):
+    panel = {"verdict": "APPROVE", "pass": True, "panel_score": 91.0,
+             "source": "rubric-prescreen", "prescreen": {}, "tier": "tier4_synth"}
+    child = _child(tmp_path, _RUN_LEVEL_FAIL, panel)
+
+    verdict = psd._read_child_verdict(child)
+
+    assert verdict is not None
+    assert verdict["pass"] is True
+    assert verdict["_source_path"].endswith("panel-verdict.json")
+
+
+def test_pure_prescreen_with_passing_run_level_word_reads_delivered(tmp_path):
+    child = _child(tmp_path, {"verdict": "pass", "source": "execute@run-level"},
+                   _PURE_PRESCREEN)
+
+    verdict = psd._read_child_verdict(child)
+
+    assert verdict is not None and verdict["pass"] is True
+
+
+def test_pure_prescreen_with_no_run_level_verdict_decides_nothing(tmp_path):
+    assert psd._read_child_verdict(_child(tmp_path, None, _PURE_PRESCREEN)) is None
