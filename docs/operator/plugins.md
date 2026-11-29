@@ -45,8 +45,10 @@ The validator rejects, before anything is copied:
 - a name that does not match `^[a-z][a-z0-9-]{1,47}$`;
 - an **absolute** path;
 - any path containing a `..` segment;
-- a symlink (manifest entry or nested file) that resolves **outside** the pack
-  root;
+- any **symlink** — the provided entry itself, a directory or a file inside it,
+  whether it points inside or outside the pack. The error names the symlink's
+  pack-relative path (for example
+  `recipes/x/leak is a symlink; packs may not contain symlinks`);
 - a recipe dir without `workflow.yaml`, a skill dir without `SKILL.md`, or a
   verifier entry that is not a file.
 
@@ -113,11 +115,50 @@ unreadable file, or a tier other than `simple`/`secure`, is a config error
 - an index entry carrying `sha256` must match the pack's canonical digest
   (exit 1 on mismatch);
 - the typed pack **name** confirms;
-- any risky command in a verifier **blocks** the install (exit 1).
+- any risky command **blocks** the install (exit 1). The scan covers every
+  verifier, every file under a provided recipe whose name ends in `.py`,
+  `.sh` or `.bash` (or which carries an executable bit), and every `check:`
+  string in a recipe's `recipe.spec.json`. Markdown prompts (`.md`) are
+  documentation, not executable content, and are **not** scanned.
 
 The canonical digest used by `sha256` is the SHA-256 of sorted
-`<posix-relative-path>\0<sha256-of-file>\n` lines over every provided file. The
-same formula is documented in `config/plugin-index.example.yaml`.
+`<posix-relative-path>\0<sha256-of-file>\n` lines over exactly the files the
+manifest **provides** — not every file in the pack (`mini-ork-pack.yaml` itself
+is not part of it). Reproduce it from the docs snippet below, which is also
+mirrored in `config/plugin-index.example.yaml`:
+
+<!-- digest-snippet begin -->
+```python
+import hashlib
+from pathlib import Path
+
+import yaml
+
+root = Path(globals().get("pack_dir", "path/to/pack"))
+manifest_path = root / "mini-ork-pack.yaml"
+provides = (
+    (yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {})
+    .get("provides")
+    or {}
+)
+files = []
+for kind in ("recipes", "verifiers", "skills"):
+    for entry in provides.get(kind) or []:
+        base = root / entry
+        if base.is_file():
+            files.append(base)
+        elif base.is_dir():
+            files.extend(p for p in base.rglob("*") if p.is_file())
+lines = sorted(
+    (p.relative_to(root).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest())
+    for p in files
+)
+h = hashlib.sha256()
+for rel, digest in lines:
+    h.update(f"{rel}\0{digest}\n".encode("utf-8"))
+print(h.hexdigest())
+```
+<!-- digest-snippet end -->
 
 ### Ownership, `--replace` and `--allow-shadow`
 
@@ -130,16 +171,33 @@ same formula is documented in `config/plugin-index.example.yaml`.
 
 ### Atomicity and rollback
 
-Everything is staged into a temp dir under the home, then moved into place.
-Each installed recipe is then run through the same check as
-`mini-ork recipes check` (`mini_ork.cli.recipes.check_recipe`). On any error the
-whole install is rolled back: placed files are deleted and anything replaced is
-restored from `plugin-backups/`. Exit code **1**.
+Everything is staged into a temp dir under the home, then moved into place one
+file at a time — only the files the validator accepted, never a copied tree, so
+a symlink cannot be smuggled in by the copy step. Each installed recipe is then
+run through the same check as `mini-ork recipes check`
+(`mini_ork.cli.recipes.check_recipe`). On any error the whole install is rolled
+back: placed files are deleted and anything replaced is restored from
+`plugin-backups/`. Exit code **1**.
+
+### Upgrades
+
+Installing a newer version of an already-installed pack reconciles the two file
+lists:
+
+- a file the previous version installed that the new version no longer provides
+  is **removed** if its current SHA-256 still matches the lock;
+- the same file is **kept and reported** when it has been edited locally, so a
+  user's changes are never silently destroyed;
+- the new lock entry lists only the new version's files.
 
 ## Lock file
 
 `<home>/plugins.lock.json`, mode **0600**, written atomically (write to a temp
-file, then `os.replace`):
+file, then `os.replace`). `install` and `remove` hold an exclusive
+`fcntl.flock` on `<home>/plugins.lock.json.lock` for the whole
+read-modify-write, so concurrent commands serialize instead of losing an entry.
+On a platform without `fcntl` the write is still atomic but not cross-process
+serialized.
 
 ```json
 {

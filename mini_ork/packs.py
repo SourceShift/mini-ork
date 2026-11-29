@@ -29,6 +29,7 @@ drift / failed check, ``2`` usage or configuration error.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -42,6 +43,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+
+try:  # POSIX only; a missing fcntl degrades to lock-free atomic writes
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None
 
 #: The manifest file at a pack's root.
 MANIFEST_NAME = "mini-ork-pack.yaml"
@@ -160,6 +166,14 @@ class Manifest:
     files: list[Path] = field(default_factory=list)
 
 
+def _symlink_error(path: Path, root: Path) -> ManifestError:
+    try:
+        rel = path.relative_to(root).as_posix()
+    except ValueError:
+        rel = str(path)
+    return ManifestError(f"{rel} is a symlink; packs may not contain symlinks")
+
+
 def _safe_rel(entry: str, root: Path) -> Path:
     """Resolve a manifest path, refusing escapes before touching the filesystem."""
     if not isinstance(entry, str) or not entry.strip():
@@ -170,6 +184,16 @@ def _safe_rel(entry: str, root: Path) -> Path:
     if ".." in raw.parts:
         raise ManifestError(f"manifest path {entry!r} must not contain a '..' segment")
     target = root / raw
+    # Refuse a symlink anywhere on the path, not just the last component:
+    # resolving would follow the link and hide the fact that it was one. Every
+    # prefix is checked before descending, so an ancestor link such as
+    # ``recipes -> real`` is refused even though it points inside the pack.
+    probe = root
+    for part in raw.parts:
+        probe = probe / part
+        if probe.is_symlink():
+            rel = probe.relative_to(root).as_posix()
+            raise ManifestError(f"{rel} is a symlink; packs may not contain symlinks")
     try:
         resolved = target.resolve(strict=True)
     except OSError as exc:
@@ -180,17 +204,41 @@ def _safe_rel(entry: str, root: Path) -> Path:
 
 
 def _walk_entry(entry: Path, root: Path) -> list[Path]:
-    """Files under one manifest entry; every symlink must stay inside the pack."""
+    """Every regular file under one entry; any symlink refuses the pack.
+
+    Walks with ``followlinks=False`` and checks the entry, each directory and
+    each file explicitly, so a link is refused whether it points inside or
+    outside the pack. The install copy step copies exactly this list.
+    """
+    if entry.is_symlink():
+        raise _symlink_error(entry, root)
     if entry.is_file():
         return [entry]
+    if not entry.is_dir():
+        raise ManifestError(
+            f"{entry.relative_to(root).as_posix()} is neither a regular file "
+            "nor a directory"
+        )
     files: list[Path] = []
-    for p in sorted(entry.rglob("*")):
-        if not p.is_file():
-            continue
-        if not _within(p.resolve(), root):
-            raise ManifestError(f"{p} resolves outside the pack")
-        files.append(p)
-    return files
+    for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
+        base = Path(dirpath)
+        for name in list(dirnames):
+            child = base / name
+            if child.is_symlink():
+                raise _symlink_error(child, root)
+        for name in filenames:
+            child = base / name
+            if child.is_symlink():
+                raise _symlink_error(child, root)
+            # Only regular files are installable content. FIFOs, sockets and
+            # device nodes were filtered out by the pre-hardening
+            # ``rglob`` + ``is_file()`` walk; keep that filter so a named pipe
+            # can neither crash the copy nor make the risky scan block on a
+            # read that never returns.
+            if not child.is_file():
+                continue
+            files.append(child)
+    return sorted(files)
 
 
 def load_manifest(pack_root: Path) -> Manifest:
@@ -364,6 +412,36 @@ def lock_path(home: Path) -> Path:
     return Path(home) / LOCK_NAME
 
 
+def lock_sidecar(home: Path) -> Path:
+    """The advisory lock file guarding the lock's read-modify-write."""
+    return Path(home) / (LOCK_NAME + ".lock")
+
+
+@contextlib.contextmanager
+def _lock_plugins(home: Path):
+    """Exclusive ``flock`` over the whole lock read-modify-write.
+
+    Held from reading ``plugins.lock.json`` until the atomic write completes,
+    so two installs (or an install and a remove) serialize instead of losing
+    one entry. On a platform without ``fcntl`` the critical section still runs
+    and the write stays atomic — only the cross-process mutex is unavailable.
+    """
+    if fcntl is None:
+        yield
+        return
+    home = Path(home)
+    home.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_sidecar(home), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def read_lock(home: Path) -> dict:
     path = lock_path(home)
     if not path.is_file():
@@ -513,6 +591,27 @@ def _targets(manifest: Manifest) -> list[Target]:
     return targets
 
 
+def _copy_plan(
+    manifest: Manifest, targets: Iterable[Target]
+) -> list[tuple[str, Path]]:
+    """``(dest_rel, src)`` for every validated file — the only copy surface.
+
+    Built from :attr:`Manifest.files`, which the validator walked with symlinks
+    refused, so a link can never reach the copy step. Directory targets copy
+    their files one by one; no tree is copied.
+    """
+    plan: dict[str, Path] = {}
+    for target in targets:
+        if target.is_dir:
+            for path in manifest.files:
+                if _within(path, target.src):
+                    rel = path.relative_to(target.src).as_posix()
+                    plan[f"{target.rel}/{rel}"] = path
+        else:
+            plan[target.rel] = target.src
+    return sorted(plan.items())
+
+
 def _engine_recipe_ids() -> set[str]:
     """Recipe ids the engine ships, used for the shadow guard."""
     from mini_ork.recipes_catalog import list_recipes
@@ -572,6 +671,108 @@ def _verifier_display_map(manifest: Manifest) -> list[tuple[Path, str]]:
     return sorted(seen.items(), key=lambda item: item[1])
 
 
+#: Recipe files scanned for risky commands besides verifiers.
+_SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
+
+
+def _has_exec_bit(path: Path) -> bool:
+    try:
+        return bool(path.stat().st_mode & 0o111)
+    except OSError:
+        return False
+
+
+def _recipe_spec_checks(data) -> list[str]:
+    """The ``check:`` strings of a parsed recipe spec.
+
+    ``recipe.spec.json`` stores each step's command under ``steps[].check``
+    (see ``mini_ork.recipe_author.SPEC_SCHEMA``), which is where the renderer
+    emits it. A top-level ``checks`` array (older drafts or a hand-written
+    spec) is tolerated as well, so no spelling of a check command escapes the
+    scan.
+    """
+    checks: list[str] = []
+
+    def add(value) -> None:
+        if isinstance(value, str) and value.strip():
+            checks.append(value)
+
+    if not isinstance(data, dict):
+        return checks
+    steps = data.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict):
+                add(step.get("check"))
+    extra = data.get("checks")
+    if isinstance(extra, list):
+        for item in extra:
+            if isinstance(item, dict):
+                add(item.get("check"))
+            else:
+                add(item)
+    return checks
+
+
+def _recipe_spec_check_hits(path: Path) -> list[dict]:
+    """Risky hits among the ``check:`` strings of a ``recipe.spec.json``."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    hits: list[dict] = []
+    for check in _recipe_spec_checks(data):
+        hits.extend(scan_text_for_risky(check))
+    return hits
+
+
+def _risky_report(
+    manifest: Manifest, verifier_map: list[tuple[Path, str]]
+) -> list[tuple[str, list[dict]]]:
+    """Risky hits over verifiers, recipe scripts and recipe spec checks.
+
+    ``.md`` prompts are never scanned: they are documentation, not executable
+    content. A recipe script is any file under a provided recipe whose name
+    ends in ``.py``/``.sh``/``.bash`` or which carries an executable bit.
+    """
+    seen: dict[str, list[dict]] = {}
+
+    def add(display: str, hits: list[dict]) -> None:
+        if hits:
+            seen.setdefault(display, []).extend(hits)
+
+    for path, display in verifier_map:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        add(display, scan_text_for_risky(text))
+
+    for recipe in manifest.recipes:
+        for path in manifest.files:
+            if not _within(path, recipe):
+                continue
+            display = path.relative_to(manifest.root).as_posix()
+            hits: list[dict] = []
+            if path.name.endswith(_SCRIPT_SUFFIXES) or _has_exec_bit(path):
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                hits.extend(scan_text_for_risky(text))
+            if path.name == "recipe.spec.json":
+                hits.extend(_recipe_spec_check_hits(path))
+            add(display, hits)
+
+    report: list[tuple[str, list[dict]]] = []
+    for display in sorted(seen):
+        by_pattern: dict[str, dict] = {}
+        for hit in seen[display]:
+            by_pattern[hit["pattern"]] = hit
+        report.append((display, list(by_pattern.values())))
+    return report
+
+
 def render_review(
     manifest: Manifest, source: ResolvedSource
 ) -> tuple[str, list[tuple[str, list[dict]]]]:
@@ -600,7 +801,6 @@ def render_review(
     verifier_map = _verifier_display_map(manifest)
     if not verifier_map:
         lines.append("  (none)")
-    risky: list[tuple[str, list[dict]]] = []
     for path, display in verifier_map:
         lines.append(f"  - {display}")
     lines.append("")
@@ -617,10 +817,9 @@ def render_review(
             lines.append(f"  --- {display} ---")
             for line in body[:40]:
                 lines.append(f"  | {line}")
-            hits = scan_text_for_risky(text)
-            if hits:
-                risky.append((display, hits))
         lines.append("")
+
+    risky = _risky_report(manifest, verifier_map)
 
     if risky:
         lines.append("Risky commands:")
@@ -666,6 +865,42 @@ def _remove_path(path: Path) -> None:
         path.unlink()
 
 
+def _restore_symlink(src: Path, dest: Path) -> None:
+    """Recreate ``dest`` as a symlink with the same target as ``src``."""
+    target = os.readlink(src)
+    if dest.is_symlink() or dest.exists():
+        _remove_path(dest)
+    os.symlink(target, dest)
+
+
+def _copy_tree_no_links(src: Path, dest: Path) -> None:
+    """Copy a directory tree, preserving (never following) links.
+
+    Used by rollback to put a backed-up foreign directory back exactly as it
+    was: a symlink is recreated with its original target rather than silently
+    dropped, so the restore is not lossy.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        base = Path(dirpath)
+        target_dir = dest / base.relative_to(src)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        keep: list[str] = []
+        for name in dirnames:
+            child = base / name
+            if child.is_symlink():
+                _restore_symlink(child, target_dir / name)
+            else:
+                keep.append(name)
+        dirnames[:] = keep
+        for name in filenames:
+            child = base / name
+            if child.is_symlink():
+                _restore_symlink(child, target_dir / name)
+            elif child.is_file():
+                shutil.copy2(child, target_dir / name)
+
+
 def _rollback(
     home: Path, placed: list[str], backups: list[tuple[Path, str]]
 ) -> None:
@@ -676,14 +911,18 @@ def _rollback(
         dest = home / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         # Copy, not move: the backup stays in plugin-backups for recovery.
-        if backup.is_file():
-            if dest.exists():
+        # ``is_symlink`` is tested first because ``is_file``/``is_dir`` would
+        # follow the link and restore the wrong thing.
+        if backup.is_symlink():
+            _restore_symlink(backup, dest)
+        elif backup.is_file():
+            if dest.exists() or dest.is_symlink():
                 _remove_path(dest)
             shutil.copy2(backup, dest)
         elif backup.is_dir():
-            if dest.exists():
+            if dest.exists() or dest.is_symlink():
                 _remove_path(dest)
-            shutil.copytree(backup, dest)
+            _copy_tree_no_links(backup, dest)
 
 
 def install(
@@ -777,7 +1016,12 @@ def install(
             err.write(f"mini-ork plugin: {exc}\n")
             return EXIT_USAGE
 
-        targets = _targets(manifest)
+        try:
+            targets = _targets(manifest)
+            plan = _copy_plan(manifest, targets)
+        except ConfigError as exc:
+            err.write(f"mini-ork plugin: {exc}\n")
+            return EXIT_USAGE
 
         # Engine-recipe shadow guard.
         engine_ids = _engine_recipe_ids()
@@ -789,28 +1033,10 @@ def install(
                 )
                 return EXIT_BLOCKED
 
-        # Ownership: an existing target not listed in this pack's lock entry is
-        # foreign and needs --replace.
-        try:
-            lock = read_lock(home)
-        except ConfigError as exc:
-            err.write(f"mini-ork plugin: {exc}\n")
-            return EXIT_USAGE
-        owned_files = set((lock.get(manifest.name) or {}).get("files") or {})
-        for target in targets:
-            existing = home / target.rel
-            if (existing.exists() or existing.is_symlink()) and not _target_owned(
-                target.rel, owned_files
-            ):
-                if not replace:
-                    err.write(
-                        f"mini-ork plugin: {target.rel} already exists and is not "
-                        f"owned by {manifest.name}; pass --replace to back it up "
-                        "and overwrite\n"
-                    )
-                    return EXIT_BLOCKED
-
-        # Secure-tier index digest.
+        # Digest, review and confirmation read only the pack source, so they
+        # run before the lock. An exclusive plugins flock held across an
+        # interactive prompt would block a concurrent install or remove until
+        # whoever is at this terminal answers.
         if tier == "secure" and expected_sha is not None:
             actual = canonical_digest(manifest)
             if actual != expected_sha:
@@ -826,12 +1052,12 @@ def install(
         if risky:
             if tier == "secure":
                 err.write(
-                    "mini-ork plugin: blocked: risky commands in pack verifiers "
+                    "mini-ork plugin: blocked: risky commands in pack files "
                     f"({len(risky)} file(s))\n"
                 )
                 return EXIT_BLOCKED
             review_stream.write(
-                f"warning: {len(risky)} verifier file(s) contain risky commands; "
+                f"warning: {len(risky)} pack file(s) contain risky commands; "
                 "review the flagged lines above\n"
             )
 
@@ -850,74 +1076,140 @@ def install(
                 err.write("mini-ork plugin: aborted (not confirmed)\n")
                 return EXIT_BLOCKED
 
-        # Stage everything under the home, then move into place.
-        stage_root = Path(
-            tempfile.mkdtemp(prefix=".plugin-stage-", dir=str(home))
-        )
-        placed: list[str] = []
-        backups: list[tuple[Path, str]] = []
-        lock_files: dict[str, str] = {}
-        try:
-            for target in targets:
-                dest = stage_root / target.rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_dir:
-                    shutil.copytree(target.src, dest)
-                else:
-                    shutil.copy2(target.src, dest)
-            for staged in _iter_files(stage_root):
-                rel = staged.relative_to(stage_root).as_posix()
-                lock_files[rel] = _sha256_file(staged)
-
-            backup_dir = _backup_dir(home, manifest.name)
+        # Everything below reads and rewrites the lock, so it runs under one
+        # exclusive flock: two concurrent installs cannot lose each other's
+        # entry. The sidecar is ``plugins.lock.json.lock``; on a platform
+        # without ``fcntl`` the writes stay atomic but unserialized.
+        kept_stale: list[str] = []
+        with _lock_plugins(home):
+            # Ownership: an existing target not listed in this pack's lock entry
+            # is foreign and needs --replace. Re-read under the lock: another
+            # process may have claimed a target while this one was at the prompt.
+            try:
+                lock = read_lock(home)
+            except ConfigError as exc:
+                err.write(f"mini-ork plugin: {exc}\n")
+                return EXIT_USAGE
+            owned_files = set((lock.get(manifest.name) or {}).get("files") or {})
             for target in targets:
                 existing = home / target.rel
-                if existing.exists() or existing.is_symlink():
-                    backup = backup_dir / target.rel
-                    backup.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(existing), str(backup))
-                    backups.append((backup, target.rel))
-                dest = home / target.rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(stage_root / target.rel), str(dest))
-                placed.append(target.rel)
-
-            failures: list[tuple[str, list[dict]]] = []
-            for target in targets:
-                if target.kind != "recipe":
-                    continue
-                from mini_ork.cli.recipes import check_recipe
-
-                findings = check_recipe(home, target.name)
-                errors = [
-                    f for f in findings if f.get("severity") == "error"
-                ]
-                if errors:
-                    failures.append((target.name, errors))
-            if failures:
-                _rollback(home, placed, backups)
-                for name, errors in failures:
-                    for finding in errors:
+                if (existing.exists() or existing.is_symlink()) and not _target_owned(
+                    target.rel, owned_files
+                ):
+                    if not replace:
                         err.write(
-                            f"mini-ork plugin: {name}: {finding.get('kind')}: "
-                            f"{finding.get('detail')}\n"
+                            f"mini-ork plugin: {target.rel} already exists and is not "
+                            f"owned by {manifest.name}; pass --replace to back it up "
+                            "and overwrite\n"
                         )
-                err.write(
-                    "mini-ork plugin: install rolled back; no pack files remain\n"
-                )
-                return EXIT_BLOCKED
+                        return EXIT_BLOCKED
 
-            entry = {
-                "version": manifest.version,
-                "source": resolved.display,
-                "commit": resolved.commit,
-                "installed_at": _utc_now(),
-                "files": lock_files,
-            }
-            lock[manifest.name] = entry
-            write_lock(home, lock)
-        finally:
-            shutil.rmtree(stage_root, ignore_errors=True)
+            # Stage the validated files under the home, then move them into
+            # place one at a time. No tree copy: the copy surface is exactly
+            # ``plan``, the file list the validator already accepted.
+            stage_root = Path(
+                tempfile.mkdtemp(prefix=".plugin-stage-", dir=str(home))
+            )
+            placed: list[str] = []
+            backups: list[tuple[Path, str]] = []
+            lock_files: dict[str, str] = {}
+            try:
+                for dest_rel, src in plan:
+                    dest = stage_root / dest_rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dest)
+                for staged in _iter_files(stage_root):
+                    rel = staged.relative_to(stage_root).as_posix()
+                    lock_files[rel] = _sha256_file(staged)
+
+                backup_dir = _backup_dir(home, manifest.name)
+                # A foreign directory target is moved whole, so --replace
+                # backs up all of it, not just the files this version carries.
+                for target in targets:
+                    if not target.is_dir:
+                        continue
+                    existing = home / target.rel
+                    if (
+                        (existing.exists() or existing.is_symlink())
+                        and not _target_owned(target.rel, owned_files)
+                    ):
+                        backup = backup_dir / target.rel
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(existing), str(backup))
+                        backups.append((backup, target.rel))
+
+                for dest_rel in sorted(lock_files):
+                    dest = home / dest_rel
+                    if dest.exists() or dest.is_symlink():
+                        backup = backup_dir / dest_rel
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(dest), str(backup))
+                        backups.append((backup, dest_rel))
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(stage_root / dest_rel), str(dest))
+                    placed.append(dest_rel)
+
+                failures: list[tuple[str, list[dict]]] = []
+                for target in targets:
+                    if target.kind != "recipe":
+                        continue
+                    from mini_ork.cli.recipes import check_recipe
+
+                    findings = check_recipe(home, target.name)
+                    errors = [
+                        f for f in findings if f.get("severity") == "error"
+                    ]
+                    if errors:
+                        failures.append((target.name, errors))
+                if failures:
+                    _rollback(home, placed, backups)
+                    for name, errors in failures:
+                        for finding in errors:
+                            err.write(
+                                f"mini-ork plugin: {name}: {finding.get('kind')}: "
+                                f"{finding.get('detail')}\n"
+                            )
+                    err.write(
+                        "mini-ork plugin: install rolled back; no pack files remain\n"
+                    )
+                    return EXIT_BLOCKED
+
+                # Upgrade: drop files the previous version left behind whose
+                # hash still matches the lock; keep and report edited ones.
+                previous_files = (
+                    lock.get(manifest.name) or {}
+                ).get("files") or {}
+                removed_stale: list[str] = []
+                for rel, expected in previous_files.items():
+                    if rel in lock_files:
+                        continue
+                    path = home / rel
+                    if not path.is_file():
+                        continue
+                    if _sha256_file(path) == expected:
+                        _remove_path(path)
+                        removed_stale.append(rel)
+                    else:
+                        kept_stale.append(rel)
+                _prune_empty_dirs(home, removed_stale)
+
+                entry = {
+                    "version": manifest.version,
+                    "source": resolved.display,
+                    "commit": resolved.commit,
+                    "installed_at": _utc_now(),
+                    "files": lock_files,
+                }
+                lock[manifest.name] = entry
+                write_lock(home, lock)
+            finally:
+                shutil.rmtree(stage_root, ignore_errors=True)
+
+        for rel in kept_stale:
+            err.write(
+                f"mini-ork plugin: kept modified stale file {rel} "
+                "(left by the previous version; not deleted)\n"
+            )
 
         if as_json:
             out.write(
@@ -980,28 +1272,34 @@ def verify_packs(home: Path, name: str | None = None) -> tuple[int, list[dict]]:
 def remove_pack(home: Path, name: str) -> tuple[int, dict]:
     """Delete locked files whose hash still matches; keep and report the rest."""
     home = Path(home)
-    lock = read_lock(home)
-    if name not in lock:
-        raise ConfigError(f"no installed pack named {name!r}")
-    entry = lock[name]
-    files = entry.get("files") if isinstance(entry, dict) else None
-    if not isinstance(files, dict):
-        raise ConfigError(f"lock entry for {name!r} has no file map")
     removed: list[str] = []
     kept: list[str] = []
     missing: list[str] = []
-    for rel, expected in files.items():
-        path = home / rel
-        if not path.is_file():
-            missing.append(rel)
-        elif _sha256_file(path) != expected:
-            kept.append(rel)
-        else:
-            path.unlink()
-            removed.append(rel)
-    del lock[name]
-    write_lock(home, lock)
-    _prune_empty_dirs(home, removed)
+    # Same exclusive lock as install: the read-modify-write must not interleave
+    # with a concurrent install of another pack.
+    with _lock_plugins(home):
+        lock = read_lock(home)
+        if name not in lock:
+            raise ConfigError(f"no installed pack named {name!r}")
+        entry = lock[name]
+        files = entry.get("files") if isinstance(entry, dict) else None
+        if not isinstance(files, dict):
+            raise ConfigError(f"lock entry for {name!r} has no file map")
+        for rel, expected in files.items():
+            path = home / rel
+            if not path.is_file():
+                missing.append(rel)
+            elif _sha256_file(path) != expected:
+                kept.append(rel)
+            else:
+                path.unlink()
+                removed.append(rel)
+        del lock[name]
+        write_lock(home, lock)
+        # Prune while still holding the lock: releasing it first could let a
+        # concurrent install create a parent directory that this pass then
+        # rmdir's out from under the file it is about to move in.
+        _prune_empty_dirs(home, removed)
     report = {
         "pack": name,
         "removed": sorted(removed),

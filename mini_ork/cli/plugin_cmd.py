@@ -130,15 +130,21 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     home = _home()
     if args.verb == "install":
-        return packs.install(
-            args.source,
-            home=home,
-            ref=args.ref,
-            assume_yes=args.yes,
-            replace=args.replace,
-            allow_shadow=args.allow_shadow,
-            as_json=args.json,
-        )
+        try:
+            return packs.install(
+                args.source,
+                home=home,
+                ref=args.ref,
+                assume_yes=args.yes,
+                replace=args.replace,
+                allow_shadow=args.allow_shadow,
+                as_json=args.json,
+            )
+        except packs.ConfigError as exc:
+            # A configuration error is a one-line exit-2 message, never a
+            # traceback — wherever in install it was raised.
+            sys.stderr.write(f"mini-ork plugin: {exc}\n")
+            return packs.EXIT_USAGE
     if args.verb == "list":
         return _cmd_list(args, home)
     if args.verb == "verify":
