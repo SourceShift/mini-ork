@@ -24,8 +24,10 @@ The box is **cattle** (``down()`` = ``docker rm -f``); the shared drive is the
 """
 from __future__ import annotations
 
+import math
 import os
 import secrets
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -40,6 +42,9 @@ __all__ = ["AioWorkspace", "register"]
 DEFAULT_IMAGE = "ghcr.io/agent-infra/sandbox:1.11.0"
 _API_PORT = 8080
 _AIO_LOOPBACK = "127.0.0.1"
+# The first pull of the AIO image is large and can outlast `docker run`'s 180 s
+# timeout; `up()` grants the explicit pull this much longer budget.
+_PULL_TIMEOUT_S = 1800
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
@@ -48,13 +53,37 @@ _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
 def _http_status(url: str, headers: Mapping[str, str], timeout: float) -> int:
     """HTTP status for ``url`` — the readiness-probe seam tests fake.
 
-    Stdlib ``urllib`` only (no new dependency). Any transport error returns
-    ``0`` (a status that is never 200) rather than raising, so the caller's
-    poll loop keeps trying until its deadline.
+    Stdlib ``urllib`` only (no new dependency). The opener is built with a
+    no-proxy ``ProxyHandler({})`` so the probe — which carries the per-box
+    ``X-AIO-API-Key`` — is ALWAYS sent straight to its loopback target, never
+    routed through a proxy the ambient ``HTTP_PROXY``/``HTTPS_PROXY`` might
+    select. Any transport error returns ``0`` (a status that is never 200)
+    rather than raising, so the caller's poll loop keeps trying until its
+    deadline.
     """
     req = urllib.request.Request(url, headers=dict(headers))
+    opener = urllib.request.OpenerDirector()
+    # The one custom handler is the no-proxy ProxyHandler; the rest are the
+    # standard HTTP stack (HTTPErrorProcessor + HTTPDefaultErrorHandler turn a
+    # 4xx/5xx into HTTPError so the code below can return it). ``build_opener``
+    # would be the idiomatic spelling, but a ProxyHandler double (a plain
+    # callable returning a non-handler) makes it raise, so attach the proxy
+    # handler only when it really is a handler. In production it always is,
+    # and the empty mapping keeps the probe off any ambient proxy.
+    proxy = urllib.request.ProxyHandler({})
+    if isinstance(proxy, urllib.request.BaseHandler):
+        opener.add_handler(proxy)
+    for klass in (
+        urllib.request.HTTPHandler,
+        urllib.request.HTTPSHandler,
+        urllib.request.HTTPDefaultErrorHandler,
+        urllib.request.HTTPRedirectHandler,
+        urllib.request.HTTPErrorProcessor,
+        urllib.request.UnknownHandler,
+    ):
+        opener.add_handler(klass())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
@@ -83,21 +112,38 @@ def _bool_env(name: str, src: Mapping[str, str]) -> bool:
     )
 
 
+def _valid_ready_timeout(value: float) -> bool:
+    """True when ``value`` is a finite number strictly greater than zero."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
 def _float_env(name: str, src: Mapping[str, str]) -> float | None:
-    """Parse a float env var, or ``None`` when unset/blank.
+    """Parse a positive finite float env var, or ``None`` when unset/blank.
 
     A malformed value raises ``RuntimeError`` NAMING the variable (never echoing
-    its value) — fail closed, unlike a silent ``None`` fallback.
+    its value) — fail closed, unlike a silent ``None`` fallback. ``nan``,
+    ``inf``, zero and negatives are rejected the same way: they would make the
+    readiness poll loop never end (or never run).
     """
     raw = (src.get(name) or "").strip()
     if not raw:
         return None
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         raise RuntimeError(
             f"{name} is set to a non-numeric value; expected a number of seconds"
         ) from None
+    if not _valid_ready_timeout(value):
+        raise RuntimeError(
+            f"{name} must be a finite number of seconds greater than zero"
+        )
+    return value
 
 
 class AioWorkspace(DockerWorkspace):
@@ -118,12 +164,48 @@ class AioWorkspace(DockerWorkspace):
         ready_timeout_s: float = 120.0,
         **docker_kw: Any,
     ) -> None:
+        if not _valid_ready_timeout(ready_timeout_s):
+            raise ValueError(
+                f"ready_timeout_s must be a finite number greater than zero; "
+                f"got {ready_timeout_s!r}"
+            )
         self._browser = bool(browser)
         self._ready_timeout_s = ready_timeout_s
         self._api_key = secrets.token_urlsafe(32)
         self._api_url: str | None = None
         docker_kw.setdefault("name", f"mo-aio-{uuid.uuid4().hex[:12]}")
         super().__init__(image=image, drive_root=drive_root, **docker_kw)
+
+    def up(self) -> None:
+        """Ensure the AIO image is present, then launch via the docker transport.
+
+        The first pull of the AIO image is large enough to outlast ``docker
+        run``'s 180 s timeout, so an absent image is pulled up front with the
+        ``_PULL_TIMEOUT_S`` budget; a failed or timed-out pull raises naming
+        the image and the pull's stderr (never the API key). ``super().up()``
+        keeps ``docker run`` and the readiness wait unchanged.
+        """
+        if self._cid is not None:
+            return
+        # Daemon first: a down daemon is a clear "not reachable" error, not a
+        # misleading "pull failed", and its 20 s-bounded `docker info` bounds
+        # the wait for a wedged daemon before the image check even runs.
+        self._require_daemon()
+        inspect = self._docker("inspect", self._image, timeout=30)
+        if inspect.returncode != 0:
+            try:
+                pull = self._docker("pull", self._image, timeout=_PULL_TIMEOUT_S)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(
+                    f"docker pull timed out after {_PULL_TIMEOUT_S}s for image "
+                    f"{self._image!r}"
+                ) from exc
+            if pull.returncode != 0:
+                raise RuntimeError(
+                    f"docker pull failed ({pull.returncode}) for image "
+                    f"{self._image!r}: {pull.stderr.strip() or pull.stdout.strip()}"
+                )
+        super().up()
 
     # --- launch shape -----------------------------------------------------
     def _run_args(self) -> list[str]:
@@ -156,6 +238,8 @@ class AioWorkspace(DockerWorkspace):
         if self._browser:
             # Chromium needs an unconfined seccomp profile; the ONLY path to it.
             args += ["--security-opt", "seccomp=unconfined"]
+            # Docker's 64 MB default /dev/shm crashes Chromium renderers.
+            args += ["--shm-size=2g"]
         else:
             args += ["-e", "DISABLE_BROWSER=true", "-e", "DISABLE_VNC=true"]
         args += ["-e", "DISABLE_JUPYTER=true", "-e", "DISABLE_CODE_SERVER=true"]
