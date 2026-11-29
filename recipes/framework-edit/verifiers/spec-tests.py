@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+"""framework-edit blind spec-tests verifier.
+
+Runs the spec tests authored from the kickoff and refuses to certify a suite the
+implementer rewrote. The full input/output contract is in the comment header
+below; the isolation knob it documents is ``MO_SPEC_TESTS_JOINT=1``, which
+restores the single joint pytest process (by default two or more spec files each
+run in their own process).
+"""
 # verifiers/spec-tests.py — run the blind spec tests authored from the kickoff.
 #
 # A framework-edit run passes today when the implementer's OWN tests pass, and
@@ -23,6 +31,15 @@
 #                       run_events, the timestamp the tamper check compares to
 #   MO_SPEC_TESTS_TIMEOUT_S — pytest timeout (default 900; a present-but-malformed
 #                       value fails closed, like kickoff-contract's measure knob)
+#   MO_SPEC_TESTS_JOINT — set to `1` to restore the pre-isolation behaviour: one
+#                       pytest process over the whole spec directory. By default
+#                       two or more spec files each run in their OWN process, so
+#                       one file's import-time `sys.modules` / `sys.path` surgery
+#                       cannot corrupt another file's module bindings. The
+#                       per-process outputs are merged into the single text shape
+#                       the parsers below already read. A single spec file always
+#                       runs in one process over the directory (byte-identical to
+#                       the joint invocation).
 #
 # A spec test runs under a scrubbed env (`mini_ork.verify.test_env.
 # scrubbed_test_env`, exactly as kickoff-contract.py does): provider credentials
@@ -67,6 +84,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 
 # mini-ork's verifiers are standalone scripts. The executor exports PYTHONPATH,
@@ -117,6 +135,11 @@ _SPEC_FILE_RE = re.compile(r"^test_.*\.py$")
 # `unselected_executed`). SKIPPED is absent on purpose: `-rA` folds skips into
 # `SKIPPED [n] file.py:line: reason`, which carries no nodeid to check.
 _ITEM_LINE_RE = re.compile(r"^(PASSED|FAILED|ERROR|XFAIL|XPASS)\s+(\S+)")
+# `-rA` groups skips by reason — `SKIPPED [2] test_x.py:5: reason` — and the
+# bracket is how many tests share that reason. The line carries no nodeid, so
+# `_ITEM_LINE_RE` skips it; the merged total counts it here instead, or a suite
+# with skips reports fewer tests than pytest itself would.
+_SKIPPED_LINE_RE = re.compile(r"^SKIPPED\s+\[(\d+)\]")
 # The `-rA` section and its closing count line (`2 failed in 0.04s`). Off CI,
 # pytest TRIMS a summary reason to the terminal width (`- AssertionError: sec…`);
 # on CI it keeps it whole (`running_on_ci()` in `_pytest.terminal`) and the
@@ -127,6 +150,14 @@ _SUMMARY_BANNER_RE = re.compile(r"^=+ short test summary info =+$")
 _SUMMARY_TOTAL_RE = re.compile(
     r"^\d+\s+(passed|failed|error|errors|skipped|deselected|xfailed|xpassed)")
 _DESELECTED_RE = re.compile(r"(\d+)\s+deselected")
+# Per-file isolation banners. `===== spec file x =====` opens each file's block
+# and, starting with `=`, resets the block attribution in `harness_defects` /
+# `redact_held_out` exactly like a pytest section banner does. The synthesized
+# summary banner below reuses pytest's own wording so `_SUMMARY_BANNER_RE` and
+# the redactor recognise it.
+_SPEC_FILE_BANNER_FMT = "===== spec file {name} ====="
+_MERGED_SUMMARY_BANNER = "=" * 25 + " short test summary info " + "=" * 25
+_JOINT_ENV = "MO_SPEC_TESTS_JOINT"
 # pytest's FAILURES section: a `___ test_name ___` header followed by the
 # traceback, whose exception line carries the `E` marker at column 0.
 _TRACEBACK_HEADER_RE = re.compile(r"^_+\s*(.+?)\s*_+$")
@@ -155,6 +186,8 @@ _SETUP_ERROR_PREFIXES = ("ERROR at setup of ", "ERROR at teardown of ")
 # The run-root file RB-18 (`mini_ork/cli/execute.py`) reads to stop the revise
 # rounds: a person must fix the spec tests before the change can be measured.
 SPEC_DEFECT_REPORT_NAME = "spec-test-defect.md"
+#: Advisory for import-time surgery on a failing file. RB-18 does not read it.
+SPEC_ISOLATION_REPORT_NAME = "spec-test-isolation.md"
 
 # Written by pytest itself, not by the author: running the suite (as the
 # implementer is told to) creates these, so they are not part of the fence.
@@ -554,6 +587,135 @@ def kickoff_quote(spec_dir_path: str, nodeid: str) -> str:
     return ""
 
 
+# ── import-time module surgery (static check) ───────────────────────────────
+# A spec file that mutates `sys.modules` / `sys.path` or reloads a module at
+# import time is why cross-file interference exists: pytest imports every file
+# before running any test, so one file's surgery rewrites what another file's
+# module-level bindings point at. Running each file in its own process makes the
+# surgery harmless (the isolation contract below); this check reports it so a
+# person can fix the author. Hits NEVER fail the gate on their own.
+
+def _is_sys_modules(node: ast.expr) -> bool:
+    """True for a ``sys.modules[...]`` subscript (its delete/assign target)."""
+    if not isinstance(node, ast.Subscript):
+        return False
+    attr = node.value
+    return (isinstance(attr, ast.Attribute) and attr.attr == "modules"
+            and isinstance(attr.value, ast.Name) and attr.value.id == "sys")
+
+
+def _sys_path_method(node: ast.expr) -> str | None:
+    """``sys.path.<insert|append|remove>`` → the method name, else ``None``."""
+    if not (isinstance(node, ast.Attribute) and node.attr in ("insert", "append", "remove")
+            and isinstance(node.value, ast.Attribute) and node.value.attr == "path"
+            and isinstance(node.value.value, ast.Name) and node.value.value.id == "sys"):
+        return None
+    return node.attr
+
+
+# Methods that delete from or assign to the mapping, not merely read it. A
+# `sys.modules.get(...)` is a harmless lookup and is deliberately absent.
+_SYS_MODULES_MUTATORS = frozenset({
+    "pop", "popitem", "clear", "update", "setdefault", "__setitem__", "__delitem__",
+})
+
+
+def _sys_modules_method(node: ast.expr) -> str | None:
+    """``sys.modules.<mutator>(...)`` → the method name, else ``None``.
+
+    The subscript forms (`del sys.modules[k]`, `sys.modules[k] = v`) are covered
+    by ``_is_sys_modules``; this catches the equivalent method calls from the
+    same incident — `sys.modules.pop(k)`, `.clear()`, `.update(...)`."""
+    if (isinstance(node, ast.Attribute) and node.attr in _SYS_MODULES_MUTATORS
+            and isinstance(node.value, ast.Attribute) and node.value.attr == "modules"
+            and isinstance(node.value.value, ast.Name) and node.value.value.id == "sys"):
+        return node.attr
+    return None
+
+
+def _is_importlib_reload(node: ast.expr) -> bool:
+    """True for ``importlib.reload(...)``."""
+    return (isinstance(node, ast.Attribute) and node.attr == "reload"
+            and isinstance(node.value, ast.Name) and node.value.id == "importlib")
+
+
+class _ModuleSurgeryVisitor(ast.NodeVisitor):
+    """Collect import-time surgery statements, skipping function bodies.
+
+    Module-level `if` / `try` / `with` / `for` bodies still execute at import
+    time, so they are walked; a statement inside a `def`, `async def` or
+    `lambda` does not, so those bodies are skipped. A class body also executes
+    at import time and is walked (it is not inside a `def`)."""
+
+    def __init__(self) -> None:
+        self.hits: list[str] = []
+
+    def _add(self, lineno: int, message: str) -> None:
+        # `<line> <message>`: the log renders this as
+        # `[spec-isolation] <file>:<line> <message>`, exactly the kickoff format.
+        self.hits.append(f"{lineno} {message}")
+
+    def visit_FunctionDef(self, node: ast.AST) -> None:  # noqa: N802 — ast API
+        return
+
+    visit_AsyncFunctionDef = visit_FunctionDef  # noqa: N815 — ast API
+
+    def visit_Lambda(self, node: ast.AST) -> None:  # noqa: N802 — ast API
+        return
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            if _is_sys_modules(target):
+                self._add(node.lineno, "deletes from sys.modules")
+        self.generic_visit(node)
+
+    def _scan_targets(self, node: ast.AST, targets: list[ast.expr]) -> None:
+        for target in targets:
+            if _is_sys_modules(target):
+                self._add(node.lineno, "assigns to sys.modules")
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self._scan_targets(node, node.targets)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._scan_targets(node, [node.target])
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self._scan_targets(node, [node.target])
+
+    def visit_Call(self, node: ast.Call) -> None:
+        method = _sys_path_method(node.func)
+        if method:
+            self._add(node.lineno, f"calls sys.path.{method}()")
+        modules_method = _sys_modules_method(node.func)
+        if modules_method:
+            self._add(node.lineno, f"calls sys.modules.{modules_method}()")
+        if _is_importlib_reload(node.func):
+            self._add(node.lineno, "calls importlib.reload()")
+        self.generic_visit(node)
+
+
+def import_time_surgery(spec_dir_path: str) -> dict[str, list[str]]:
+    """``{spec file: [line descriptions]}`` for import-time module surgery.
+
+    Only ``test_*.py`` files are scanned (the files the gate runs). A file that
+    will not parse is skipped here — ``classify`` already fails the gate on it,
+    and a report of its statements would be a guess."""
+    found: dict[str, list[str]] = {}
+    for name in spec_files(spec_dir_path):
+        try:
+            with open(os.path.join(spec_dir_path, name), encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), filename=name)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        visitor = _ModuleSurgeryVisitor()
+        visitor.visit(tree)
+        if visitor.hits:
+            found[name] = visitor.hits
+    return found
+
+
 # ── running the suite ───────────────────────────────────────────────────────
 
 def spec_cwd() -> str:
@@ -837,6 +999,125 @@ def redact_held_out(output: str, withheld: set[str]) -> str:
     return "\n".join(kept) + ("\n" if output.endswith("\n") else "")
 
 
+def _joint_enabled() -> bool:
+    """True when ``MO_SPEC_TESTS_JOINT=1`` asks for the pre-isolation run."""
+    return (os.environ.get(_JOINT_ENV) or "").strip() == "1"
+
+
+def _file_of_nodeid(nodeid: str) -> str:
+    """The spec file a nodeid names: ``a/test_x.py::test_y`` → ``test_x.py``."""
+    return os.path.basename(nodeid.partition("::")[0])
+
+
+def _summary_total_line(counts: dict[str, int], deselected: int,
+                        elapsed: float) -> str:
+    """The synthesized pytest-style total line (`3 failed, 61 passed in 7.10s`).
+
+    Only non-zero counts appear, so the line reads like pytest's own. It always
+    starts with a count + outcome word, which is what `_SUMMARY_TOTAL_RE` (and
+    `deselected_count`) match."""
+    words = (("FAILED", "failed"), ("ERROR", "error"), ("PASSED", "passed"),
+             ("SKIPPED", "skipped"), ("XFAIL", "xfailed"), ("XPASS", "xpassed"))
+    pieces = [f"{counts[key]} {word}" for key, word in words if counts.get(key)]
+    if deselected:
+        pieces.append(f"{deselected} deselected")
+    if not pieces:
+        pieces.append("0 passed")
+    return ", ".join(pieces) + f" in {elapsed:.2f}s"
+
+
+def _merge_spec_outputs(blocks: list[tuple[str, str]], elapsed: float) -> str:
+    """Merge per-file pytest outputs into the text shape the parsers read.
+
+    Each block is opened by `===== spec file <name> =====`. The per-process
+    output (its own FAILURES block and its own short summary) stays inside that
+    block, so `harness_defects` / `redact_held_out` attribute a file's failure
+    block to that file and nothing earlier. After every block comes one
+    synthesized `short test summary info` section carrying every `-rA` item line
+    in file order, closed by a single total line — exactly what a joint pytest
+    run would have appended at the end of its own output."""
+    parts: list[str] = []
+    items: list[str] = []
+    counts: dict[str, int] = {}
+    deselected = 0
+    for name, output in blocks:
+        parts.append(_SPEC_FILE_BANNER_FMT.format(name=name))
+        parts.append(output.rstrip("\n"))
+        deselected += deselected_count(output)
+        for line in output.splitlines():
+            stripped = line.strip()
+            skipped = _SKIPPED_LINE_RE.match(stripped)
+            if skipped:
+                counts["SKIPPED"] = counts.get("SKIPPED", 0) + int(skipped.group(1))
+                continue
+            match = _ITEM_LINE_RE.match(stripped)
+            if match:
+                items.append(stripped)
+                counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    parts.append(_MERGED_SUMMARY_BANNER)
+    parts.extend(items)
+    parts.append(_summary_total_line(counts, deselected, elapsed))
+    return "\n".join(parts) + "\n"
+
+
+def _run_isolated(spec_dir_path: str, files: list[str], deselected: list[str],
+                  timeout: int, log, withheld: set[str] | None
+                  ) -> tuple[int | None, bool, str]:
+    """Run one pytest process per spec file and merge the results.
+
+    The ``timeout`` is ONE budget shared by every process: each file gets the
+    time left, and a file that starts after the budget is gone is reported as
+    not run (`timed_out=True`). ``--deselect`` is passed only to the process
+    whose file it names, so deselecting file A's nodeid cannot silence a
+    same-named test in file B. ``rc`` is 0 iff every process returned 0 or 5
+    (pytest's "no tests collected", legitimate for a fully deselected file)."""
+    started = time.monotonic()
+    blocks: list[tuple[str, str]] = []
+    results: list[tuple[int | None, bool]] = []
+    timed_out_any = False
+    for name in files:
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            timed_out_any = True
+            blocks.append((name, f"[spec-isolation] {name}: not run "
+                                 "(shared timeout budget exhausted)\n"))
+            continue
+        extra = ["-rA", "--continue-on-collection-errors"]
+        for nodeid in deselected:
+            if _file_of_nodeid(nodeid) == name:
+                extra += ["--deselect", nodeid]
+        # Same isolation flags as the joint argv; only the positional target
+        # (index 4) becomes this file, while --rootdir/--confcutdir stay the
+        # spec dir so nodeids remain `test_x.py::test_y`.
+        argv = _pytest_argv(spec_dir_path, *extra)
+        argv[4] = os.path.join(spec_dir_path, name)
+        rc, timed_out, text = _run_pytest(argv, max(remaining, 0.001))
+        results.append((rc, timed_out))
+        blocks.append((name, text))
+        if timed_out:
+            timed_out_any = True
+
+    merged = _merge_spec_outputs(blocks, time.monotonic() - started)
+    # Only an integer rc is a verdict. rc is None when pytest could not start;
+    # that file judged nothing, so it must not outrank a later file's real
+    # refutation (None not in (0, 5) would otherwise win as "the first").
+    failing = [rc for rc, timed_out in results
+               if not timed_out and isinstance(rc, int) and rc not in (0, 5)]
+    if failing:
+        overall_rc: int | None = failing[0]
+    elif timed_out_any:
+        overall_rc = None
+    elif any(rc is None for rc, timed_out in results if not timed_out):
+        overall_rc = None
+    else:
+        overall_rc = 0
+
+    logged = redact_held_out(merged, withheld or set())
+    log.write(logged if logged.endswith("\n") else logged + "\n")
+    log.flush()
+    return overall_rc, timed_out_any, merged
+
+
 def run_spec_tests(spec_dir_path: str, deselected: list[str],
                    timeout: int, log, withheld: set[str] | None = None
                    ) -> tuple[int | None, bool, str]:
@@ -848,12 +1129,23 @@ def run_spec_tests(spec_dir_path: str, deselected: list[str],
     (the kickoff-named module is missing) must not hide every other module's
     verdict from the revise round.
 
+    With two or more spec files each file runs in its OWN pytest process and the
+    outputs are merged (``_run_isolated``), so one file's import-time
+    ``sys.modules`` / ``sys.path`` surgery cannot corrupt another's module
+    bindings. ``MO_SPEC_TESTS_JOINT=1`` restores the single joint process, and a
+    single spec file always uses it — that path is byte-identical to the
+    pre-isolation invocation: one process over the directory.
+
     ``withheld`` are the held-out probe units: their failure blocks are written
     to the log REDACTED. The raw text is still returned, because the parsers
     below it (`failure_exceptions`, `harness_defects`) need the real signal —
     RB-18 has to see a usage error or the run burns its revise rounds. The
     redaction is applied to what LANDS ON DISK, which is what the revise round
     reads."""
+    files = spec_files(spec_dir_path)
+    if len(files) >= 2 and not _joint_enabled():
+        return _run_isolated(spec_dir_path, files, deselected, timeout, log, withheld)
+
     extra = ["-rA", "--continue-on-collection-errors"]
     for nodeid in deselected:
         extra += ["--deselect", nodeid]
@@ -1008,11 +1300,15 @@ def unselected_executed(output: str, selected: list[str]) -> list[str]:
 
 
 def deselected_count(output: str) -> int:
-    for line in output.splitlines():
-        match = _DESELECTED_RE.search(line)
-        if match:
-            return int(match.group(1))
-    return 0
+    """The deselected count pytest reported, or 0.
+
+    The largest match wins. In a joint run every mention (the header and the
+    closing total) carries the same count, so largest == that count. In merged
+    per-file output each block reports its own count and the synthesized total
+    reports the SUM, which is >= every block — so the largest is the run's
+    total, not merely the first file's."""
+    counts = [int(match.group(1)) for match in _DESELECTED_RE.finditer(output)]
+    return max(counts) if counts else 0
 
 
 # ── evaluation ──────────────────────────────────────────────────────────────
@@ -1112,6 +1408,14 @@ def evaluate(run_dir: str, log) -> dict:
         result["checks"] = [_fail("spec-tests-parse", "every spec test file parses",
                                   result["error"])]
         return result
+
+    # Static import-time surgery scan. Reported, never gating: isolation makes a
+    # hit harmless, but the author should still stop writing it.
+    surgery = import_time_surgery(path)
+    for _name, _descriptions in surgery.items():
+        for _description in _descriptions:
+            log.write(f"[spec-isolation] {_name}:{_description}\n")
+    log.flush()
 
     if not selected:
         result["error"] = ("no spec test declares a `Kickoff:` clause "
@@ -1256,12 +1560,39 @@ def evaluate(run_dir: str, log) -> dict:
     # rounds as soon as this file exists. A mixed suite is labelled only — the
     # implementer is told which failures not to chase, but a real refutation
     # still gates the run.
-    if result["failures"] and all(f.get("harness_defect") for f in result["failures"]):
+    # Import-time surgery is advisory, never a defect report of its own: the
+    # existence of spec-test-defect.md is what makes RB-18 stop the revise
+    # rounds, so filing it for a surgery hit beside a *real* refutation would
+    # end the budget of a run whose implementer could still fix the bug. Hits on
+    # a failing file therefore go to their own file, which RB-18 does not read;
+    # they ride in the defect report only when that report is filed anyway
+    # (every failure is a harness defect). A pre-existing report is never
+    # touched (the byte-for-byte rule in
+    # `tests/unit/test_spec_tests_harness_defects.py`).
+    failing_files = {failure["test"].partition("::")[0] for failure in result["failures"]}
+    surgery_hits = {name: descriptions for name, descriptions in surgery.items()
+                    if name in failing_files}
+    if surgery_hits:
+        result["import_time_surgery"] = surgery_hits
+        advisory = os.path.join(run_dir, SPEC_ISOLATION_REPORT_NAME)
+        try:
+            with open(advisory, "w", encoding="utf-8") as fh:
+                fh.write(_isolation_report(result["failures"], surgery_hits))
+            result["isolation_report"] = advisory
+        except OSError:
+            pass  # a failed write must never change the gate verdict
+
+    all_harness_defects = (bool(result["failures"])
+                           and all(f.get("harness_defect") for f in result["failures"]))
+    if all_harness_defects:
         report = os.path.join(run_dir, SPEC_DEFECT_REPORT_NAME)
         if not os.path.exists(report):
             try:
+                body = _harness_defect_report(result["failures"])
+                if surgery_hits:
+                    body += "\n" + _surgery_report_section(surgery_hits)
                 with open(report, "x", encoding="utf-8") as fh:
-                    fh.write(_harness_defect_report(result["failures"]))
+                    fh.write(body)
             except OSError:
                 pass  # a failed write must never change the gate verdict
         result["harness_defect_report"] = report
@@ -1340,6 +1671,54 @@ def _harness_defect_report(failures: list[dict]) -> str:
         if failure.get("kickoff"):
             bullet += f" — {failure['kickoff']}"
         lines.append(bullet)
+    return "\n".join(lines) + "\n"
+
+
+def _isolation_report(failures: list[dict], hits: dict[str, list[str]]) -> str:
+    """The advisory written when a failing spec file performs import-time surgery.
+
+    Deliberately NOT `spec-test-defect.md`: RB-18 ends the revise rounds when
+    that file exists, and these failures may be real refutations the
+    implementer can still fix. The bullets name each failing test and quote a
+    harness defect or the pytest exception when one is available (a held-out
+    probe carries neither); the surgery hits follow."""
+    lines = [
+        "# Spec-test isolation advisory (spec-tests verifier)",
+        "",
+        ("A failing spec file performs import-time module surgery. Each spec file "
+         "runs in its own pytest process, so the surgery cannot leak into another "
+         "file's verdict; the failures below are still judged on their own."),
+        "",
+    ]
+    for failure in failures:
+        bullet = f"- `{failure['test']}`"
+        if failure.get("harness_defect"):
+            bullet += f" — harness defect: {failure['harness_defect']}"
+        elif failure.get("error"):
+            bullet += f" — {failure['error']}"
+        if failure.get("kickoff"):
+            bullet += f" — {failure['kickoff']}"
+        lines.append(bullet)
+    return "\n".join(lines) + "\n\n" + _surgery_report_section(hits)
+
+
+def _surgery_report_section(hits: dict[str, list[str]]) -> str:
+    """The `## Import-time module surgery` section appended to the defect file."""
+    lines = [
+        "## Import-time module surgery",
+        "",
+        "These spec files mutate `sys.modules` / `sys.path` or reload a module at "
+        "import time. Each file now runs in its own pytest process, so the "
+        "surgery is harmless to the verdict, but the author should remove it.",
+        "",
+    ]
+    for name in sorted(hits):
+        lines.append(f"- `{name}`")
+        for description in hits[name]:
+            # `description` is `<line> <message>`; render it as a readable bullet.
+            line_no, _, message = description.partition(" ")
+            lines.append(f"  - line {line_no}: {message}" if message
+                         else f"  - {description}")
     return "\n".join(lines) + "\n"
 
 

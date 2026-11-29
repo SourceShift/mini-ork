@@ -64,6 +64,15 @@ Guidance:
 Rules:
 - Import the modules the kickoff names, at their declared paths. A spec test
   asserts the CONTRACT the kickoff states, never the implementer's summary of it.
+- Do **not** mutate `sys.modules` or `sys.path` at import time, and never call
+  `importlib.reload` at module level. Pytest imports every spec file before it
+  runs any test, so module-level surgery in one file changes what another file's
+  bindings point at — a correct change then fails for a reason that has nothing
+  to do with it. A fixture that needs a fresh module calls
+  `importlib.import_module` **inside** the fixture, so the binding is resolved
+  when the test runs rather than once at import. The verifier already puts the
+  target tree first on the import path (`spec_cwd`), so a plain top-level
+  `import` is enough for the modules the kickoff names.
 - Prefer hermetic tests: temp dirs (`tmp_path`), stubs, no network, no provider
   credentials, no dependence on run-local state other than what the test itself
   creates. A test that needs the operator's real credentials is not a spec test.
