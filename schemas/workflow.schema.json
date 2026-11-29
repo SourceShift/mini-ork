@@ -124,7 +124,8 @@
             "publisher",
             "contributor",
             "rollback",
-            "subgraph"
+            "subgraph",
+            "a2a"
           ]
         },
         "model_lane": {
@@ -150,6 +151,52 @@
         "kickoff": {
           "type": "string",
           "description": "subgraph nodes only: the child run's kickoff (absolute, or relative to the run dir then the target repo). Defaults to the parent run's kickoff."
+        },
+        "a2a": {
+          "type": "object",
+          "description": "a2a nodes only: one message to an external A2A agent, polled to a terminal state.",
+          "additionalProperties": false,
+          "required": ["agent_url"],
+          "oneOf": [
+            { "required": ["message"] },
+            { "required": ["message_file"] }
+          ],
+          "properties": {
+            "agent_url": {
+              "type": "string",
+              "description": "The agent's base URL or its Agent Card URL."
+            },
+            "skill": {
+              "type": "string",
+              "description": "Sent as metadata.skill so the remote agent can route the request."
+            },
+            "message": {
+              "type": "string",
+              "description": "Inline message text. The literal `{kickoff}` is replaced by the run's kickoff text."
+            },
+            "message_file": {
+              "type": "string",
+              "description": "A path relative to the run directory, e.g. an earlier node's output."
+            },
+            "credential": {
+              "type": "string",
+              "description": "The NAME of a secret resolved through the vault, never a literal token.",
+              "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+            },
+            "timeout_minutes": {
+              "type": "number",
+              "description": "How long to poll the task before failing the node.",
+              "exclusiveMinimum": 0,
+              "maximum": 240,
+              "default": 30
+            },
+            "poll_seconds": {
+              "type": "number",
+              "description": "Seconds between GetTask polls.",
+              "minimum": 1,
+              "default": 5
+            }
+          }
         },
         "verifier_ref": {
           "type": ["string", "null"],

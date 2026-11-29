@@ -1,0 +1,326 @@
+"""``type: a2a`` nodes: one recipe step handed to an external A2A agent.
+
+A workflow node of type ``a2a`` sends one message to an agent reachable over
+the Agent2Agent protocol, polls the resulting task from the run directory's
+perspective and passes or fails like any other node. It mirrors
+:mod:`mini_ork.orchestration.subgraph`: the fields come from the workflow entry
+via :func:`mini_ork.orchestration.subgraph.node_fields`, the handler is a
+lazy-import registry entry in :mod:`mini_ork.cli.execute_handlers`, and the
+outcome lands in ``a2a-<node>.json`` beside an ``a2a-<node>.md`` answer that a
+downstream node can read.
+
+Two properties are load-bearing:
+
+* **The token never leaks.** A credential is a *name* resolved through the
+  vault; the resolved value goes into an ``Authorization`` header and nowhere
+  else — not the JSON record, not the markdown, not an exception message.
+* **Time is a seam.** ``_sleep`` and ``_monotonic`` are module names so tests
+  drive polling to completion and to timeout instantly, with no real waiting.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+from mini_ork.a2a import client
+
+__all__ = ["handle"]
+
+#: Test seams: polling has no wall-clock dependency once these are replaced.
+_sleep = time.sleep
+_monotonic = time.monotonic
+
+
+def _resolve_secret(name: str) -> str | None:
+    """Resolve a credential *name* through the vault (``None`` when absent)."""
+    from mini_ork.dispatch.vault import vault_environment
+
+    return vault_environment().resolve(name)
+
+
+def _parts_text(parts: object) -> str:
+    """Join the text parts of a v1.0 or v0.3 message/artifact."""
+    if not isinstance(parts, list):
+        return ""
+    chunks: list[str] = []
+    for part in parts:
+        if isinstance(part, dict):
+            text = part.get("text")
+            if isinstance(text, str):
+                chunks.append(text)
+    return "\n\n".join(chunks)
+
+
+def _task_state(task: dict) -> object:
+    status = task.get("status")
+    if isinstance(status, dict):
+        return status.get("state")
+    return task.get("state")
+
+
+def _status_message(task: dict) -> str:
+    status = task.get("status")
+    if not isinstance(status, dict):
+        return ""
+    message = status.get("message")
+    if not isinstance(message, dict):
+        return ""
+    return _parts_text(message.get("parts"))
+
+
+def _artifact_texts(task: dict) -> list[str]:
+    artifacts = task.get("artifacts")
+    if not isinstance(artifacts, list):
+        return []
+    texts: list[str] = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            continue
+        text = _parts_text(artifact.get("parts"))
+        if text.strip():
+            texts.append(text)
+    return texts
+
+
+def _run_kickoff(run_dir: Path, ctx) -> str | None:
+    """The run's kickoff text, or ``None`` when none can be resolved.
+
+    ``<run_dir>/kickoff.md`` wins when present. Otherwise resolve the run's
+    recorded kickoff the way :mod:`mini_ork.orchestration.subgraph` does —
+    ``task_runs.kickoff_path`` — so a run whose kickoff lives under
+    ``.mini-ork/kickoffs/`` still hands the external agent the real text.
+    """
+    path = run_dir / "kickoff.md"
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        pass
+    from mini_ork.orchestration.subgraph import _resolve_kickoff
+
+    db = str(getattr(ctx, "db", "") or "")
+    run_id = str(getattr(ctx, "run_id", "") or "")
+    if not db or not run_id:
+        return None
+    resolved = _resolve_kickoff(
+        str(getattr(ctx, "kickoff", "") or ""),
+        run_dir=str(run_dir),
+        target=str(getattr(ctx, "root", "") or ""),
+        db=db,
+        run_id=run_id,
+    )
+    if not resolved:
+        return None
+    try:
+        return Path(resolved).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _message_text(cfg: dict, run_dir: Path, ctx) -> tuple[str, str]:
+    """Build the outgoing message text; return ``(text, error)``."""
+    if cfg.get("message") is not None:
+        text = str(cfg["message"])
+        if "{kickoff}" in text:
+            kickoff = _run_kickoff(run_dir, ctx)
+            if kickoff is None:
+                return "", "message uses {kickoff} but no kickoff could be resolved for the run"
+            text = text.replace("{kickoff}", kickoff)
+        return text, ""
+    if cfg.get("message_file") is not None:
+        raw = str(cfg["message_file"])
+        base = run_dir.resolve()
+        path = Path(raw)
+        candidate = (path if path.is_absolute() else base / path).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            return "", f"message_file {raw} is outside the run directory"
+        try:
+            return candidate.read_text(encoding="utf-8"), ""
+        except OSError as exc:
+            return "", f"message_file {raw} is not readable: {exc.strerror or exc}"
+    return "", "a2a node needs one of message / message_file"
+
+
+def _request_timeout(timeout_minutes: float) -> float:
+    """The per-request HTTP timeout, bounded so one hung call cannot eat the run."""
+    return max(5.0, min(timeout_minutes * 60.0, 300.0))
+
+
+def _scrub_token(text: object, token: str | None) -> str:
+    """Replace every spelling of the resolved credential in ``text``.
+
+    A transport that quotes the rejected header value back (``repr`` of bytes
+    escapes a CR as a literal ``\\r``) or an agent that echoes the token must
+    not get it into a record, a finish reason or stderr. Raw, stripped and
+    ``unicode_escape`` forms are all replaced.
+    """
+    text = str(text)
+    if not token:
+        return text
+    variants = {token, token.strip(" \t\r\n\x00")}
+    variants.update(
+        value.encode("unicode_escape").decode("ascii")
+        for value in list(variants) if value
+    )
+    for value in sorted((v for v in variants if v), key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    return text
+
+
+def _write_records(run_dir: Path, node_id: str, record: dict) -> None:
+    """Write ``a2a-<node>.json`` and ``a2a-<node>.md`` (never a token)."""
+    (run_dir / f"a2a-{node_id}.json").write_text(
+        json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lines = []
+    artifacts = record.get("artifacts") or []
+    if artifacts:
+        lines.append("# A2A response\n")
+        lines.extend(str(text) for text in artifacts)
+    status_message = record.get("status_message")
+    if status_message:
+        if lines:
+            lines.append("")
+        lines.append("## Status message\n")
+        lines.append(str(status_message))
+    (run_dir / f"a2a-{node_id}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _announce(node_id: str, endpoint: str, state: str, task_id: str) -> None:
+    print(f"  [a2a] {node_id} -> {endpoint} {state} (task {task_id})")
+
+
+def handle(ctx) -> tuple[int, str]:
+    """Executor handler for ``type: a2a`` nodes."""
+    from mini_ork.orchestration.subgraph import node_fields
+
+    fields = node_fields(ctx.workflow, ctx.node_id)
+    cfg = fields.get("a2a") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    run_dir = Path(ctx.run_dir_eff or ctx.run_dir or ".")
+    node_id = ctx.node_id
+    agent_url = str(cfg.get("agent_url") or "")
+    skill = cfg.get("skill") or None
+    credential = cfg.get("credential") or None
+    try:
+        timeout_minutes = 30.0 if cfg.get("timeout_minutes") is None else float(cfg["timeout_minutes"])
+        poll_seconds = 5.0 if cfg.get("poll_seconds") is None else float(cfg["poll_seconds"])
+    except (TypeError, ValueError):
+        return 1, "a2a node has a non-numeric timeout_minutes or poll_seconds"
+    if not 0 < timeout_minutes <= 240:
+        return 1, f"timeout_minutes must be > 0 and <= 240, got {timeout_minutes:g}"
+    if poll_seconds <= 0:
+        return 1, f"poll_seconds must be > 0, got {poll_seconds:g}"
+
+    text, error = _message_text(cfg, run_dir, ctx)
+    if error:
+        print(f"  [a2a] {node_id} failed: {error}", file=sys.stderr)
+        return 1, error
+
+    token: str | None = None
+    if credential:
+        from mini_ork.dispatch.vault import VaultError
+
+        try:
+            token = _resolve_secret(str(credential))
+        except VaultError as exc:
+            # A broken vault config is a failed node, not a crashed run. The
+            # message describes the backend, never a value.
+            error = f"credential {credential} could not be resolved: {exc}"
+            print(f"  [a2a] {node_id} failed: {error}", file=sys.stderr)
+            return 1, error
+        if not token:
+            # Fail closed on the name only; the value (absent) is never echoed.
+            error = f"credential {credential} did not resolve"
+            print(f"  [a2a] {node_id} failed: {error}", file=sys.stderr)
+            return 1, error
+        if not client.token_is_header_safe(token):
+            # A CR from a CRLF secrets file would otherwise reach http.client,
+            # whose ValueError quotes the header value. Name the credential,
+            # never the value.
+            error = (
+                f"credential {credential} has a control character or "
+                "non-latin-1 text and cannot be sent in an HTTP header; "
+                "check the secrets source"
+            )
+            print(f"  [a2a] {node_id} failed: {error}", file=sys.stderr)
+            return 1, error
+
+    started = _monotonic()
+    record: dict = {
+        "agent_url": agent_url,
+        "endpoint": "",
+        "skill": skill or "",
+        "task_id": "",
+        "final_state": "unknown",
+        "polls": 0,
+        "duration_s": 0.0,
+        "artifacts": [],
+        "status_message": "",
+    }
+    timeout_s = _request_timeout(timeout_minutes)
+
+    try:
+        endpoint = client.resolve_endpoint(agent_url, timeout_s=timeout_s)
+        record["endpoint"] = endpoint
+        task = client.send(endpoint, text, skill=skill, token=token, timeout_s=timeout_s)
+    except client.A2AClientError as exc:
+        reason = _scrub_token(str(exc), token)
+        record["final_state"] = "error"
+        record["status_message"] = reason
+        record["duration_s"] = round(_monotonic() - started, 3)
+        _write_records(run_dir, node_id, record)
+        _announce(node_id, record["endpoint"], "error", "")
+        return 1, reason
+
+    task_id = str(task.get("id") or "")
+    record["task_id"] = _scrub_token(task_id, token)
+    polls = 0
+    reason = ""
+    state = client.normalise_state(_task_state(task))
+    while state not in client.TERMINAL_STATES and state not in client.ATTENTION_STATES:
+        if _monotonic() - started >= timeout_minutes * 60.0:
+            reason = f"timeout after {timeout_minutes:g} minutes waiting for task {task_id}"
+            state = "timeout"
+            break
+        _sleep(poll_seconds)
+        polls += 1
+        try:
+            task = client.get(endpoint, task_id, token=token, timeout_s=timeout_s)
+        except client.A2AClientError as exc:
+            reason = _scrub_token(str(exc), token)
+            state = "error"
+            break
+        state = client.normalise_state(_task_state(task))
+
+    # The remote text is untrusted: an agent may echo the bearer token back.
+    artifacts = [_scrub_token(text, token) for text in _artifact_texts(task)]
+    status_message = _scrub_token(_status_message(task), token)
+    record.update(
+        endpoint=endpoint,
+        task_id=_scrub_token(task_id, token),
+        final_state=state,
+        polls=polls,
+        duration_s=round(_monotonic() - started, 3),
+        artifacts=artifacts,
+        status_message=status_message,
+    )
+    reason = _scrub_token(reason, token)
+    if reason:
+        record["status_message"] = status_message or reason
+        _write_records(run_dir, node_id, record)
+        _announce(node_id, endpoint, state, _scrub_token(task_id, token))
+        print(f"  [a2a] {node_id} failed: {reason}", file=sys.stderr)
+        return 1, reason
+
+    _write_records(run_dir, node_id, record)
+    _announce(node_id, endpoint, state, _scrub_token(task_id, token))
+    if state == "completed":
+        return 0, "done"
+    if state in client.ATTENTION_STATES or state in client.TERMINAL_STATES:
+        return 1, state
+    return 1, f"unexpected task state {state}"

@@ -4311,6 +4311,12 @@ def _handle_subgraph(ctx: NodeDispatch):
     return subgraph.handle(ctx)
 
 
+def _handle_a2a(ctx: NodeDispatch):
+    """One external A2A agent as a node — see mini_ork.orchestration.a2a_node."""
+    from mini_ork.orchestration import a2a_node
+    return a2a_node.handle(ctx)
+
+
 NODE_HANDLER_REGISTRY: dict[str, Callable[[NodeDispatch], tuple[int, str]]] = {
     "researcher": _handle_researcher,
     "transform": _handle_transform,
@@ -4322,6 +4328,7 @@ NODE_HANDLER_REGISTRY: dict[str, Callable[[NodeDispatch], tuple[int, str]]] = {
     "contributor": _handle_contributor,
     "rollback": _handle_rollback,
     "subgraph": _handle_subgraph,
+    "a2a": _handle_a2a,
 }
 
 
