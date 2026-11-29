@@ -623,12 +623,24 @@ def _emit_run_verdict(run_dir, fail_count, dispatched, *, dry_run=False, task_cl
     # tool, so the run is unproven (§failure_kind, audit 2026-10-11). A real
     # failure outranks it — that run IS failed. `dry_run` keeps today's bytes.
     abstained = _levels.abstained_kinds(run_dir) if (run_dir and not dry_run) else []
+    # A publisher refusal (publish-truth, verified-diff pin, level-vector
+    # abstain) sets the run row to ``failed`` and leaves ``publish-abstain.json``
+    # behind, but returns rc 0 by contract so no rollback discards the edit. The
+    # dispatcher therefore counts no failure, and before this check the writer
+    # stamped ``pass`` on a run that shipped nothing. The marker is removed when
+    # a later publish succeeds, so it is a live signal, not a tombstone.
+    publish_abstained = bool(
+        run_dir and not dry_run
+        and os.path.isfile(os.path.join(run_dir, "publish-abstain.json"))
+    )
     if fail_count > 0:
         verdict = "fail"
-    elif abstained:
+    elif abstained or publish_abstained:
         verdict = "abstain"
     else:
         verdict = "pass"
+    if publish_abstained and not abstained:
+        abstained = ["publish"]
     verdict_path = os.path.join(
         run_dir, "verdict.dryrun.json" if dry_run else "verdict.json")
     recipe_fail_reason = ""
@@ -1103,6 +1115,22 @@ def _apply_recovery_filter(node_ids: list[str], *, from_node: str,
         e for e in node_ids
         if e.split(_SEP, 1)[0] in effective_closure
     ]
+    if not node_ids:
+        # An empty dispatch set is not a clean run. It is a recovery whose
+        # closure matched no node in the plan — a ``--from-node`` typo, a stale
+        # ``MINI_ORK_RECOVERY_CLOSURE``, or a closure computed against a changed
+        # workflow (``dag.descendants(unknown_root)`` returns ``{root}``, the
+        # name filter then drops every node). Without this guard the loop
+        # dispatches nothing, ``fail_count`` stays 0, and ``_emit_run_verdict``
+        # finalizes the run as ``pass``/published with rc 0: a green run that
+        # did no work, the silent-green failure recovery exists to prevent.
+        sys.stderr.write(
+            f"execute: recovery closure ({len(effective_closure)} node name(s), "
+            f"from_node={effective_from or '<unset>'}) matched none of this "
+            f"plan's {before_count} node(s) — refusing to dispatch an empty run "
+            "(check --from-node / MINI_ORK_RECOVERY_CLOSURE)\n"
+        )
+        return node_ids, 2
     # Mark the run as a recovery dispatch so downstream trace / cost
     # seams can stamp the metadata without re-deriving the closure.
     publish_env({"MINI_ORK_RECOVERY_ACTIVE": "1"})
