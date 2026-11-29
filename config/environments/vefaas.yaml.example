@@ -1,0 +1,58 @@
+# config/environments/vefaas.yaml.example — run a run's agent nodes in a
+# BytePlus veFaaS Cloud Sandbox (the AIO all-in-one-sandbox image; one per run,
+# deleted at run end). EXPERIMENTAL: the /proxy/7091/ hop through the AIO
+# gateway is documented but not verified end to end on veFaaS yet.
+#
+# Console prerequisites (done once, in the BytePlus console — mini-ork never
+# creates them):
+#   1. create a Sandbox Application from the all-in-one-sandbox image; note its
+#      FunctionId.
+#   2. attach an API Gateway access domain to it; note the domain as the base
+#      URL. Optional: enable gateway key auth with a configurable header (any
+#      header EXCEPT Authorization, which the node-agent bearer needs).
+#
+# Connection settings are read through the vault chain (env, then
+# $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
+# config/vault.yaml). They are NOT provider_options: create, attach, release and
+# reap run in separate processes that only see the environment, so a
+# provider_option would apply to create alone — naming one fails closed naming
+# the environment variable to set instead. A missing app id / base URL / AK / SK
+# fails the run before any API call.
+#
+#   export BYTEPLUS_ACCESS_KEY_ID=...
+#   export BYTEPLUS_SECRET_ACCESS_KEY=...
+#   export BYTEPLUS_VEFAAS_SANDBOX_APP_ID=<FunctionId>
+#   export BYTEPLUS_VEFAAS_SANDBOX_BASE_URL=https://<access-domain>
+#   export BYTEPLUS_REGION=ap-southeast-1          # default
+#   # optional: BYTEPLUS_VEFAAS_ENDPOINT
+#   # optional gateway key auth (set BOTH, or neither):
+#   #   export BYTEPLUS_VEFAAS_ACCESS_HEADER=X-Api-Key
+#   #   export BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN=<gateway-key>
+#   cp config/environments/vefaas.yaml.example "$MINI_ORK_HOME/config/environments/vefaas.yaml"
+#   mini-ork run code-fix <kickoff> --placement remote --env vefaas
+#
+# Guide: docs/operator/cloud-sandboxes-vefaas.md
+
+provider: vefaas
+
+provider_options:
+  # timeout_minutes: 360    # sandbox lifetime (3–1440); default follows
+  #                         # MO_SANDBOX_MAX_AGE / 60 (6 h), clamped to 3–1440
+  # python: python3.11      # the interpreter the node-agent runs under (the
+  #                         # image's bare python3 is 3.10)
+  # bootstrap: true
+  # ready_timeout_s: 180
+
+# Runs once per sandbox, before the node-agent starts. The AIO image has
+# python3.11/3.12, git and a gem (uid 1000) user, but no agent CLI.
+setup: |
+  npm install -g --silent @anthropic-ai/claude-code
+  python3.11 -m pip install --quiet --disable-pip-version-check pytest
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+secrets: [ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
+
+# full only: veFaaS egress allowlists are not wired yet (allowlist fails closed).
+network: full

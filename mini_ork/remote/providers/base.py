@@ -166,6 +166,7 @@ _LAZY_PROVIDERS: dict[str, str] = {
     "boxd": "mini_ork.remote.providers.boxd",
     "tenki": "mini_ork.remote.providers.tenki",
     "opensandbox": "mini_ork.remote.providers.opensandbox",
+    "vefaas": "mini_ork.remote.providers.vefaas",
 }
 
 
