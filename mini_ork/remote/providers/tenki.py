@@ -232,13 +232,13 @@ class _TenkiSandbox:
     @property
     def labels(self) -> dict[str, str]:
         try:
-            return dict(self._sandbox.info().metadata)
+            return dict(self._sandbox.info.metadata)
         except Exception:  # noqa: BLE001
             return {}
 
     def alive(self) -> bool:
         try:
-            return "RUNNING" in str(self._sandbox.info().state).upper()
+            return "RUNNING" in str(self._sandbox.info.state).upper()
         except Exception:  # noqa: BLE001
             return False
 
@@ -358,7 +358,7 @@ class TenkiProvider(SandboxNodeProvider):
         except Exception as exc:  # noqa: BLE001
             raise _unavailable("sandbox list", exc) from exc
         for sandbox in sandboxes:
-            info = sandbox.info()
+            info = sandbox.info
             # ``run_labels`` stores ``mo.run`` as ``run_id[:63]`` (and the tag
             # query above truncates the same way), so a run id longer than the
             # platform cap is re-found by its truncated key, not the full id.

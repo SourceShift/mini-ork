@@ -71,6 +71,7 @@ class FakeSandbox:
         self._tags = list(tags or [])
         self.fs = FakeFS(rec)
 
+    @property
     def info(self):
         return SandboxInfo(self.id, self.name, self._state,
                            dict(self._metadata), list(self._tags))
@@ -180,6 +181,13 @@ def seal_vault(monkeypatch):
 
 
 # --- the probes -----------------------------------------------------------------
+
+
+def test_fake_sandbox_info_is_not_callable():
+    rec = new_rec()
+    fake = FakeSandbox(rec, "sb-pin")
+    with pytest.raises(TypeError):
+        fake.info()
 
 
 def test_spawn_wait_false_tags_metadata_disk_ttl(monkeypatch):
