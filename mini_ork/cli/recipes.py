@@ -40,6 +40,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from mini_ork import recipe_versions
 from mini_ork.recipe_author import commit_draft
 from mini_ork.recipe_builder import (
     build_recipe,
@@ -81,6 +82,34 @@ HELP_TEXT = (
     "    --yes          Confirm the commit non-interactively (simple tier only).\n"
     "    --test         Run the committed recipe's example kickoff as a dry run.\n"
     "    --json         Emit JSON instead of a human-readable report.\n"
+    "\n"
+    "Subcommands: versions, diff, rollback, drafts\n"
+    "\n"
+    "  mini-ork recipes versions <id> [--json]\n"
+    "\n"
+    "  List the published tree and every backup, newest first, each with a\n"
+    "  content hash.\n"
+    "\n"
+    "  mini-ork recipes diff <id> <a> [<b>] [--json]\n"
+    "\n"
+    "  Unified diff of every text file between two versions (<a> is the\n"
+    "  before side; <b> defaults to current). Binary files report as\n"
+    "  'binary differs'.\n"
+    "\n"
+    "  mini-ork recipes rollback <id> [--to <version>] [--yes] [--json]\n"
+    "\n"
+    "  Restore a backup (default: the newest), saving the current tree as a\n"
+    "  new backup first. The restored tree must pass 'recipes check'.\n"
+    "  Simple tier: needs --yes or a TTY confirmation. Secure tier: --yes is\n"
+    "  refused (exit 2); a typed recipe id on a TTY is required.\n"
+    "\n"
+    "  mini-ork recipes drafts [--json]\n"
+    "\n"
+    "  For every draft: whether it is new, changed or same relative to what\n"
+    "  is published.\n"
+    "\n"
+    "  Exit codes (versions, diff, rollback, drafts): 0 ok; 1 a failed\n"
+    "  rollback or check, or an unknown version; 2 usage or an unsafe id.\n"
 )
 
 REQUIRED_FILES = ("task_class.yaml", "workflow.yaml", "artifact_contract.yaml")
@@ -651,6 +680,249 @@ def _new_main(args: list[str]) -> int:
     return 0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# `recipes versions|diff|rollback|drafts` — version history
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _split_flags(
+    args: list[str], value_flags: dict[str, str], bool_flags: dict[str, str]
+) -> tuple[dict | None, list[str], str | None]:
+    """Tiny flag parser shared by the version-history subcommands."""
+    opts: dict = {name: False for name in bool_flags.values()}
+    opts.update({name: None for name in value_flags.values()})
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--help", "-h"):
+            opts["help"] = True
+            i += 1
+            continue
+        if arg in bool_flags:
+            opts[bool_flags[arg]] = True
+            i += 1
+            continue
+        if arg in value_flags:
+            if i + 1 >= len(args):
+                return None, positionals, f"{arg} needs a value"
+            opts[value_flags[arg]] = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            return None, positionals, f"unknown flag: {arg}"
+        positionals.append(arg)
+        i += 1
+    return opts, positionals, None
+
+
+def _versions_main(args: list[str]) -> int:
+    opts, positionals, error = _split_flags(args, {}, {"--json": "json"})
+    if error is not None:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    assert opts is not None
+    if opts.get("help"):
+        sys.stdout.write(HELP_TEXT)
+        return 0
+    if len(positionals) != 1:
+        sys.stderr.write("versions needs exactly one recipe id\n")
+        return 2
+
+    recipe_id = positionals[0]
+    try:
+        versions = recipe_versions.list_versions(_home(), recipe_id)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    if opts["json"]:
+        sys.stdout.write(json.dumps(
+            {"recipe": recipe_id, "versions": versions}, indent=2
+        ) + "\n")
+        return 0
+
+    lines = [f"# {recipe_id} versions", ""]
+    for entry in versions:
+        lines.append("%-14s %s  %s" % (
+            entry["version"], entry["created_at"], entry["tree_sha256"][:12]
+        ))
+    lines.append("")
+    lines.append("%d version(s)" % len(versions))
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
+def _diff_main(args: list[str]) -> int:
+    opts, positionals, error = _split_flags(args, {}, {"--json": "json"})
+    if error is not None:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    assert opts is not None
+    if opts.get("help"):
+        sys.stdout.write(HELP_TEXT)
+        return 0
+    if len(positionals) not in (2, 3):
+        sys.stderr.write("diff needs <id> <a> [<b>]\n")
+        return 2
+
+    recipe_id, a = positionals[0], positionals[1]
+    b = positionals[2] if len(positionals) == 3 else "current"
+    try:
+        rendered = recipe_versions.diff_versions(_home(), recipe_id, a, b)
+    except recipe_versions.UnknownVersion as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    if opts["json"]:
+        sys.stdout.write(json.dumps({
+            "recipe": recipe_id, "a": a, "b": b, "diff": rendered,
+        }, indent=2) + "\n")
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
+def _confirm_rollback(recipe_id: str, *, typed_only: bool) -> bool:
+    """Ask for confirmation on a TTY.
+
+    ``typed_only`` (secure tier) requires the recipe id exactly; the simple
+    tier also accepts ``y``/``yes``.
+    """
+    prompt = (
+        "Type the recipe id (%s) to confirm rollback: " % recipe_id
+        if typed_only
+        else "Roll back %s? [y/id] " % recipe_id
+    )
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    try:
+        typed = input().strip()
+    except EOFError:
+        return False
+    if typed == recipe_id:
+        return True
+    return (not typed_only) and typed.lower() in ("y", "yes")
+
+
+def _rollback_main(args: list[str]) -> int:
+    opts, positionals, error = _split_flags(
+        args, {"--to": "to"}, {"--yes": "yes", "--json": "json"}
+    )
+    if error is not None:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    assert opts is not None
+    if opts.get("help"):
+        sys.stdout.write(HELP_TEXT)
+        return 0
+    if len(positionals) != 1:
+        sys.stderr.write("rollback needs exactly one recipe id\n")
+        return 2
+
+    recipe_id = positionals[0]
+    try:
+        recipe_versions.validate_recipe_id(recipe_id)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    home = _home()
+    try:
+        tier = load_tier(home)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    json_mode = bool(opts["json"])
+    interactive = (not json_mode) and sys.stdin.isatty()
+
+    # Settle the tier rules before touching the tree: a refusal must not be a
+    # half-performed rollback.
+    if tier == "secure":
+        if opts["yes"]:
+            sys.stderr.write(
+                "secure tier rollbacks need a typed confirmation; drop --yes\n"
+            )
+            return 2
+        if not interactive:
+            sys.stderr.write(
+                "secure tier rollback needs an interactive terminal\n"
+            )
+            return 1
+        if not _confirm_rollback(recipe_id, typed_only=True):
+            sys.stderr.write("confirmation did not match; nothing rolled back\n")
+            return 1
+    else:
+        confirmed = bool(opts["yes"])
+        if not confirmed and interactive:
+            confirmed = _confirm_rollback(recipe_id, typed_only=False)
+        if not confirmed:
+            sys.stderr.write(
+                "rollback not confirmed: pass --yes or confirm on a TTY\n"
+            )
+            return 1
+
+    try:
+        result = recipe_versions.rollback(home, recipe_id, to=opts["to"])
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    if not result.get("ok"):
+        if json_mode:
+            sys.stdout.write(json.dumps(result, indent=2) + "\n")
+        else:
+            sys.stderr.write(
+                "rollback failed: %s\n" % (result.get("error") or result)
+            )
+            for finding in result.get("findings") or []:
+                detail = finding.get("detail") if isinstance(finding, dict) else finding
+                sys.stderr.write("  - %s\n" % detail)
+        return 1
+
+    if json_mode:
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    else:
+        sys.stdout.write(
+            "Rolled back %s to %s (previous tree saved as %s)\n" % (
+                recipe_id, result["restored"], result["backup_of_previous"],
+            )
+        )
+    return 0
+
+
+def _drafts_main(args: list[str]) -> int:
+    opts, positionals, error = _split_flags(args, {}, {"--json": "json"})
+    if error is not None:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    assert opts is not None
+    if opts.get("help"):
+        sys.stdout.write(HELP_TEXT)
+        return 0
+    if positionals:
+        sys.stderr.write("drafts takes no positional arguments\n")
+        return 2
+
+    rows = recipe_versions.draft_status(_home())
+    if opts["json"]:
+        sys.stdout.write(json.dumps({"drafts": rows}, indent=2) + "\n")
+        return 0
+
+    lines = ["# recipe drafts", ""]
+    if not rows:
+        lines.append("(no drafts)")
+    for row in rows:
+        marker = {"new": "+", "changed": "~", "same": "="}[row["state"]]
+        lines.append("%s %-32s %s" % (marker, row["recipe"], row["state"]))
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
@@ -659,6 +931,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] == "new":
         return _new_main(argv[1:])
+    # Version history must be dispatched before the unknown-subcommand guard.
+    if argv and argv[0] == "versions":
+        return _versions_main(argv[1:])
+    if argv and argv[0] == "diff":
+        return _diff_main(argv[1:])
+    if argv and argv[0] == "rollback":
+        return _rollback_main(argv[1:])
+    if argv and argv[0] == "drafts":
+        return _drafts_main(argv[1:])
     if argv and argv[0] != "check":
         sys.stderr.write(f"Unknown recipes subcommand: {argv[0]}\n")
         sys.stderr.write(HELP_TEXT)
