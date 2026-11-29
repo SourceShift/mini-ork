@@ -1,0 +1,649 @@
+"""An MCP stdio server that exposes an OpenAPI 3.x document's operations as tools.
+
+A company's internal REST APIs are not MCP servers, so without this bridge
+someone has to write a wrapper before a mini-ork node can reach one. This module
+turns a plain OpenAPI document into the MCP surface a node already understands:
+
+    python -m mini_ork.dispatch.openapi_mcp --spec api.yaml \\
+        --base-url https://api.example.com [--auth-env TOKEN] \\
+        [--header-env X-Tenant=TENANT] [--allow-writes] [--include opId,...]
+
+JSON-RPC 2.0 runs over stdin/stdout, one object per line. Every diagnostic goes
+to stderr: stdout is the MCP transport, so a stray ``print`` there corrupts the
+stream.
+
+Safety properties, and why they exist:
+
+- Only ``GET``/``HEAD`` are exposed unless ``--allow-writes`` is given, so an
+  agent granted this server cannot mutate the API by accident.
+- ``--auth-env``/``--header-env`` fail closed: an unset variable stops startup
+  with exit 2 rather than sending an empty ``Authorization`` header.
+- A plain ``http`` base URL is refused for anything but loopback unless
+  ``--allow-insecure-http`` is passed, so a misconfiguration cannot ship a
+  bearer token over the wire in the clear.
+- Redirects are not followed (a 3xx is a response, not a next request), the
+  response is capped at 1 MiB, and requests time out after 30 s.
+
+The builder (``build_tools``) is shared with ``mini-ork mcp import-openapi`` so a
+spec is validated by exactly the code that will serve it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_PROTOCOL_VERSION = "2024-11-05"
+_MAX_REF_DEPTH = 10
+_RESPONSE_CAP = 1024 * 1024
+_REQUEST_TIMEOUT = 30
+
+_READ_METHODS = frozenset({"get", "head"})
+_WRITE_METHODS = frozenset({"post", "put", "patch", "delete", "options", "trace"})
+_METHOD_ORDER = ("get", "head", "post", "put", "patch", "delete", "options", "trace")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_DISALLOWED_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+class OpenApiError(ValueError):
+    """The spec or this server's configuration cannot produce a usable server."""
+
+
+class RemoteRefError(OpenApiError):
+    """An operation's schema references a document outside this spec file."""
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One OpenAPI operation, in the shape MCP reads and the shape a call needs."""
+
+    name: str
+    method: str
+    path: str
+    description: str
+    input_schema: dict[str, Any]
+    parameters: tuple[dict[str, Any], ...]
+    body_required: bool
+
+    def as_mcp(self) -> dict[str, Any]:
+        """The public ``tools/list`` entry — name, description and inputSchema."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
+
+
+# ── spec loading and $ref resolution ─────────────────────────────────────────
+
+
+def load_spec(path: str | Path) -> dict[str, Any]:
+    """Parse an OpenAPI 3.x document, raising ``OpenApiError`` on anything else."""
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OpenApiError(f"cannot read spec {target}: {exc}") from exc
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise OpenApiError(f"cannot parse spec {target}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise OpenApiError(f"spec {target} is not an OpenAPI document")
+    version = document.get("openapi")
+    if not isinstance(version, str) or not version.startswith("3."):
+        raise OpenApiError(f"spec {target} is not an OpenAPI 3.x document")
+    return document
+
+
+def _lookup_pointer(spec: dict[str, Any], ref: str) -> Any:
+    """Resolve a local JSON pointer such as ``#/components/schemas/Pet``."""
+    node: Any = spec
+    for raw in ref[2:].split("/"):
+        token = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, list):
+            try:
+                node = node[int(token)]
+            except (ValueError, IndexError) as exc:
+                raise OpenApiError(f"cannot resolve $ref {ref!r}") from exc
+        elif isinstance(node, dict) and token in node:
+            node = node[token]
+        else:
+            raise OpenApiError(f"cannot resolve $ref {ref!r}")
+    return node
+
+
+def _resolve_refs(
+    node: Any,
+    spec: dict[str, Any],
+    depth: int = 0,
+    ref_path: frozenset[str] = frozenset(),
+) -> Any:
+    """Inline local ``$ref``s up to ``_MAX_REF_DEPTH`` hops; reject remote ones.
+
+    A cyclic local schema (``Node.next -> Node``) would otherwise recurse
+    forever; at the depth cap — or the moment a reference revisits one already
+    on the current resolution path — the reference becomes a bare
+    ``{"type": "object"}`` so the tool stays usable and no ``$ref`` reaches the
+    wire. Tracking the path also bounds *breadth*: without it a self-referential
+    schema with k ref'd properties fans the same references out again on every
+    hop, so a heavily cross-referenced spec costs k**depth nodes.
+    """
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            if depth >= _MAX_REF_DEPTH or ref in ref_path:
+                return {"type": "object"}
+            if not ref.startswith("#/"):
+                raise RemoteRefError(f"remote $ref {ref!r} is not supported")
+            resolved = _resolve_refs(
+                _lookup_pointer(spec, ref), spec, depth + 1, ref_path | {ref}
+            )
+            if not isinstance(resolved, dict):
+                return {"type": "object"}
+            siblings = {
+                key: _resolve_refs(value, spec, depth, ref_path | {ref})
+                for key, value in node.items()
+                if key != "$ref"
+            }
+            if siblings:
+                merged = dict(resolved)
+                merged.update(siblings)
+                return merged
+            return resolved
+        return {key: _resolve_refs(value, spec, depth, ref_path) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_resolve_refs(item, spec, depth, ref_path) for item in node]
+    return node
+
+
+def _resolve_object(node: Any, spec: dict[str, Any], what: str) -> Any:
+    """Resolve a top-level ``$ref`` (and any chain of them) on a parameter or
+    requestBody object.
+
+    These point at ``#/components/parameters`` / ``#/components/requestBodies``,
+    not schemas, so the pointer must be followed before ``name``/``in``/
+    ``content`` can be read. A remote reference raises ``RemoteRefError``; the
+    caller skips that one operation and logs it, keeping the rest of the spec.
+    """
+    seen: set[str] = set()
+    while isinstance(node, dict) and isinstance(node.get("$ref"), str):
+        ref = node["$ref"]
+        if ref in seen:
+            raise OpenApiError(f"cyclic $ref {ref!r} in {what}")
+        seen.add(ref)
+        if not ref.startswith("#/"):
+            raise RemoteRefError(f"remote $ref {ref!r} in {what} is not supported")
+        resolved = _lookup_pointer(spec, ref)
+        if not isinstance(resolved, dict):
+            raise OpenApiError(f"$ref {ref!r} in {what} does not resolve to an object")
+        siblings = {key: value for key, value in node.items() if key != "$ref"}
+        if siblings:
+            merged = dict(resolved)
+            merged.update(siblings)
+            node = merged
+        else:
+            node = resolved
+    return node
+
+
+# ── tool construction ────────────────────────────────────────────────────────
+
+
+def _sanitize_name(raw: str) -> str:
+    """``[a-zA-Z0-9_-]{1,64}``: replace anything else and cap the length."""
+    cleaned = _DISALLOWED_NAME_CHARS.sub("_", raw)[:64]
+    return cleaned or "tool"
+
+
+def _tool_name(method: str, path: str, operation: dict[str, Any]) -> str:
+    operation_id = operation.get("operationId")
+    raw = str(operation_id) if operation_id else f"{method}_{path}"
+    return _sanitize_name(raw)
+
+
+def _include_set(include: str | None) -> set[str] | None:
+    if not include:
+        return None
+    names = {part.strip() for part in include.split(",") if part.strip()}
+    return names or None
+
+
+def _merge_parameters(
+    path_params: Any, operation_params: Any, spec: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Path-level parameters plus operation-level ones, the operation winning."""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for raw in list(path_params or []) + list(operation_params or []):
+        param = _resolve_object(raw, spec, "parameter")
+        if not isinstance(param, dict):
+            continue
+        name = param.get("name")
+        where = param.get("in")
+        if not name or not where:
+            continue
+        merged[(str(where), str(name))] = param
+    return list(merged.values())
+
+
+def _build_tool(
+    name: str,
+    method: str,
+    path: str,
+    operation: dict[str, Any],
+    path_params: Any,
+    spec: dict[str, Any],
+) -> Tool:
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    parameters: list[dict[str, Any]] = []
+    for param in _merge_parameters(path_params, operation.get("parameters"), spec):
+        where = str(param.get("in"))
+        if where not in {"path", "query", "header"}:
+            continue
+        pname = str(param.get("name"))
+        schema = _resolve_refs(param.get("schema") or {"type": "string"}, spec)
+        if not isinstance(schema, dict):
+            schema = {"type": "string"}
+        properties[pname] = schema
+        is_required = bool(param.get("required"))
+        if is_required:
+            required.append(pname)
+        parameters.append({"name": pname, "in": where, "required": is_required})
+
+    body_required = False
+    request_body = _resolve_object(operation.get("requestBody"), spec, "requestBody")
+    if isinstance(request_body, dict):
+        content = request_body.get("content")
+        if isinstance(content, dict):
+            media = content.get("application/json")
+            if isinstance(media, dict):
+                body_schema = _resolve_refs(media.get("schema") or {"type": "object"}, spec)
+                if not isinstance(body_schema, dict):
+                    body_schema = {"type": "object"}
+                properties["body"] = body_schema
+                body_required = bool(request_body.get("required"))
+                if body_required:
+                    required.append("body")
+
+    input_schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        input_schema["required"] = required
+    description = str(
+        operation.get("summary") or operation.get("description") or f"{method.upper()} {path}"
+    )
+    return Tool(
+        name=name,
+        method=method,
+        path=path,
+        description=description,
+        input_schema=input_schema,
+        parameters=tuple(parameters),
+        body_required=body_required,
+    )
+
+
+def build_tools(
+    spec: dict[str, Any],
+    *,
+    allow_writes: bool = False,
+    include: str | None = None,
+) -> list[Tool]:
+    """One ``Tool`` per selected operation; operations that cannot be built skip.
+
+    A remote (or otherwise unresolvable) ``$ref`` is an error for *that
+    operation* only: it is logged and skipped, so the rest of a spec still
+    serves instead of the whole server dying on one document. Two operations
+    whose names collide after sanitising are a collision too — the second is
+    skipped and logged rather than silently shadowing the first in
+    ``tools_by_name``.
+    """
+    include_set = _include_set(include)
+    allowed = _READ_METHODS | (_WRITE_METHODS if allow_writes else frozenset())
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict):
+        raise OpenApiError("'paths' must be an object")
+    tools: list[Tool] = []
+    seen_names: dict[str, str] = {}
+    for path, item in paths.items():
+        if not isinstance(item, dict):
+            continue
+        path_params = item.get("parameters")
+        for method in _METHOD_ORDER:
+            if method not in allowed:
+                continue
+            operation = item.get(method)
+            if not isinstance(operation, dict):
+                continue
+            name = _tool_name(method, str(path), operation)
+            operation_id = operation.get("operationId")
+            if include_set is not None:
+                if name not in include_set and str(operation_id) not in include_set:
+                    continue
+            try:
+                tool = _build_tool(name, method, str(path), operation, path_params, spec)
+            except OpenApiError as exc:
+                print(f"[openapi-mcp] skipping operation {name}: {exc}", file=sys.stderr)
+                continue
+            if tool.name in seen_names:
+                print(
+                    f"[openapi-mcp] skipping operation {method.upper()} {path}: "
+                    f"tool name {tool.name!r} is already used by "
+                    f"{seen_names[tool.name]}",
+                    file=sys.stderr,
+                )
+                continue
+            seen_names[tool.name] = f"{method.upper()} {path}"
+            tools.append(tool)
+    return tools
+
+
+# ── base URL, auth and HTTP ──────────────────────────────────────────────────
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is the response; the bridge must never issue the next request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        return None
+
+
+# Proxies are disabled and redirects are refused: this bridge talks to exactly
+# the base URL it was given, which is also what makes the tests hermetic.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def validate_base_url(base_url: str, *, allow_insecure_http: bool = False) -> None:
+    """``https`` anywhere; ``http`` only for loopback unless explicitly allowed."""
+    parts = urllib.parse.urlsplit(base_url)
+    if parts.scheme not in {"http", "https"}:
+        raise OpenApiError(f"--base-url must be http(s), got {base_url!r}")
+    if parts.scheme == "http" and not allow_insecure_http:
+        host = (parts.hostname or "").lower()
+        if host not in _LOOPBACK_HOSTS:
+            raise OpenApiError(
+                f"refusing plain http --base-url {base_url!r}; use https, or pass "
+                "--allow-insecure-http to accept a non-loopback host"
+            )
+
+
+def _reject_header_newlines(label: str, value: str) -> None:
+    """Fail closed on CR/LF, naming the variable but never echoing the value.
+
+    ``http.client`` rejects a header value with an embedded newline by raising
+    ``ValueError`` whose text contains the value — for a token read out of a file
+    (which often ends in ``\\n``) that would print the secret to stderr. Refusing
+    at startup keeps the value out of any message.
+    """
+    if "\r" in value or "\n" in value:
+        raise OpenApiError(
+            f"{label}: value contains a carriage return or newline; header values "
+            "cannot span lines (refusing to start)"
+        )
+
+
+def static_headers(auth_env: str | None, header_envs: list[str]) -> dict[str, str]:
+    """Resolve the named auth/header variables, failing closed when unset."""
+    headers: dict[str, str] = {}
+    if auth_env:
+        value = os.environ.get(auth_env)
+        if value is None:
+            raise OpenApiError(
+                f"--auth-env {auth_env}: environment variable {auth_env} is not set"
+            )
+        _reject_header_newlines(f"--auth-env {auth_env}", value)
+        headers["Authorization"] = f"Bearer {value}"
+    for raw in header_envs:
+        if "=" not in raw:
+            raise OpenApiError(f"--header-env expects KEY=NAME, got {raw!r}")
+        key, name = raw.split("=", 1)
+        key, name = key.strip(), name.strip()
+        if not key or not name:
+            raise OpenApiError(f"--header-env expects KEY=NAME, got {raw!r}")
+        _reject_header_newlines(f"--header-env {key}={name}", key)
+        value = os.environ.get(name)
+        if value is None:
+            raise OpenApiError(
+                f"--header-env {key}={name}: environment variable {name} is not set"
+            )
+        _reject_header_newlines(f"--header-env {key}={name}", value)
+        headers[key] = value
+    return headers
+
+
+def _error_result(message: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def call_tool(
+    tool: Tool,
+    arguments: Any,
+    base_url: str,
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    """Perform the HTTP request behind one tool call and wrap it as MCP content."""
+    args = arguments if isinstance(arguments, dict) else {}
+    missing = [
+        param["name"]
+        for param in tool.parameters
+        if param["required"] and param["name"] not in args
+    ]
+    if tool.body_required and "body" not in args:
+        missing.append("body")
+    if missing:
+        # Fail before touching the network: the fixture server must see zero hits.
+        return _error_result("missing required argument(s): " + ", ".join(missing))
+
+    path = tool.path
+    query: list[tuple[str, str]] = []
+    request_headers = dict(headers)
+    for param in tool.parameters:
+        name = param["name"]
+        if name not in args:
+            continue
+        value = str(args[name])
+        if param["in"] == "path":
+            path = path.replace("{" + name + "}", urllib.parse.quote(value, safe=""))
+        elif param["in"] == "query":
+            query.append((name, value))
+        elif param["in"] == "header":
+            if "\r" in value or "\n" in value:
+                # Same reason as static_headers: http.client would raise a
+                # ValueError carrying the value, and the caller may have put a
+                # secret there. Reject without echoing it.
+                return _error_result(
+                    f"header argument {name!r} contains a carriage return or newline"
+                )
+            request_headers[name] = value
+
+    url = base_url.rstrip("/") + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    data = None
+    if "body" in args:
+        data = json.dumps(args["body"]).encode("utf-8")
+        request_headers.setdefault("Content-Type", "application/json")
+
+    try:
+        request = urllib.request.Request(url, data=data, method=tool.method.upper())
+        for key, value in request_headers.items():
+            request.add_header(key, value)
+        response = _OPENER.open(request, timeout=_REQUEST_TIMEOUT)
+        status = int(getattr(response, "status", 0) or 0)
+        body = response.read(_RESPONSE_CAP)
+    except urllib.error.HTTPError as exc:
+        # Includes 3xx: with redirects disabled urllib raises, and the body the
+        # API sent is still the useful answer.
+        status = int(exc.code)
+        body = exc.read(_RESPONSE_CAP)
+    except (urllib.error.URLError, TimeoutError, OSError,
+            http.client.HTTPException) as exc:
+        return _error_result(f"request to {url} failed: {exc}")
+    except ValueError:
+        # http.client formats an offending header value into its ValueError;
+        # an argument could be secret material, so never echo it.
+        return _error_result("request could not be built: invalid URL or header value")
+
+    text = body.decode("utf-8", "replace")
+    try:
+        text = json.dumps(json.loads(text), indent=2)
+    except ValueError:
+        pass
+    return {"content": [{"type": "text", "text": text}], "isError": status >= 400}
+
+
+# ── JSON-RPC stdio loop ──────────────────────────────────────────────────────
+
+
+def _write(stream: Any, message: dict[str, Any]) -> None:
+    stream.write(json.dumps(message) + "\n")
+    stream.flush()
+
+
+def _dispatch(
+    message: dict[str, Any],
+    tools: list[Tool],
+    tools_by_name: dict[str, Tool],
+    base_url: str,
+    headers: dict[str, str],
+) -> tuple[bool, dict[str, Any] | None]:
+    """``(should_reply, result_or_error)`` for one JSON-RPC message."""
+    method = message.get("method")
+    if method == "initialize":
+        return True, {
+            "protocolVersion": _PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "mini-ork-openapi", "version": "1.0.0"},
+        }
+    if method == "notifications/initialized":
+        return False, None
+    if method == "tools/list":
+        return True, {"tools": [tool.as_mcp() for tool in tools]}
+    if method == "tools/call":
+        params = message.get("params")
+        if not isinstance(params, dict):
+            return True, _error_result("tools/call params must be an object")
+        name = params.get("name")
+        if not isinstance(name, str):
+            return True, _error_result("tools/call needs a string tool name")
+        tool = tools_by_name.get(name)
+        if tool is None:
+            return True, _error_result(f"unknown tool {name!r}")
+        arguments = params.get("arguments")
+        return True, call_tool(
+            tool, arguments if isinstance(arguments, dict) else {}, base_url, headers
+        )
+    if method == "ping":
+        return True, {}
+    return True, None
+
+
+def serve(
+    tools: list[Tool],
+    base_url: str,
+    headers: dict[str, str],
+    stdin: Any,
+    stdout: Any,
+) -> None:
+    """Read newline-delimited JSON-RPC from ``stdin``, write replies to ``stdout``."""
+    tools_by_name = {tool.name: tool for tool in tools}
+    for line in stdin:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            message = json.loads(text)
+        except ValueError:
+            _write(stdout, {"jsonrpc": "2.0", "id": None,
+                            "error": {"code": -32700, "message": "parse error"}})
+            continue
+        if not isinstance(message, dict):
+            continue
+        has_id = "id" in message
+        request_id = message.get("id")
+        method = message.get("method")
+        if method is None:
+            continue  # a response to something we never asked; ignore
+        try:
+            should_reply, result = _dispatch(
+                message, tools, tools_by_name, base_url, headers
+            )
+        except Exception as exc:  # one malformed message must not kill the server
+            # Deliberately not str(exc): a header or token a caller supplied can
+            # appear in an exception's text, and stderr is still a log line.
+            print(
+                f"[openapi-mcp] internal error handling {method!r}: "
+                f"{type(exc).__name__}",
+                file=sys.stderr,
+            )
+            if has_id:
+                _write(stdout, {"jsonrpc": "2.0", "id": request_id,
+                                "error": {"code": -32603,
+                                          "message": "internal error"}})
+            continue
+        if not should_reply:
+            continue
+        if result is None:
+            if has_id:
+                _write(stdout, {"jsonrpc": "2.0", "id": request_id,
+                                "error": {"code": -32601,
+                                          "message": f"method not found: {method}"}})
+            continue
+        if has_id:
+            _write(stdout, {"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+# ── entrypoint ──────────────────────────────────────────────────────────────
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mini_ork.dispatch.openapi_mcp",
+        description="Serve an OpenAPI 3.x document's operations as MCP tools.",
+    )
+    parser.add_argument("--spec", required=True, help="path to the OpenAPI document")
+    parser.add_argument("--base-url", required=True, help="REST API base URL")
+    parser.add_argument("--auth-env", help="send Authorization: Bearer $NAME")
+    parser.add_argument(
+        "--header-env",
+        action="append",
+        default=[],
+        metavar="K=NAME",
+        help="send header K with the value of environment variable NAME",
+    )
+    parser.add_argument("--allow-writes", action="store_true",
+                        help="also expose POST/PUT/PATCH/DELETE operations")
+    parser.add_argument("--include", help="comma-separated operationIds to keep")
+    parser.add_argument("--allow-insecure-http", action="store_true",
+                        help="accept a non-loopback plain http base URL")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        validate_base_url(args.base_url, allow_insecure_http=args.allow_insecure_http)
+        headers = static_headers(args.auth_env, args.header_env)
+        spec = load_spec(args.spec)
+        tools = build_tools(spec, allow_writes=args.allow_writes, include=args.include)
+    except OpenApiError as exc:
+        print(f"openapi-mcp: {exc}", file=sys.stderr)
+        return 2
+    serve(tools, args.base_url, headers, sys.stdin, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

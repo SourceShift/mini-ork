@@ -48,6 +48,8 @@ _USAGE = """Usage:
   mini-ork mcp check [--workflow <workflow.yaml>]
   mini-ork mcp launch <name>
   mini-ork mcp proxy <name>
+  mini-ork mcp import-openapi <name> --spec <file> --base-url <url> [options]
+  mini-ork mcp test <name> [--tool <tool> [--args <json>]] [--json] [--timeout N]
 
 Options for `add` (repeatable):
   --header K=V     HTTP header, e.g. --header 'Authorization=Bearer ${ARXIV_TOKEN}'
@@ -64,6 +66,12 @@ registry defines.
 Zed's settings.json in place of the server itself. Zed spawns it, it resolves
 the entry against the vault, and it execs the real server — so settings.json
 names a server but never holds its token.
+
+`import-openapi` turns a REST API described by an OpenAPI 3.x document into a
+stdio MCP server entry, so a node can reach it without a hand-written wrapper.
+Credentials are named, never copied: `--auth-env TOKEN` stores `${TOKEN}` in the
+registry, and `mcp test` exercises a server — handshake, tool list, one call —
+before a workflow grants it to a node.
 """
 
 
@@ -365,6 +373,182 @@ def _cmd_launch(argv: list[str]) -> int:
     return launch_server(argv[0])
 
 
+def _cmd_import_openapi(argv: list[str]) -> int:
+    """Register an OpenAPI document as a stdio MCP server.
+
+    Validation uses the server's own builder and base-URL policy, so
+    ``import-openapi`` cannot bless a spec — or a base URL — the spawned server
+    would refuse. Auth variables go into the entry as ``${NAME}`` placeholders:
+    the registry stays committable and the value never passes through this
+    process.
+    """
+    if not argv:
+        raise ValueError("`mcp import-openapi` requires a server name")
+    name = argv[0]
+    spec_path = ""
+    base_url = ""
+    auth_envs: list[str] = []
+    header_envs: list[str] = []
+    allow_writes = False
+    allow_insecure_http = False
+    include = ""
+    replace = False
+    rest = argv[1:]
+    index = 0
+    while index < len(rest):
+        flag = rest[index]
+        if flag in {"--spec", "--base-url", "--auth-env", "--header-env", "--include"}:
+            index += 1
+            if index >= len(rest):
+                raise ValueError(f"{flag} requires a value")
+            value = rest[index]
+            if flag == "--spec":
+                spec_path = value
+            elif flag == "--base-url":
+                base_url = value
+            elif flag == "--auth-env":
+                auth_envs.append(value)
+            elif flag == "--header-env":
+                if "=" not in value:
+                    raise ValueError(f"--header-env expects KEY=NAME, got {value!r}")
+                header_envs.append(value)
+            else:
+                include = value
+        elif flag == "--allow-writes":
+            allow_writes = True
+        elif flag == "--allow-insecure-http":
+            allow_insecure_http = True
+        elif flag == "--replace":
+            replace = True
+        else:
+            raise ValueError(f"unknown option for `mcp import-openapi`: {flag}")
+        index += 1
+
+    if not spec_path or not base_url:
+        raise ValueError("`mcp import-openapi` needs --spec <file> and --base-url <url>")
+
+    from mini_ork.dispatch.openapi_mcp import build_tools, load_spec, validate_base_url
+
+    # Refuse here exactly what the spawned server would refuse at launch: an
+    # entry that passes import and then fails every start is worse than a
+    # rejected import. --allow-insecure-http is passed through to the entry.
+    validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
+    spec = load_spec(spec_path)
+    tools = build_tools(spec, allow_writes=allow_writes, include=include or None)
+    if not tools:
+        raise ValueError(
+            f"spec {spec_path} yields no tools for the selected operations; nothing imported"
+        )
+
+    existing = load_registry()
+    if name in existing and not replace:
+        raise ValueError(f"mcp server {name!r} already exists; pass --replace to overwrite")
+
+    absolute_spec = str(Path(spec_path).expanduser().resolve(strict=False))
+    args = ["-m", "mini_ork.dispatch.openapi_mcp", "--spec", absolute_spec,
+            "--base-url", base_url]
+    env: dict[str, str] = {}
+    for variable in auth_envs:
+        args.extend(["--auth-env", variable])
+        env[variable] = "${" + variable + "}"
+    for raw in header_envs:
+        key, variable = raw.split("=", 1)
+        args.extend(["--header-env", f"{key.strip()}={variable.strip()}"])
+        env[variable.strip()] = "${" + variable.strip() + "}"
+    if allow_writes:
+        args.append("--allow-writes")
+    if allow_insecure_http:
+        args.append("--allow-insecure-http")
+    if include:
+        args.extend(["--include", include])
+
+    entry: dict[str, object] = {"command": "python3", "args": args}
+    if env:
+        entry["env"] = env
+    path = write_entry(name, entry)
+
+    print(f"Imported {len(tools)} tool(s) from {absolute_spec} as MCP server {name!r}.")
+    for tool in tools:
+        print(f"  {tool.name}")
+    print(f"Registry: {path.resolve()}")
+    return 0
+
+
+def _cmd_test(argv: list[str]) -> int:
+    """Handshake with a stdio server, list its tools, optionally call one."""
+    if not argv:
+        raise ValueError("`mcp test` requires a server name")
+    name = argv[0]
+    tool_name: str | None = None
+    arguments: dict[str, object] = {}
+    as_json = False
+    timeout: float = 30.0
+    rest = argv[1:]
+    index = 0
+    while index < len(rest):
+        flag = rest[index]
+        if flag in {"--tool", "--args", "--timeout"}:
+            index += 1
+            if index >= len(rest):
+                raise ValueError(f"{flag} requires a value")
+            value = rest[index]
+            if flag == "--tool":
+                tool_name = value
+            elif flag == "--args":
+                try:
+                    parsed = json.loads(value)
+                except ValueError as exc:
+                    raise ValueError(f"--args is not valid JSON: {exc}") from exc
+                if not isinstance(parsed, dict):
+                    raise ValueError("--args must be a JSON object")
+                arguments = parsed
+            else:
+                try:
+                    timeout = float(value)
+                except ValueError as exc:
+                    raise ValueError(f"--timeout expects a number, got {value!r}") from exc
+        elif flag == "--json":
+            as_json = True
+        else:
+            raise ValueError(f"unknown option for `mcp test`: {flag}")
+        index += 1
+
+    from mini_ork.dispatch.mcp_probe import McpProbeError, probe_server
+
+    config, code = _resolved_entry(name, dict(os.environ))
+    if config is None:
+        return code
+    call = {"name": tool_name, "arguments": arguments} if tool_name else None
+    try:
+        result = probe_server(config, call=call, timeout=timeout)
+    except McpProbeError as exc:
+        print(f"mini-ork mcp test: {exc}", file=sys.stderr)
+        return exc.exit_code
+
+    call_result = result.get("call")
+    if as_json:
+        # One line, so `--json` output is machine-readable without reassembly.
+        print(json.dumps(result))
+        # The exit-code contract has no exception for --json: a script gating a
+        # grant on `mcp test --tool ... --json` must still see isError as 1.
+        if isinstance(call_result, Mapping) and call_result.get("isError"):
+            return 1
+        return 0
+
+    if call_result is not None:
+        content = call_result.get("content") or []
+        for item in content:
+            if isinstance(item, Mapping) and item.get("type") == "text":
+                print(item.get("text", ""))
+        return 1 if call_result.get("isError") else 0
+
+    for tool in result.get("tools") or []:
+        description = str(tool.get("description") or "").splitlines()
+        summary = description[0] if description else ""
+        print(f"{tool.get('name')}\t{summary}".rstrip())
+    return 0
+
+
 def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> int:
     """Run ``mini-ork mcp`` without exposing credential material."""
     del root  # the registry is resolved from MINI_ORK_HOME/ROOT in the environment
@@ -382,6 +566,10 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
             return _cmd_rm(args)
         if action == "launch":
             return _cmd_launch(args)
+        if action == "import-openapi":
+            return _cmd_import_openapi(args)
+        if action == "test":
+            return _cmd_test(args)
         if action == "proxy":
             if not args:
                 raise ValueError("`mcp proxy` requires a server name")
