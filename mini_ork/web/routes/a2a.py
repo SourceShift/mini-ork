@@ -144,10 +144,29 @@ def _save_answers(home: Path, run_id: str, answers_by_text: dict[str, str]) -> d
 
 
 def _resume(home: Path, run_id: str) -> dict:
-    """Re-spawn a parked run — the *same* retry the board's ``retry`` verb uses."""
-    from mini_ork.cli import board_cmd
+    """Re-enter the run's lifecycle so the planner re-plans with the answers.
 
-    return board_cmd._act_retry(Path(home), run_id, ack_change=True)
+    A retry would replay the existing ``plan.json``; a profile-gated run wrote
+    a hollow one (``needs_answers``, empty decomposition), so its saved
+    answers would be dropped. ``resume --reenter`` re-runs classify → profile →
+    plan → execute for the same run id, and the planner sees the answers. The
+    child is detached through :func:`mini_ork.web.control.spawn_detached`, so
+    the route never blocks on a run.
+    """
+    import sys
+
+    from .. import control
+
+    root = control._mini_ork_root()
+    inbox = Path(home) / "runs-inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    log_path = inbox / f"{run_id}.continue-{int(time.time())}.log"
+    return control.spawn_detached(
+        [sys.executable, str(root / "bin" / "mini-ork"), "resume", run_id,
+         "--reenter"],
+        Path(home),
+        log_path,
+    )
 
 
 def _client_is_local(request: Request) -> bool:

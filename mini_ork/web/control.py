@@ -985,6 +985,66 @@ def _mini_ork_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def spawn_detached(
+    argv: list[str],
+    home: Path,
+    log_path: Path,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Spawn ``argv`` detached from the server; return ``{ok, pid}``.
+
+    The one hand-off both :func:`launch_run` and the A2A continuation use, so
+    the env pinning cannot drift between them: the child gets the same home,
+    DB and project home, ``MINI_ORK_ROOT`` set to the engine root, and the
+    parent's ``MINI_ORK_VENV_ACTIVE`` re-exec marker dropped. It runs with the
+    current interpreter (not the shebang's ``env python3``, which on macOS can
+    be 3.9 and trips bin/mini-ork's version check), cwd at the engine root, its
+    own session, stdin from ``/dev/null`` and stdout+stderr appended to
+    ``log_path``. ``extra_env`` is applied last, after the pins.
+
+    Returns ``{"ok": True, "pid": <int>}`` or, when the launcher cannot be
+    started, ``{"ok": False, "error": "spawn failed: <reason>"}``. It never
+    raises for a spawn fault — both callers report the error instead.
+    """
+    root = _mini_ork_root()
+    env = dict(os.environ)
+    env["MINI_ORK_HOME"] = str(home)
+    # Every DB resolver prefers MINI_ORK_DB over MINI_ORK_HOME, so setting only
+    # the home left the child free to fall back to $(pwd)/.mini-ork/state.db —
+    # the operator's live DB when the server runs from their checkout (RBF-27).
+    # Pin the child to the same file its home already implies.
+    env["MINI_ORK_DB"] = str(Path(home) / "state.db")
+    # bin/mini-ork prefers MINI_ORK_PROJECT_HOME over MINI_ORK_HOME, and the
+    # parent's value is whatever ITS cwd implied — e.g. <linked worktree>/.mini-ork,
+    # which does not exist. Pin both to the home this run belongs to.
+    env["MINI_ORK_PROJECT_HOME"] = str(home)
+    env["MINI_ORK_ROOT"] = str(root)
+    # Drop the parent's re-exec marker. If it leaked, bin/mini-ork's
+    # _reexec_in_project_venv would skip the child's own venv re-exec and run on
+    # whatever interpreter started it. The child sets the flag again itself when
+    # it re-execs.
+    env.pop("MINI_ORK_VENV_ACTIVE", None)
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
+
+    try:
+        log_fh = open(log_path, "ab")  # noqa: SIM115 — handed to the child; closed in parent below
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(root),
+            env=env,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,  # detach from the server's process group
+        )
+        log_fh.close()
+    except OSError as exc:
+        return {"ok": False, "error": f"spawn failed: {exc}"}
+
+    return {"ok": True, "pid": proc.pid}
+
+
 def launch_run(
     home: Path,
     recipe: str,
@@ -1000,7 +1060,6 @@ def launch_run(
     Returns {ok, run_id, recipe, pid, kickoff_path, log_path}.
     """
     import secrets
-    import subprocess
 
     rcp = (recipe or "").strip()
     if not _is_safe_token(rcp):
@@ -1026,57 +1085,31 @@ def launch_run(
     except OSError as exc:
         return {"ok": False, "error": f"could not stage kickoff: {exc}"}
 
-    env = dict(os.environ)
-    env["MINI_ORK_RUN_ID"] = rid
-    env["MINI_ORK_HOME"] = str(home)
-    # Every DB resolver prefers MINI_ORK_DB over MINI_ORK_HOME, so setting only
-    # the home left the child free to fall back to $(pwd)/.mini-ork/state.db —
-    # the operator's live DB when the server runs from their checkout (RBF-27).
-    # Pin the child to the same file its home already implies.
-    env["MINI_ORK_DB"] = str(Path(home) / "state.db")
-    # bin/mini-ork prefers MINI_ORK_PROJECT_HOME over MINI_ORK_HOME, and the
-    # parent's value is whatever ITS cwd implied — e.g. <linked worktree>/.mini-ork,
-    # which does not exist. Pin both to the home this run belongs to.
-    env["MINI_ORK_PROJECT_HOME"] = str(home)
-    env["MINI_ORK_ROOT"] = str(root)
-    # Drop the parent's re-exec marker. If it leaked, bin/mini-ork's
-    # _reexec_in_project_venv would skip the child's own venv re-exec and run on
-    # whatever interpreter started it. The child sets the flag again itself when
-    # it re-execs.
-    env.pop("MINI_ORK_VENV_ACTIVE", None)
+    spawn_env: dict[str, str] = {"MINI_ORK_RUN_ID": rid}
     blocked_premium: list[str] = []
     if extra_env:
         overrides = {str(k): str(v) for k, v in extra_env.items()}
         accept = (
-            overrides.get("MO_ACCEPT_PREMIUM", env.get("MO_ACCEPT_PREMIUM", "")) not in ("", "0")
+            overrides.get("MO_ACCEPT_PREMIUM",
+                          os.environ.get("MO_ACCEPT_PREMIUM", "")) not in ("", "0")
         )
         overrides, blocked_premium = gate_env(overrides, accept_premium=bool(accept))
-        env.update(overrides)
+        spawn_env.update(overrides)
 
-    try:
-        log_fh = open(log_path, "ab")  # noqa: SIM115 — handed to the child; closed in parent below
-        # Spawn under the current interpreter, not the shebang's `env python3` —
-        # the latter is whatever `python3` is first on PATH and on macOS is 3.9,
-        # which trips bin/mini-ork's version check (mini_ork/web/control.py → ACP
-        # agent dead-poll). sys.executable is the venv python in production.
-        proc = subprocess.Popen(
-            [sys.executable, str(bin_path), "run", rcp, str(kickoff_path)],
-            cwd=str(root),
-            env=env,
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,  # detach from the server's process group
-        )
-        log_fh.close()
-    except OSError as exc:
-        return {"ok": False, "error": f"spawn failed: {exc}"}
+    spawned = spawn_detached(
+        [sys.executable, str(bin_path), "run", rcp, str(kickoff_path)],
+        home,
+        log_path,
+        extra_env=spawn_env,
+    )
+    if not spawned.get("ok"):
+        return {"ok": False, "error": spawned.get("error") or "spawn failed"}
 
     return {
         "ok": True,
         "run_id": rid,
         "recipe": rcp,
-        "pid": proc.pid,
+        "pid": spawned.get("pid"),
         "blocked_premium": blocked_premium,
         "kickoff_path": str(kickoff_path),
         "log_path": str(log_path),

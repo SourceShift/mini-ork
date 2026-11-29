@@ -23,11 +23,12 @@ import time
 from pathlib import Path
 
 _USAGE = """\
-Usage: mini-ork resume <run_id> [--no-restart] [--answer ask-N=<text>]...
+Usage: mini-ork resume <run_id> [--no-restart] [--reenter] [--answer ask-N=<text>]...
 
 Clear the cost-pause sentinel for <run_id> + record an audit row, resume a
-run parked by its per-run budget (.budget-exhausted) once it fits again, or
-record answers to the run's open profile questions and continue the run.
+run parked by its per-run budget (.budget-exhausted) once it fits again,
+record answers to the run's open profile questions and continue the run, or
+re-enter the run's lifecycle so its planner re-plans with saved answers.
 
 Arguments:
   run_id           Run identifier (e.g. run-1781000000-12345)
@@ -35,6 +36,7 @@ Arguments:
 Options:
   --help, -h       Show this help
   --no-restart     Clear the sentinel + audit only; do not restart the run
+  --reenter        Re-enter the run's lifecycle with the profile's answers
   --answer ask-N=text   Answer the run's open question ask-N (repeatable)
 
 After resume, the run is restarted with
@@ -47,6 +49,13 @@ $MO_PAUSE_EVERY_USD (default $25), not immediately.
 When --answer is given, the run's asks/ask-N.json files are updated; once
 every question is answered the answers are applied to the run profile and
 the same run continues (same run_id, run dir, recipe and kickoff).
+
+--reenter continues a run whose profile was answered out-of-band: it
+requires run_profile.json with profile_status "ready" and a non-empty
+answers mapping, then re-enters the lifecycle (classify -> profile -> plan
+-> execute) so the planner re-plans with those answers. A recovery retry
+would only replay the existing plan.json, which a profile-gated run wrote
+hollow. It cannot be combined with --answer or --no-restart.
 """
 
 
@@ -415,6 +424,36 @@ def resume_answers(
     return rc, ""
 
 
+def _reenter(run_id: str) -> int:
+    """``--reenter``: continue a run whose profile answers were already saved.
+
+    Requires ``run_profile.json`` to be ``ready`` with a non-empty ``answers``
+    mapping. A recovery retry would replay the hollow plan a profile-gated run
+    wrote; re-entering the lifecycle lets the planner re-plan with the answers.
+    """
+    home = os.environ.get("MINI_ORK_HOME")
+    run_dir = _resolve_run_dir(run_id, home=home)
+    profile_path = os.path.join(run_dir, "run_profile.json")
+    try:
+        with open(profile_path, encoding="utf-8") as fh:
+            profile = json.load(fh)
+    except (OSError, ValueError):
+        profile = {}
+    answers_map = profile.get("answers") if isinstance(profile, dict) else None
+    if (
+        not isinstance(profile, dict)
+        or profile.get("profile_status") != "ready"
+        or not isinstance(answers_map, dict)
+        or not answers_map
+    ):
+        sys.stderr.write(
+            f"[mini-ork-resume] cannot reenter {run_id}: "
+            "profile is not answered\n"
+        )
+        return 1
+    return _reenter_lifecycle(run_id, home=home)
+
+
 def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
@@ -422,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = ""
     answers: dict[str, str] = {}
     restart = True
+    reenter = False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -430,6 +470,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a == "--no-restart":
             restart = False
+            i += 1
+        elif a == "--reenter":
+            reenter = True
             i += 1
         elif a == "--answer":
             if i + 1 >= len(argv):
@@ -461,6 +504,15 @@ def main(argv: list[str] | None = None) -> int:
     if not run_id:
         sys.stdout.write(_usage())
         return 2
+
+    if reenter and (answers or not restart):
+        sys.stderr.write(
+            "--reenter cannot be combined with --answer or --no-restart\n"
+        )
+        return 2
+
+    if reenter:
+        return _reenter(run_id)
 
     if answers:
         rc, stdout_msg = resume_answers(run_id, answers)

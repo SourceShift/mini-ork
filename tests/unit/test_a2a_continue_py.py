@@ -2,8 +2,8 @@
 
 ``SendMessage`` carrying ``message.taskId`` answers the pending profile
 questions, saves them through the board's own ``save_answers`` path, resumes the
-run through ``_act_retry``, records a text-free event on the task entry and
-returns the task WORKING.
+run through the ``_resume`` seam, records a text-free event on the task entry
+and returns the task WORKING.
 
 Every test is hermetic: a throwaway home holds a real task-store entry and
 ``run_profile.json`` on disk, while the request seams (``_save_answers``,

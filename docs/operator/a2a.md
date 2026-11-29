@@ -187,9 +187,18 @@ path.
 When a `needs_answers` run is reported as `input-required`, send a `SendMessage`
 (alias `message/send`) that carries the task id in `params.message.taskId` and
 the answers. The task must belong to the calling key; a foreign or unknown id is
-`-32001`. The run is resumed in place, keeps its original `contextId` (a
-`contextId` sent on a continuation is ignored), and the task comes back in state
-`working`.
+`-32001`. The server saves the answers to the run profile, then re-enters the
+run's lifecycle in a detached process (`mini-ork resume <run_id> --reenter`) so
+the planner re-plans with those answers. A recovery retry would only replay the
+existing `plan.json`, which a profile-gated run wrote hollow (`needs_answers`,
+empty decomposition) — re-entry is what makes the answers reach the planner. The
+run keeps its original `contextId` (a `contextId` sent on a continuation is
+ignored), and the task comes back in state `working`.
+
+Most headless runs never reach this point: with `MO_AUTO_ANSWER_PROFILE=1` the
+planner auto-answers its own profile questions. `input-required` therefore
+appears only when that auto-answer is off or failed, and the answers you send
+are the ones the planner could not supply.
 
 **One question pending** — the joined text of the message parts answers it:
 
