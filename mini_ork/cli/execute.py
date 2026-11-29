@@ -3173,7 +3173,15 @@ def _run_verifier_ref(script, evidence_path, *, plan_path="", artifact_path="", 
     if not isinstance(payload, dict) or "pass" not in payload:
         return rc  # non-JSON evidence → propagate the script's rc
     declared = str(payload.get("status") or "").strip().lower()
-    if declared in ("unverified", "abstain"):
+    # ``pass: true`` wins, exactly as in the canonical ``abstain_kind`` (which
+    # abstains only when ``pass is not True``). Producers use the pair to say
+    # two different things: code-fix's ``emit_unverified`` prints ``pass:
+    # false`` + this status for "no verdict", while ``fallback_guard`` prints
+    # ``pass: true`` + this status for a NON-GATING "no subject to check"
+    # (no change surface, guard module missing). Reading the second as an
+    # abstention withholds the publish of every patch that touches no file
+    # the guard scans — the whole run, not just that check.
+    if declared in ("unverified", "abstain") and payload.get("pass") is not True:
         # The canonical abstain contract: the ENVELOPE decides, not the exit
         # code. A verifier that says ``status: unverified`` never judged the
         # code — code-fix's ``emit_unverified`` prints ``pass: false`` with that

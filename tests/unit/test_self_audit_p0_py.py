@@ -232,3 +232,68 @@ def test_a_real_abstention_still_abstains():
     assert v._envelope_outcome({"pass": False, "status": "unverified",
                                 "failure_kind": "toolchain"}) == "abstain"
 
+
+
+# ── review-496: the node-level verifier reader must agree with abstain_kind ──
+
+
+@pytest.fixture
+def node_lane(monkeypatch, tmp_path):
+    """Keep ``_run_verifier_ref`` on the local branch — no lane identity."""
+    for key in ("MINI_ORK_RUN_ID", "MINI_ORK_RUN_DIR", "MINI_ORK_DB",
+                "MINI_ORK_HOME", "MO_PLACEMENT", "MO_SANDBOX_SCOPE",
+                "MO_SANDBOX_BACKEND", "MO_TARGET_CWD"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def _run_node_verifier(tmp_path: Path, envelope: dict) -> int:
+    script = tmp_path / "verifier_under_test.py"
+    script.write_text(
+        "import json\nprint(json.dumps(%r))\n" % (envelope,), encoding="utf-8")
+    evidence = tmp_path / "verifier_under_test.json"
+    return ex._run_verifier_ref(str(script), str(evidence), cwd=str(tmp_path),
+                                run_dir=str(tmp_path))
+
+
+def test_a_passing_unverified_envelope_does_not_abstain_the_node(node_lane,
+                                                                 tmp_path):
+    """``fallback_guard`` emits ``pass: true`` + ``status: unverified`` for a
+    NON-GATING "no subject to check". Reading it as an abstention withheld the
+    whole run — the node-level reader must let ``pass is True`` win, exactly
+    as the canonical ``abstain_kind`` does."""
+    assert _run_node_verifier(tmp_path, {
+        "verifier": "fallback_guard", "pass": True, "verdict": "pass",
+        "status": "unverified", "checks": []}) == 0
+
+
+def test_a_passing_abstain_envelope_does_not_abstain_the_node(node_lane,
+                                                               tmp_path):
+    assert _run_node_verifier(tmp_path, {
+        "pass": True, "status": "abstain"}) == 0
+
+
+def test_a_refuting_unverified_envelope_still_abstains(node_lane, tmp_path):
+    """code-fix's ``emit_unverified`` prints ``pass: false`` + this status and
+    exits 0 — "no verdict" must stay executability-abstain."""
+    assert _run_node_verifier(tmp_path, {
+        "verifier": "test", "pass": False, "status": "unverified"}) == \
+        ex._levels.ABSTAIN_RC
+
+
+def test_a_null_pass_unverified_envelope_still_abstains(node_lane, tmp_path):
+    assert _run_node_verifier(tmp_path, {
+        "pass": None, "status": "unverified"}) == ex._levels.ABSTAIN_RC
+
+
+def test_the_real_fallback_guard_no_surface_case_passes_its_node(
+        node_lane, tmp_path):
+    """Execution-anchored: the shipped verifier, in a directory with no git
+    change surface, emits the non-gating envelope through the real script."""
+    script = REPO / "recipes" / "code-fix" / "verifiers" / "fallback_guard.py"
+    evidence = tmp_path / "verifier_fallback_guard.json"
+    rc = ex._run_verifier_ref(str(script), str(evidence), cwd=str(tmp_path),
+                              run_dir=str(tmp_path))
+    assert rc == 0, evidence.read_text(encoding="utf-8")[-2000:]
+    payload = json.loads(evidence.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert payload["pass"] is True
+    assert payload["status"] == "unverified"
