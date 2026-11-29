@@ -379,12 +379,8 @@ class BoxdProvider(SandboxNodeProvider):
 
     def get_sandbox(self, handle: str, env: Mapping[str, str]) -> _BoxdMachine | None:
         client = _client(env)
-        _, org, _ = _connection(env)
         try:
-            if org:
-                machine = client.machines.get(handle, org=org)
-            else:
-                machine = client.machines.get(handle)
+            machine = client.machines.get(handle)
         except Exception as exc:  # noqa: BLE001
             if _is(exc, "NotFoundError"):
                 return None

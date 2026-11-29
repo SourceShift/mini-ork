@@ -53,7 +53,7 @@ class Machine:
 
 def new_rec():
     return {"machines": [], "creates": [], "order": [], "wait_ready": [],
-            "lists": [], "list_orgs": [], "get_orgs": [], "deletes": [],
+            "lists": [], "list_orgs": [], "deletes": [],
             "execs": [], "egress": [], "clients": [], "proxy_creates": [],
             "file_uploads": [], "file_downloads": []}
 
@@ -95,12 +95,11 @@ def make_boxd_fake(rec):
             source = rec["list_result"] if "list_result" in rec else rec["machines"]
             return list(source)
 
-        def get(self, id_or_name, org=None):
-            rec["get_orgs"].append(org)
+        def get(self, machine_id, *, region=None):
             for machine in rec["machines"]:
-                if machine.id == id_or_name or machine.name == id_or_name:
+                if machine.id == machine_id or machine.name == machine_id:
                     return machine
-            raise NotFoundError(f"machine {id_or_name} not found")
+            raise NotFoundError(f"machine {machine_id} not found")
 
         def delete(self, machine_id):
             if not any(m.id == machine_id for m in rec["machines"]):
@@ -286,7 +285,7 @@ def test_invalid_region_env_fails_closed_before_any_client(monkeypatch):
     assert rec["clients"] == [] and rec["creates"] == []
 
 
-def test_org_env_reaches_create_list_and_get(monkeypatch):
+def test_org_env_reaches_create_and_list_and_get_succeeds(monkeypatch):
     rec = new_rec()
     install_boxd(monkeypatch, rec)
     provider = boxd_mod().BoxdProvider()
@@ -296,8 +295,18 @@ def test_org_env_reaches_create_list_and_get(monkeypatch):
     provider.find_run_sandbox(run_id="run-org", env=env)
     provider.list_sandboxes(env)
     assert rec["list_orgs"] == ["acme", "acme"]
+    # get_sandbox no longer threads org into the SDK's get (the real signature
+    # has no org keyword); with BOXD_ORG set it must simply succeed.
     assert provider.get_sandbox(handle.id, env=env) is not None
-    assert rec["get_orgs"] == ["acme"]
+
+
+def test_get_sandbox_with_org_env_succeeds(monkeypatch):
+    rec = new_rec()
+    install_boxd(monkeypatch, rec)
+    provider = boxd_mod().BoxdProvider()
+    env = {"BOXD_API_KEY": "bxd-org-get", "BOXD_ORG": "acme"}
+    handle = provider.spawn_sandbox(run_id="run-org-get", profile=ProfileStub(), env=env)
+    assert provider.get_sandbox(handle.id, env=env) is not None
 
 
 def test_sdk_missing_names_the_pip_extra(monkeypatch):
