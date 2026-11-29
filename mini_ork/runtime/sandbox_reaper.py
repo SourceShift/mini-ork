@@ -7,9 +7,10 @@ liveness: TTL keeps the reaper decoupled from ``state.db`` and the run
 lifecycle, so it can never mistakenly kill work a *different* live run started.
 
 It only ever touches instances carrying mini-ork's own markers — Docker
-containers labeled ``mo.sandbox=1`` (see ``backends/docker.py``), microVMs
-named ``mo-mvm-<hex>`` (``backends/microvm.py``) and BoxLite boxes named
-``mo-bl-<hex>`` (``backends/boxlite.py``) — never a broad ``docker rm``.
+containers labeled ``mo.sandbox=1`` (see ``backends/docker.py``, which the
+``aio`` backend reuses verbatim), microVMs named ``mo-mvm-<hex>``
+(``backends/microvm.py``) and BoxLite boxes named ``mo-bl-<hex>``
+(``backends/boxlite.py``) — never a broad ``docker rm``.
 
 No new pip dependency: the Docker path shells out to the ``docker`` CLI via a
 single ``_run`` indirection (so tests fake it without a daemon); the microVM
@@ -480,3 +481,4 @@ register_sandbox_reaper("microvm", reap_microvm)
 register_sandbox_reaper("boxlite", reap_boxlite)
 register_marker_reaper("docker", _reap_docker_marker)
 register_marker_reaper("boxlite", _reap_boxlite_marker)
+register_marker_reaper("aio", _reap_docker_marker)  # an AIO session is a docker container

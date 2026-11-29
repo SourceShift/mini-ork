@@ -22,7 +22,7 @@ Two axes are already built, and only one of them knows about the cloud.
 
 | Axis | Selector | Backends | Where it runs |
 |---|---|---|---|
-| **Workspace backend**: isolate a process *on this host* | `MO_SANDBOX_BACKEND` + `MO_SANDBOX_SCOPE=tool\|agent` | `local`, `docker`, `microvm`, `boxlite` (`mini_ork/runtime/backends/`) | the laptop, bind-mounting a shared drive at `/workspace` |
+| **Workspace backend**: isolate a process *on this host* | `MO_SANDBOX_BACKEND` + `MO_SANDBOX_SCOPE=tool\|agent` | `local`, `docker`, `microvm`, `boxlite`, `aio` (`mini_ork/runtime/backends/`) | the laptop, bind-mounting a shared drive at `/workspace` |
 | **Remote placement**: run nodes *on another machine* | `--placement remote --env <profile>` (`MO_PLACEMENT`, `MO_NODE_ENV`); `<profile>` defaults to `MO_DEFAULT_NODE_ENV` (`daytona`) when configured | `remote` = `RemoteWorkspace` → a self-hosted `mini-ork node-agent` | any VM you run the node-agent on (`config/nodes.yaml`) |
 
 The node-agent protocol already handles the hard parts of remote execution:

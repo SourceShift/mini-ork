@@ -30,6 +30,12 @@ __all__ = ["DockerWorkspace", "register"]
 _DEFAULT_MOUNT = "/workspace"
 _TIMEOUT_RC = 124  # conventional "killed by timeout" return code (GNU timeout)
 _RUN_LABEL = "mo.sandbox=1"  # sweepable: `docker ps -qf label=mo.sandbox=1`
+# Bound at import so :meth:`spawn` never references ``subprocess.<attr>`` by
+# module attribute at call time: a test that fakes the whole ``subprocess``
+# module (``setattr(docker_mod, "subprocess", SimpleNamespace(run=…))``) must
+# still be able to exercise the happy path. Behaviour-identical to the original.
+_PIPE = subprocess.PIPE
+_TIMEOUT_EXPIRED = subprocess.TimeoutExpired
 
 # The scope=agent env boundary (allowlist) lives in ``_workspace_env`` so the
 # docker + microvm backends share ONE tested policy and cannot drift. Both `-e`
@@ -84,8 +90,16 @@ class DockerWorkspace:
         *args: str,
         timeout: int | None = None,
         input_text: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
-        """Run a ``docker`` subcommand with captured (separate) streams."""
+        """Run a ``docker`` subcommand with captured (separate) streams.
+
+        ``env`` is an optional mapping merged OVER ``os.environ`` for this one
+        subprocess, so a value can be forwarded with a bare ``-e KEY`` and never
+        appear in argv; ``env=None`` is byte-for-byte today's call (the subprocess
+        inherits ``os.environ``).
+        """
+        child_env = {**os.environ, **env} if env is not None else None
         try:
             return subprocess.run(
                 [self._exe(), *args],
@@ -93,6 +107,7 @@ class DockerWorkspace:
                 text=True,
                 timeout=timeout,
                 input=input_text,
+                env=child_env,
                 check=False,
             )
         except FileNotFoundError as exc:
@@ -111,13 +126,11 @@ class DockerWorkspace:
             )
 
     # --- Workspace protocol ---------------------------------------------
-    def up(self) -> None:
-        # Idempotent (Workspace contract): a second up() on a live container is a
-        # no-op. Re-running `docker run --name <same>` would fail on a name clash.
-        if self._cid is not None:
-            return
-        self._require_daemon()
-        os.makedirs(self._drive_root, exist_ok=True)
+    def _run_args(self) -> list[str]:
+        """The exact ``docker run`` argv ``up()`` built before the hook
+        extraction — byte-for-byte identical for a plain :class:`DockerWorkspace`.
+        Subclasses override it to change the launch shape (a different command, a
+        published port, …) without touching the transport in :meth:`up`."""
         args = [
             "run",
             "-d",
@@ -142,13 +155,33 @@ class DockerWorkspace:
                 args += ["-e", key]
         # `sleep infinity` keeps the container warm; `exec` targets it repeatedly.
         args += [self._image, "sh", "-c", "sleep infinity"]
-        r = self._docker(*args, timeout=180)
+        return args
+
+    def _run_env(self) -> dict[str, str] | None:
+        """Extra env for the ``docker run`` subprocess; ``None`` = inherit today's
+        env byte-for-byte. Subclasses return a mapping to forward a value by a bare
+        ``-e KEY`` (the value rides ``env=``, never argv)."""
+        return None
+
+    def _after_run(self) -> None:
+        """Post-``up()`` hook (default no-op). Subclasses wait for readiness here."""
+        return None
+
+    def up(self) -> None:
+        # Idempotent (Workspace contract): a second up() on a live container is a
+        # no-op. Re-running `docker run --name <same>` would fail on a name clash.
+        if self._cid is not None:
+            return
+        self._require_daemon()
+        os.makedirs(self._drive_root, exist_ok=True)
+        r = self._docker(*self._run_args(), timeout=180, env=self._run_env())
         if r.returncode != 0:
             raise RuntimeError(
                 f"docker run failed ({r.returncode}) for image {self._image!r}: "
                 f"{r.stderr.strip() or r.stdout.strip()}"
             )
         self._cid = r.stdout.strip()
+        self._after_run()
 
     def exec(self, cmd: str, *, cwd: str, timeout: int) -> tuple[int, str]:
         if self._cid is None:
@@ -223,14 +256,14 @@ class DockerWorkspace:
             r = subprocess.run(
                 exec_argv,
                 input=stdin,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,  # SEPARATE — contrast exec's merge
+                stdout=_PIPE,
+                stderr=_PIPE,  # SEPARATE — contrast exec's merge
                 text=True,
                 timeout=timeout,
                 env=child_env,
                 check=False,
             )
-        except subprocess.TimeoutExpired:
+        except _TIMEOUT_EXPIRED:
             # Reap the in-container process by stopping the container (the
             # host-side exec client dying does not stop it) — the container's
             # PID-namespace analogue of the host pgid SIGKILL.

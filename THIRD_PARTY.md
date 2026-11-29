@@ -133,6 +133,17 @@ SOFTWARE.
 
 ---
 
+## AIO Sandbox (agent-infra)
+
+- **Upstream:** https://github.com/agent-infra/sandbox (the `ghcr.io/agent-infra/sandbox`
+  OCI image)
+- **License:** as stated in its repository
+- **Used by:** `mini_ork/runtime/backends/aio.py` (the `aio` workspace backend). It is
+  used as a docker image only — pulled at runtime by the image reference
+  `ghcr.io/agent-infra/sandbox:1.11.0`, never vendored into this repository.
+
+---
+
 ## deer-flow (ByteDance) — MIT
 
 - **Upstream:** https://github.com/bytedance/deer-flow (vendor
@@ -144,7 +155,9 @@ SOFTWARE.
   `8e5a1202c32c960d29c47df92198f6ceacc6f8f8`: one private asyncio loop on a daemon
   thread with `asyncio.run_coroutine_threadsafe(...).result(timeout)`, so the async SDK
   is driven from mini-ork's sync `Workspace` seam without the thread-affine greenlet
-  `Sync*` API.
+  `Sync*` API. The AIO backend's run flags and readiness probe are likewise read from
+  deer-flow's `community/aio_sandbox/` (the `DISABLE_*` env vars, `SANDBOX_API_KEY`
+  auth and `GET /v1/sandbox` probe).
 
 ```
 MIT License
