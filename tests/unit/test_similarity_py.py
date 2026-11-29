@@ -118,6 +118,20 @@ class TestRank:
         assert len(rank_raw("auth bug", self.DOCS, limit=1)) == 1
         assert len(rank_raw("auth bug", self.DOCS)) == 2
 
+    def test_negative_limit_raises_instead_of_slicing_from_the_tail(self):
+        # `scored[:-1]` is a valid Python slice, so a negative limit used to
+        # return "every match but the worst" rather than failing — a caller
+        # computing `cap - used` would get wrong rows with no error.
+        with pytest.raises(ValueError, match="limit must be >= 0 or None"):
+            rank_raw("auth bug", self.DOCS, limit=-1)
+
+    def test_negative_limit_raises_through_the_rounded_api_too(self):
+        with pytest.raises(ValueError, match="limit must be >= 0 or None"):
+            rank("auth bug", self.DOCS, limit=-1)
+
+    def test_zero_limit_is_allowed_and_returns_nothing(self):
+        assert rank_raw("auth bug", self.DOCS, limit=0) == []
+
 
 class TestModuleDocstringExample:
     """The worked example in the module docstring must execute as documented.

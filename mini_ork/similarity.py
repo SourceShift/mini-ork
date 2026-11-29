@@ -78,7 +78,14 @@ def rank_raw(
 
     Equal scores retain document order. Passing ``None`` keeps all positive
     matches so a policy caller can apply its own threshold before truncating.
+
+    A negative ``limit`` is a caller bug, not a request: ``scored[:-1]``
+    truncates from the tail, so a limit computed as ``cap - used`` that
+    underflows returns every match but the worst one instead of none. It
+    raises instead.
     """
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit must be >= 0 or None, got {limit}")
     doc_list = list(docs)
     doc_toks = [tok(d) for d in doc_list]
     df: Counter[str] = Counter()
