@@ -163,6 +163,8 @@ _LAZY_PROVIDERS: dict[str, str] = {
     "daytona": "mini_ork.remote.providers.daytona",
     "e2b": "mini_ork.remote.providers.e2b",
     "modal": "mini_ork.remote.providers.modal_sandbox",
+    "boxd": "mini_ork.remote.providers.boxd",
+    "tenki": "mini_ork.remote.providers.tenki",
 }
 
 

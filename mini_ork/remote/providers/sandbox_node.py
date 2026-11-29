@@ -33,9 +33,11 @@ cloud-sandbox-providers.md``):
    shadows the system for the code under test, too).
 5. run the profile's ``setup`` once, then write the ``booted`` marker. Only a
    booted sandbox is ever revived.
-6. start the node-agent on ``127.0.0.1:7091`` with a per-sandbox bearer token
-   that lives in a 0600 file in the sandbox and in the node-agent's own env
-   only (spawned agents never inherit it), then wait for ``/v1/health``.
+6. start the node-agent on ``127.0.0.1:7091`` — or on a provider's
+   ``node_bind`` with ``--edge-tls`` when the cloud terminates TLS at its own
+   HTTPS edge — with a per-sandbox bearer token that lives in a 0600 file in
+   the sandbox and in the node-agent's own env only (spawned agents never
+   inherit it), then wait for ``/v1/health``.
 
 Endpoints carry ``setup_applied=True``: the provider ran the profile's setup,
 so the remote workspace must not ask the host-runtime node-agent for docker
@@ -266,15 +268,30 @@ def boot_script(*, base: str, state: str, sha: str, opts: BootOptions) -> str:
     )
 
 
+def _is_loopback_bind(bind: str) -> bool:
+    """True for the binds the node-agent itself considers loopback."""
+    return bind in ("127.0.0.1", "::1", "localhost")
+
+
 def start_command(*, base: str, meta: Mapping[str, Any]) -> str:
-    """The node-agent start line: token only in its own env, the recorded python."""
+    """The node-agent start line: token only in its own env, the recorded python.
+
+    The bind comes from ``meta["bind"]`` (a provider's ``node_bind``), defaulting
+    to loopback so a sandbox booted before this field existed revives with the
+    identical command. A loopback bind renders byte-identical to the historical
+    string; a non-loopback bind adds ``--edge-tls`` so the node-agent accepts it
+    only because the cloud terminates TLS at its HTTPS edge.
+    """
     q = shlex.quote
     engine = f"{meta['state']}/engines/{meta['sha']}"
+    bind = str(meta.get("bind") or "127.0.0.1")
+    bind_arg = ("--bind 127.0.0.1 " if _is_loopback_bind(bind)
+                else f"--bind {bind} --edge-tls ")
     return (
         f"cd {q(base)} && MO_NODE_TOKEN=\"$(cat {q(base + '/node-token')})\" "
         f"PYTHONPATH={q(engine)} \"$(cat {q(base + '/node-python')} 2>/dev/null "
         f"|| echo {q(str(meta['python']))})\" -m mini_ork.cli.node_agent "
-        f"--runtime host --state-dir {q(str(meta['state']))} --bind 127.0.0.1 "
+        f"--runtime host --state-dir {q(str(meta['state']))} {bind_arg}"
         f"--port {int(meta['port'])} >> {q(base + '/node-agent.log')} 2>&1"
     )
 
@@ -331,6 +348,11 @@ class SandboxNodeProvider:
     kind = "cloud sandbox per run"
     sdk_module = ""
     credential_keys: tuple[str, ...] = ()
+    # Where the node-agent listens inside the sandbox. Loopback for providers
+    # that reach the port through an authenticated proxy (Daytona, E2B, Modal);
+    # ``0.0.0.0`` for providers whose HTTPS edge terminates TLS, so the listener
+    # must be reachable from the edge (boxd, tenki) and runs with ``--edge-tls``.
+    node_bind: str = "127.0.0.1"
 
     # --- hooks ---------------------------------------------------------------
 
@@ -393,17 +415,25 @@ class SandboxNodeProvider:
         if sandbox is not None:
             sandbox.delete(wait=False)
 
-    def reap(self, *, max_age_s: int, dry_run: bool, env: Mapping[str, str]) -> list[str]:
-        # Credential preflight BEFORE ``list_sandboxes``: a sweep on a host where
-        # the cloud SDK is installed but the provider is unconfigured must not
-        # import that SDK (RBF-50). ``credential_keys`` declares what this
-        # provider reads; resolve each through the vault chain so a key held in
-        # the secure tier still enables the sweep. Fail-open, exactly as the
-        # SDK-missing/API-down path below.
+    def _reap_preflight(self, env: Mapping[str, str]) -> bool:
+        """Whether the TTL sweep may proceed: the credential this provider
+        reads must be resolvable BEFORE ``list_sandboxes``, so a sweep on a host
+        where the cloud SDK is installed but the provider is unconfigured never
+        imports that SDK (RBF-50). ``credential_keys`` declares what this
+        provider reads; each is resolved through the vault chain so a key held
+        in the secure tier still enables the sweep. Fail-open: a missing key or
+        unusable vault returns False (reap 0), exactly like the SDK-missing /
+        API-down path below. A provider whose credential is any-one-of-several
+        (e.g. tenki) overrides this hook."""
         try:
             for key in self.credential_keys:
                 resolve_provider_secret(key, env, provider=self.name)
         except Exception:  # noqa: BLE001 — no credential or unusable vault → reap 0
+            return False
+        return True
+
+    def reap(self, *, max_age_s: int, dry_run: bool, env: Mapping[str, str]) -> list[str]:
+        if not self._reap_preflight(env):
             return []
         try:
             found = list(self.list_sandboxes(env))
@@ -429,7 +459,8 @@ class SandboxNodeProvider:
         state = f"{base}/state"
         sha, archive = engine_archive(engine_root)
         token = secrets.token_urlsafe(32)
-        meta = {"python": boot.python, "sha": sha, "state": state, "port": NODE_PORT}
+        meta = {"python": boot.python, "sha": sha, "state": state, "port": NODE_PORT,
+                "bind": self.node_bind}
         sandbox.run(f"mkdir -p {shlex.quote(base)} && chmod 700 {shlex.quote(base)}",
                     timeout=60)
         sandbox.upload(archive, f"{base}/engine.tar.gz")
@@ -463,6 +494,11 @@ class SandboxNodeProvider:
 
     def _endpoint(self, sandbox: SandboxHandle, *, token: str) -> NodeEndpoint:
         url, headers = sandbox.endpoint(NODE_PORT)
+        if not _is_loopback_bind(self.node_bind) and not str(url).startswith("https://"):
+            scheme = str(url).split(":", 1)[0]
+            raise ProviderUnavailableError(
+                f"{self.name}: node_bind {self.node_bind} requires an https:// endpoint; "
+                f"got {scheme} — refusing to send the node-agent bearer over cleartext")
         return NodeEndpoint(name=f"{self.name}:{sandbox.name or sandbox.id}",
                             url=str(url).rstrip("/"), token=token, headers=dict(headers),
                             max_sessions=1, handle=str(sandbox.id), provider=self.name,

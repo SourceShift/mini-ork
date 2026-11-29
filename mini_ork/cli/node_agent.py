@@ -20,8 +20,8 @@ from pathlib import Path
 _USAGE = """Usage: mini-ork node-agent [--bind ADDR] [--port N]  # noqa: F841 — argparse epilog
                           [--state-dir DIR] [--token-env NAME]
                           [--retain-hours H] [--runtime {docker,host}]
-                          [--tls-cert PATH --tls-key PATH] [--reload]
-                          [--help]
+                          [--tls-cert PATH --tls-key PATH] [--edge-tls]
+                          [--reload] [--help]
 
 Boot the mini-ork node-agent HTTP server on a data-plane VM. Default
 bind 127.0.0.1:7091; the launcher refuses non-loopback / non-tailnet
@@ -40,6 +40,8 @@ Options:
                        host runs procs directly on the VM (no isolation)
   --tls-cert PATH      TLS certificate (required for non-loopback binds)
   --tls-key PATH       TLS private key (required for non-loopback binds)
+  --edge-tls           TLS is terminated by the sandbox provider's HTTPS edge
+                       (host runtime only)
   --reload             uvicorn auto-reload (dev only)
   --help               This message
 """
@@ -67,6 +69,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--runtime", choices=("docker", "host"), default="docker")
     p.add_argument("--tls-cert", default=None)
     p.add_argument("--tls-key", default=None)
+    p.add_argument(
+        "--edge-tls",
+        action="store_true",
+        help="TLS is terminated by the sandbox provider's HTTPS edge; this "
+             "listener is reachable only through that proxy",
+    )
     p.add_argument("--reload", action="store_true")
     return p
 
@@ -96,12 +104,25 @@ def _needs_tls(bind: str) -> bool:
     return True
 
 
-def validate_bind(bind: str, tls_cert: str | None, tls_key: str | None) -> None:
-    """Refuse to start on an unsafe bind. Raises ``_Exit(2)`` on failure."""
+def validate_bind(bind: str, tls_cert: str | None, tls_key: str | None, *,
+                  edge_tls: bool = False, runtime: str = "docker") -> None:
+    """Refuse to start on an unsafe bind. Raises ``_Exit(2)`` on failure.
+
+    ``edge_tls`` is the sandbox-provider seam: when the provider terminates
+    TLS at its own HTTPS edge, the listener binds ``0.0.0.0`` and the proxy is
+    the only path in. That is the ``--runtime host`` case (the node-agent runs
+    directly in the provider's microVM, no docker), so it is allowed only
+    there — never on ``--runtime docker`` (a static node VM that isolates each
+    session in a container). A loopback or tailnet bind is accepted without
+    certs by the ``_needs_tls`` early return; a non-loopback bind still
+    requires either certs or the host-runtime edge exception."""
     if not _needs_tls(bind):
         return
-    if not (tls_cert and tls_key):
-        raise _Exit(2)
+    if tls_cert and tls_key:
+        return
+    if edge_tls and runtime == "host":
+        return
+    raise _Exit(2)
 
 
 def uvicorn_argv(args: argparse.Namespace) -> list[str]:
@@ -129,13 +150,25 @@ def main(argv: list[str] | None = None, *, root: str | None = None,
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
     try:
-        validate_bind(args.bind, args.tls_cert, args.tls_key)
+        validate_bind(args.bind, args.tls_cert, args.tls_key,
+                      edge_tls=args.edge_tls, runtime=args.runtime)
     except _Exit as exc:
-        sys.stderr.write(
-            f"mini-ork node-agent: refusing to bind {args.bind}:port "
-            f"without --tls-cert and --tls-key\n"
-        )
+        if args.edge_tls:
+            sys.stderr.write(
+                "mini-ork node-agent: --edge-tls requires --runtime host\n"
+            )
+        else:
+            sys.stderr.write(
+                f"mini-ork node-agent: refusing to bind {args.bind}:port "
+                f"without --tls-cert and --tls-key\n"
+            )
         return exc.code
+    if (args.edge_tls and _needs_tls(args.bind)
+            and not (args.tls_cert and args.tls_key)):
+        sys.stderr.write(
+            f"mini-ork node-agent: binding {args.bind} with --edge-tls "
+            f"(TLS is terminated by the sandbox provider's HTTPS edge)\n"
+        )
     state_dir = Path(args.state_dir)
     # Production hosts always have /srv/mini-ork writable; on dev/CI
     # sandboxes that path is read-only. Fall back to /tmp so the

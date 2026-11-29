@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from mini_ork.remote.node_agent.app import create_app  # noqa: E402
 from mini_ork.cli.node_agent import (  # noqa: E402
+    _Exit,
     _parse,
     main as cli_main,
     uvicorn_argv,
@@ -394,6 +395,46 @@ def test_bind_non_loopback_with_tls_succeeds():
     argv = uvicorn_argv(args)
     assert "--ssl-certfile" in argv
     assert "--ssl-keyfile" in argv
+
+
+# ---------------------------------------------------------------------------
+# 6b. --edge-tls: the sandbox-provider seam (Done-When 1). A non-loopback bind
+#     without certs is refused unless the flag is paired with --runtime host.
+# ---------------------------------------------------------------------------
+
+
+def test_edge_tls_with_default_runtime_docker_refused():
+    # --edge-tls must never be accepted for --runtime docker (a static VM).
+    rc = cli_main(["--bind", "0.0.0.0", "--edge-tls"], _exec=True)
+    assert rc == 2
+
+
+def test_edge_tls_docker_refusal_names_runtime_host(capsys):
+    rc = cli_main(["--bind", "0.0.0.0", "--edge-tls", "--runtime", "docker"],
+                  _exec=True)
+    assert rc == 2
+    assert "--edge-tls requires --runtime host" in capsys.readouterr().err
+
+
+def test_validate_bind_edge_tls_host_runtime_allowed():
+    validate_bind("0.0.0.0", None, None, edge_tls=True, runtime="host")
+
+
+def test_validate_bind_edge_tls_non_host_runtime_refused():
+    for runtime in ("docker", "vm", ""):
+        with pytest.raises(_Exit) as excinfo:
+            validate_bind("0.0.0.0", None, None, edge_tls=True, runtime=runtime)
+        assert excinfo.value.code == 2
+
+
+def test_edge_tls_host_runtime_boots_with_one_stderr_note(tmp_path, capsys):
+    rc = cli_main(["--bind", "0.0.0.0", "--edge-tls", "--runtime", "host",
+                   "--state-dir", str(tmp_path)], _exec=False)
+    assert rc == 0
+    err = capsys.readouterr().err
+    edge_lines = [line for line in err.splitlines() if "--edge-tls" in line]
+    assert len(edge_lines) == 1, err
+    assert "0.0.0.0" in edge_lines[0]
 
 
 # ---------------------------------------------------------------------------
