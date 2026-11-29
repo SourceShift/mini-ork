@@ -1,0 +1,20 @@
+# Secret vault chain for the secure tier.
+#
+# OpenBao is the only backend whose SERVER enforces which paths an identity may
+# read, so a token scoped to one node role cannot read another's. Keep the
+# token short-lived and path-scoped; it arrives as OPENBAO_TOKEN.
+#
+# `address:` is the ONLY place the server's location is read from — no
+# environment variable overrides it. To use an external OpenBao instead of the
+# bundled `openbao` service, edit the address below (for example
+# https://bao.example.com:8200), then start mini-ork with
+# MINI_ORK_CONFIG_SYNC=overwrite so the mounted config replaces the copy already
+# in the volume.
+backends:
+  - type: openbao
+    address: http://openbao:8200
+    mount: secret
+    token_env: OPENBAO_TOKEN
+    paths:
+      - mini-ork/collector
+      - mini-ork/reviewer

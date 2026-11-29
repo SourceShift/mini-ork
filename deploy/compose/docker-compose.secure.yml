@@ -1,0 +1,75 @@
+# mini-ork secure tier — an overlay on docker-compose.yml for a shared server.
+#
+#   MINI_ORK_DOMAIN=ork.example.com \
+#   OPENBAO_TOKEN=<path-scoped token minted from OPENBAO_ROOT_TOKEN> \
+#   docker compose -f deploy/compose/docker-compose.yml \
+#                  -f deploy/compose/docker-compose.secure.yml up -d --build
+#
+# Caddy terminates TLS for MINI_ORK_DOMAIN and reverse-proxies to the API.
+# OpenBao holds provider keys and the API-key pepper, so the container never
+# has them in its environment.
+#
+# The bundled dev server mints its own random root token at start and prints it
+# to its logs. Read it once for the seeding step in docs/operator/deploy.md; it
+# never reaches mini-ork and is deliberately NOT a Compose variable, so a
+# `docker compose config` needs only MINI_ORK_DOMAIN and OPENBAO_TOKEN.
+#
+# OPENBAO_TOKEN is a short-lived, path-scoped token mini-ork may hold. It uses
+# Compose's `:?` required form, so a missing domain or token fails the `up`
+# instead of silently starting an unauthenticated vault client.
+#
+# The bundled openbao is DEV MODE and therefore IN-MEMORY: it writes nothing to
+# disk, so restarting it wipes the pepper and every stored provider key and
+# invalidates all minted API keys. It exists to try the secure tier out; for
+# production point `address:` in deploy/compose/config/vault.yaml at a real,
+# persistent OpenBao and drop this service.
+#
+# Note: Compose list-merge cannot drop the base tier's loopback port. The
+# secure front is Caddy; the 127.0.0.1:7090 bind stays loopback-only and is
+# unreachable from off-host.
+services:
+  mini-ork:
+    environment:
+      OPENBAO_TOKEN: ${OPENBAO_TOKEN:?set OPENBAO_TOKEN}
+    volumes:
+      # team.yaml, vault.yaml, apikeys.yaml — read-only. The entrypoint copies
+      # new files into /data/.mini-ork/config/ without clobbering edits.
+      - type: bind
+        source: ./config
+        target: /data/.mini-ork/config-mount
+        read_only: true
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    depends_on:
+      - mini-ork
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MINI_ORK_DOMAIN: ${MINI_ORK_DOMAIN:?set MINI_ORK_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  openbao:
+    # Dev-mode OpenBao for the copy-paste secure tier. It is IN-MEMORY: no
+    # volume is attached because `server -dev` ignores a file backend. Delete
+    # this service and edit `address:` in config/vault.yaml to use a real,
+    # persistent OpenBao in production (see docs/operator/deploy.md).
+    image: openbao/openbao:2.2.0
+    restart: unless-stopped
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+    environment:
+      # No BAO_DEV_ROOT_TOKEN_ID: dev mode mints a random root token and prints
+      # it once on stdout (`docker compose logs openbao | grep 'Root Token'`).
+      # Keeping it out of Compose interpolation means the overlay validates with
+      # only MINI_ORK_DOMAIN and OPENBAO_TOKEN set, and the root token is never
+      # baked into this file or an env default.
+      BAO_ADDR: http://127.0.0.1:8200
+
+volumes:
+  caddy-data:
+  caddy-config:

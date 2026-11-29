@@ -1,0 +1,27 @@
+mini-ork is installed as {{ include "mini-ork.fullname" . }}.
+
+One replica, by design: the run store is SQLite (single writer). See
+templates/deployment.yaml for the full rationale.
+
+The API is a ClusterIP service on port {{ .Values.service.port }}. Reach it
+with a port-forward:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "mini-ork.fullname" . }} 7090:{{ .Values.service.port }}
+  curl http://127.0.0.1:7090/health
+
+Secrets: the chart does NOT create one. Create a Secret out of band and pass
+its name as existingSecret, for example:
+
+  kubectl -n {{ .Release.Namespace }} create secret generic mini-ork-secrets \
+    --from-literal=OPENBAO_TOKEN=<scoped-token>
+  helm upgrade --install {{ .Release.Name }} deploy/helm/mini-ork \
+    --set existingSecret=mini-ork-secrets
+
+Ingress is off by default. Enable it once a TLS Secret exists:
+
+  --set ingress.enabled=true \
+  --set ingress.hosts[0].host=ork.example.com \
+  --set ingress.tls[0].secretName=mini-ork-tls
+
+Backups: copy the PVC's state.db WITH its -wal sidecar, or run
+`sqlite3 state.db ".backup /data/backup.db"` inside the pod.

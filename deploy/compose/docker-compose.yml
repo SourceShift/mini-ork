@@ -1,0 +1,32 @@
+# mini-ork simple tier — one server on a laptop or a single box.
+#
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+#   curl http://127.0.0.1:7090/health
+#
+# The port is bound to loopback ONLY: nothing on the network can reach the API
+# until an operator fronts it deliberately (see docker-compose.secure.yml for
+# the TLS tier). State lives in the named volume, so `up`/`down` is safe and
+# `down -v` is the "really delete everything" command.
+name: mini-ork
+
+services:
+  mini-ork:
+    build:
+      context: ../..
+      dockerfile: docker/server/Dockerfile
+    image: mini-ork/server:0.10.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7090:7090"
+    volumes:
+      - mini-ork-home:/data
+    # Optional: drop non-secret knobs in .env next to this file. Provider keys
+    # do NOT go here (see .env.example).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MINI_ORK_PORT: "7090"
+
+volumes:
+  mini-ork-home:

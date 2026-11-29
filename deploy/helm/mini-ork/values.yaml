@@ -1,0 +1,98 @@
+# mini-ork Helm values.
+#
+# The DEFAULTS ARE THE SECURE POSTURE: team mode on, tier secure, and the vault
+# resolved through OpenBao. Nothing here is a secret — provider keys live in
+# the Secret named by `existingSecret`, which the chart never creates.
+
+image:
+  repository: mini-ork/server
+  tag: "0.10.0"
+  pullPolicy: IfNotPresent
+
+# The run store is SQLite: a single writer on a single filesystem, and Postgres
+# is NOT the run store. Deployment uses strategy Recreate for the same reason.
+# Do not raise this without replacing the storage backend.
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 7090
+
+persistence:
+  enabled: true
+  accessMode: ReadWriteOnce
+  size: 10Gi
+  # Empty uses the cluster's default StorageClass.
+  storageClass: ""
+
+# Name of a Secret the OPERATOR creates (env vars such as OPENBAO_TOKEN).
+# The chart only references it via envFrom.secretRef; it never creates one.
+existingSecret: ""
+
+# Controls the entrypoint's config sync from the ConfigMap mount:
+#   ""          keep a file already in the volume (the default; protects edits)
+#   "overwrite" let the ConfigMap win on every start, so `helm upgrade
+#               --set team.config=...` (or a changed vault.address) takes effect
+#               on an installed PVC.
+configSync: ""
+
+# Team mode, secure tier — the recommended posture for shared use.
+team:
+  config: |
+    team:
+      enabled: true
+      tier: secure
+
+a2a:
+  config: |
+    enabled: false
+
+apikeys:
+  config: |
+    tier: secure
+
+# Vault backend. OpenBao's server enforces per-path reads, so a role's
+# short-lived token cannot read another role's secrets.
+vault:
+  address: http://openbao.vault.svc.cluster.local:8200
+  mount: secret
+  tokenEnv: OPENBAO_TOKEN
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+healthProbe:
+  liveness:
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Off by default; a TLS block is ready so enabling it is a one-value change.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: ork.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: mini-ork-tls
+      hosts:
+        - ork.example.com
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

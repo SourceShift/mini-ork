@@ -1,0 +1,11 @@
+apiVersion: v2
+name: mini-ork
+description: >-
+  mini-ork team server: one shared `mini-ork serve` with a SQLite run store on
+  a PersistentVolumeClaim.
+type: application
+
+# Chart version tracks packaging changes; appVersion is mini-ork's own version
+# string from mini_ork/version.py.
+version: 0.10.0
+appVersion: "0.10.0"

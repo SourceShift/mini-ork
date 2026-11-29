@@ -1,0 +1,10 @@
+# API-key posture for a shared server.
+#
+# tier: secure means every key is scoped (recipe:<id>, not "*") and the
+# MO_APIKEY_PEPPER is resolved through a protected vault backend — the OpenBao
+# backend in vault.yaml — so a run environment never holds it.
+#
+# Mint keys inside the running container (the token prints exactly once):
+#
+#   docker compose exec mini-ork mini-ork apikeys create --role admin --label admin
+tier: secure

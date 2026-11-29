@@ -1,0 +1,9 @@
+# Team mode for a shared server.
+#
+# Consumed by the team-rbac change when it is present; ignored by an engine
+# that predates it, so the same deploy tree works either way.
+team:
+  enabled: true
+  # `secure` requires role-scoped API keys backed by a protected vault backend
+  # (OpenBao below), never the simple-tier wildcard key.
+  tier: secure

@@ -1,0 +1,153 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mini-ork.fullname" . }}
+  labels:
+    {{- include "mini-ork.labels" . | nindent 4 }}
+spec:
+  # One replica, replaced (never rolled) on upgrade.
+  #
+  # The run store is SQLite: it has a SINGLE WRITER on a single filesystem, and
+  # Postgres is NOT the run store. A second replica would either corrupt the
+  # database or silently split runs across two stores, so scaling out needs a
+  # different storage backend — not a higher replicaCount. Recreate (rather than
+  # RollingUpdate) also keeps the ReadWriteOnce PVC attached to one pod at a
+  # time during a rollout.
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "mini-ork.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mini-ork.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # A PVC is NOT seeded from the image the way a Docker named volume is, so
+      # on a fresh claim /data/.mini-ork does not exist yet. The kubelet would
+      # then create /data/.mini-ork as the PARENT of the config ConfigMap mount
+      # as root:root, and the uid-10001 entrypoint could not run `mini-ork init`
+      # (it cannot write .mini-ork/engine or state.db) — the pod crash-loops.
+      # Pre-create the directory as the runtime uid before the main container's
+      # nested mount, so the volume is owned by the user that needs it.
+      initContainers:
+        - name: init-data
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - mkdir -p /data/.mini-ork/config /data/.mini-ork/config-mount
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: mini-ork
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          env:
+            - name: MINI_ORK_HOME
+              value: /data/.mini-ork
+            - name: MINI_ORK_PORT
+              value: {{ .Values.service.port | quote }}
+            # Writable scratch for the read-only root filesystem.
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            {{- with .Values.configSync }}
+            # Make the mounted ConfigMap win over a file already in the volume,
+            # so a `helm upgrade --set team.config=...` (or a changed
+            # vault.address) actually takes effect on an installed PVC.
+            - name: MINI_ORK_CONFIG_SYNC
+              value: {{ . | quote }}
+            {{- end }}
+          {{- with .Values.existingSecret }}
+          # Secrets arrive ONLY as env vars from the operator's Secret. The
+          # chart never renders a Secret from a value.
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.healthProbe.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.healthProbe.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.healthProbe.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.healthProbe.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.healthProbe.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.healthProbe.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.healthProbe.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.healthProbe.readiness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # ALL engine state (SQLite + config) must live under /data: the root
+            # filesystem is read-only, and only /tmp is writable scratch.
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /data/.mini-ork/config-mount
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "mini-ork.fullname" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: config
+          configMap:
+            name: {{ include "mini-ork.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

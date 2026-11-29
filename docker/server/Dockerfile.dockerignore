@@ -1,0 +1,32 @@
+# Build-context exclusions for the mini-ork server image.
+#
+# Named Dockerfile.dockerignore so BuildKit applies it whenever this Dockerfile
+# is built with the repo root as context (a plain .dockerignore in this
+# directory would be ignored).
+#
+# The image carries the engine tree, not anyone's runtime state: no git
+# history, no local home, no run artifacts, no virtualenv, no scratch.
+.git
+.mini-ork
+runs/
+.venv
+**/__pycache__
+scratchpad/
+tmp/
+.codegraph
+.pnpm-store
+node_modules
+kickoffs/
+internal-docs/
+ui/
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# Operator-local files that must never reach an image layer. config/ is only
+# ever copied through the builder stage's filtered tree (see Dockerfile), but
+# list the secret shapes here too so the intent is explicit.
+**/secrets.local.*
+**/*.local.*
+**/rsi-cycle.yaml
+**/.agents.effective.yaml

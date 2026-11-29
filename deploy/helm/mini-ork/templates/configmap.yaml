@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mini-ork.fullname" . }}
+  labels:
+    {{- include "mini-ork.labels" . | nindent 4 }}
+data:
+  team.yaml: |
+{{ .Values.team.config | indent 4 }}
+  a2a.yaml: |
+{{ .Values.a2a.config | indent 4 }}
+  apikeys.yaml: |
+{{ .Values.apikeys.config | indent 4 }}
+  vault.yaml: |
+    backends:
+      - type: openbao
+        address: {{ .Values.vault.address | quote }}
+        mount: {{ .Values.vault.mount | quote }}
+        token_env: {{ .Values.vault.tokenEnv | quote }}
+        paths:
+          - mini-ork/collector
+          - mini-ork/reviewer

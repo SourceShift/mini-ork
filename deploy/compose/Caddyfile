@@ -1,0 +1,12 @@
+{$MINI_ORK_DOMAIN} {
+	encode zstd gzip
+
+	# The API only. TLS (including ACME) is Caddy's default; certificates live
+	# in the caddy-data volume.
+	reverse_proxy mini-ork:7090
+
+	log {
+		output stdout
+		format console
+	}
+}
