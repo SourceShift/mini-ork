@@ -49,6 +49,8 @@ _USAGE = """Usage:
   mini-ork mcp launch <name>
   mini-ork mcp proxy <name>
   mini-ork mcp import-openapi <name> --spec <file> --base-url <url> [options]
+  mini-ork mcp add-kb <name> --template dify|ragflow --base-url <url>
+      --auth-env NAME [--dataset ID]... [--replace]
   mini-ork mcp test <name> [--tool <tool> [--args <json>]] [--json] [--timeout N]
 
 Options for `add` (repeatable):
@@ -72,7 +74,24 @@ stdio MCP server entry, so a node can reach it without a hand-written wrapper.
 Credentials are named, never copied: `--auth-env TOKEN` stores `${TOKEN}` in the
 registry, and `mcp test` exercises a server — handshake, tool list, one call —
 before a workflow grants it to a node.
+
+`add-kb` is the one-command form of that flow for a knowledge base: it copies
+the Dify or RAGFlow connector template into `$MINI_ORK_HOME/config/mcp-specs/`,
+registers it through the same code path as `import-openapi`, and pins the
+dataset id with `--param-default` so a caller only supplies the query.
 """
+
+
+# Shipped knowledge-base connector templates: `--template` name -> document.
+_TEMPLATES = {
+    "dify": "dify-knowledge.yaml",
+    "ragflow": "ragflow-retrieval.yaml",
+}
+
+
+def _connector_templates_dir() -> Path:
+    """``config/mcp-templates/`` beside the installed package."""
+    return Path(__file__).resolve().parents[2] / "config" / "mcp-templates"
 
 
 def _parse_kv(flag: str, raw: str) -> tuple[str, str]:
@@ -373,6 +392,148 @@ def _cmd_launch(argv: list[str]) -> int:
     return launch_server(argv[0])
 
 
+def _check_server_name(name: str) -> None:
+    """Reject a name that would escape the registry's own directories.
+
+    The name is a registry key and, for ``add-kb``, a file name under
+    ``mcp-specs/``. A separator or a ``..`` component would put the copied spec
+    outside that directory, so refuse it before anything is written.
+    """
+    if not name or name in {".", ".."} or any(ch in name for ch in ("/", "\\", "\x00")):
+        raise ValueError(
+            f"invalid MCP server name {name!r}: use a plain name without "
+            "path separators or '..'"
+        )
+
+
+def _discard(path: Path) -> None:
+    """Remove a staged file, reporting (not raising) a cleanup failure."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"mini-ork mcp: could not remove {path}: {exc}", file=sys.stderr)
+
+
+def _register_openapi_server(
+    name: str,
+    *,
+    spec_path: str,
+    base_url: str,
+    auth_envs: list[str],
+    header_envs: list[str],
+    allow_writes: bool = False,
+    allow_insecure_http: bool = False,
+    include: str = "",
+    param_defaults: list[str] | None = None,
+    replace: bool = False,
+    copy_to: Path | None = None,
+) -> tuple[list[object], Path]:
+    """Validate a spec and register it as a stdio MCP server entry.
+
+    This is the one registration path: ``import-openapi`` and ``add-kb`` both
+    call it, so the two commands cannot drift in what they accept or in the
+    argv/env shape they write. Validation uses the spawned server's own builder
+    and base-URL policy, so an entry that passes here cannot fail at launch on
+    the same inputs.
+    """
+    from mini_ork.dispatch.openapi_mcp import (
+        build_tools,
+        load_spec,
+        parse_param_defaults,
+        validate_base_url,
+    )
+
+    _check_server_name(name)
+    raw_defaults = list(param_defaults or [])
+    defaults = parse_param_defaults(raw_defaults)
+    validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
+    spec = load_spec(spec_path)
+    tools = build_tools(
+        spec,
+        allow_writes=allow_writes,
+        include=include or None,
+        param_defaults=defaults,
+    )
+    if not tools:
+        raise ValueError(
+            f"spec {spec_path} yields no tools for the selected operations; nothing imported"
+        )
+
+    existing = load_registry()
+    if name in existing and not replace:
+        raise ValueError(f"mcp server {name!r} already exists; pass --replace to overwrite")
+
+    absolute_spec = str(Path(spec_path).expanduser().resolve(strict=False))
+    staged: Path | None = None
+    target: Path | None = None
+    if copy_to is not None:
+        target = copy_to.expanduser()
+        if target.exists() and not replace:
+            raise ValueError(f"spec file {copy_to} already exists; pass --replace to overwrite")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Stage the copy beside its destination and publish it only after the
+        # registry write succeeds: a refused write must not leave an orphan
+        # spec that makes the retry fail on "already exists".
+        staged = target.with_name(target.name + ".tmp")
+        try:
+            shutil.copyfile(absolute_spec, staged)
+        except OSError as exc:
+            _discard(staged)
+            raise ValueError(f"cannot copy spec to {copy_to}: {exc}") from exc
+        absolute_spec = str(target.resolve(strict=False))
+
+    args = ["-m", "mini_ork.dispatch.openapi_mcp", "--spec", absolute_spec,
+            "--base-url", base_url]
+    env: dict[str, str] = {}
+    for variable in auth_envs:
+        args.extend(["--auth-env", variable])
+        env[variable] = "${" + variable + "}"
+    for raw in header_envs:
+        key, variable = raw.split("=", 1)
+        args.extend(["--header-env", f"{key.strip()}={variable.strip()}"])
+        env[variable.strip()] = "${" + variable.strip() + "}"
+    for raw_default in raw_defaults:
+        args.extend(["--param-default", raw_default])
+    if allow_writes:
+        args.append("--allow-writes")
+    if allow_insecure_http:
+        args.append("--allow-insecure-http")
+    if include:
+        args.extend(["--include", include])
+
+    entry: dict[str, object] = {"command": "python3", "args": args}
+    if env:
+        entry["env"] = env
+    try:
+        path = write_entry(name, entry)
+    except Exception:
+        if staged is not None:
+            _discard(staged)
+        raise
+    if staged is not None and target is not None:
+        try:
+            os.replace(staged, target)
+        except OSError as exc:
+            _discard(staged)
+            if name not in existing:
+                try:
+                    remove_entry(name)
+                except McpRegistryError as cleanup_exc:
+                    print(
+                        f"mini-ork mcp: could not roll back entry {name!r}: {cleanup_exc}",
+                        file=sys.stderr,
+                    )
+            raise ValueError(f"cannot publish spec to {target}: {exc}") from exc
+
+    print(f"Imported {len(tools)} tool(s) from {absolute_spec} as MCP server {name!r}.")
+    for tool in tools:
+        print(f"  {tool.name}")
+    print(f"Registry: {path.resolve()}")
+    return tools, path
+
+
 def _cmd_import_openapi(argv: list[str]) -> int:
     """Register an OpenAPI document as a stdio MCP server.
 
@@ -392,12 +553,14 @@ def _cmd_import_openapi(argv: list[str]) -> int:
     allow_writes = False
     allow_insecure_http = False
     include = ""
+    param_defaults: list[str] = []
     replace = False
     rest = argv[1:]
     index = 0
     while index < len(rest):
         flag = rest[index]
-        if flag in {"--spec", "--base-url", "--auth-env", "--header-env", "--include"}:
+        if flag in {"--spec", "--base-url", "--auth-env", "--header-env", "--include",
+                    "--param-default"}:
             index += 1
             if index >= len(rest):
                 raise ValueError(f"{flag} requires a value")
@@ -412,6 +575,8 @@ def _cmd_import_openapi(argv: list[str]) -> int:
                 if "=" not in value:
                     raise ValueError(f"--header-env expects KEY=NAME, got {value!r}")
                 header_envs.append(value)
+            elif flag == "--param-default":
+                param_defaults.append(value)
             else:
                 include = value
         elif flag == "--allow-writes":
@@ -427,50 +592,104 @@ def _cmd_import_openapi(argv: list[str]) -> int:
     if not spec_path or not base_url:
         raise ValueError("`mcp import-openapi` needs --spec <file> and --base-url <url>")
 
-    from mini_ork.dispatch.openapi_mcp import build_tools, load_spec, validate_base_url
-
     # Refuse here exactly what the spawned server would refuse at launch: an
     # entry that passes import and then fails every start is worse than a
     # rejected import. --allow-insecure-http is passed through to the entry.
-    validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
-    spec = load_spec(spec_path)
-    tools = build_tools(spec, allow_writes=allow_writes, include=include or None)
-    if not tools:
+    _register_openapi_server(
+        name,
+        spec_path=spec_path,
+        base_url=base_url,
+        auth_envs=auth_envs,
+        header_envs=header_envs,
+        allow_writes=allow_writes,
+        allow_insecure_http=allow_insecure_http,
+        include=include,
+        param_defaults=param_defaults,
+        replace=replace,
+    )
+    return 0
+
+
+def _cmd_add_kb(argv: list[str]) -> int:
+    """Register a shipped Dify or RAGFlow knowledge-base connector."""
+    if not argv:
+        raise ValueError("`mcp add-kb` requires a server name")
+    name = argv[0]
+    template = ""
+    base_url = ""
+    auth_envs: list[str] = []
+    datasets: list[str] = []
+    replace = False
+    rest = argv[1:]
+    index = 0
+    while index < len(rest):
+        flag = rest[index]
+        if flag in {"--template", "--base-url", "--auth-env", "--dataset"}:
+            index += 1
+            if index >= len(rest):
+                raise ValueError(f"{flag} requires a value")
+            value = rest[index]
+            if flag == "--template":
+                template = value
+            elif flag == "--base-url":
+                base_url = value
+            elif flag == "--auth-env":
+                auth_envs.append(value)
+            else:
+                datasets.append(value)
+        elif flag == "--replace":
+            replace = True
+        else:
+            raise ValueError(f"unknown option for `mcp add-kb`: {flag}")
+        index += 1
+
+    if template not in _TEMPLATES:
         raise ValueError(
-            f"spec {spec_path} yields no tools for the selected operations; nothing imported"
+            f"unknown --template {template!r}; choose one of: "
+            + ", ".join(sorted(_TEMPLATES))
         )
+    if not base_url or not auth_envs:
+        raise ValueError("`mcp add-kb` needs --base-url <url> and --auth-env NAME")
+    source = _connector_templates_dir() / _TEMPLATES[template]
+    if not source.is_file():
+        raise ValueError(f"connector template {source} is missing from this install")
 
-    existing = load_registry()
-    if name in existing and not replace:
-        raise ValueError(f"mcp server {name!r} already exists; pass --replace to overwrite")
+    param_defaults: list[str] = []
+    if datasets:
+        if template == "dify":
+            if len(datasets) != 1:
+                raise ValueError("dify accepts exactly one --dataset id")
+            param_defaults.append(f"dataset_id={datasets[0]}")
+        else:
+            joined = ",".join(part.strip() for part in datasets if part.strip())
+            if not joined:
+                raise ValueError("--dataset needs a non-empty id")
+            param_defaults.append(f"dataset_ids={joined}")
 
-    absolute_spec = str(Path(spec_path).expanduser().resolve(strict=False))
-    args = ["-m", "mini_ork.dispatch.openapi_mcp", "--spec", absolute_spec,
-            "--base-url", base_url]
-    env: dict[str, str] = {}
-    for variable in auth_envs:
-        args.extend(["--auth-env", variable])
-        env[variable] = "${" + variable + "}"
-    for raw in header_envs:
-        key, variable = raw.split("=", 1)
-        args.extend(["--header-env", f"{key.strip()}={variable.strip()}"])
-        env[variable.strip()] = "${" + variable.strip() + "}"
-    if allow_writes:
-        args.append("--allow-writes")
-    if allow_insecure_http:
-        args.append("--allow-insecure-http")
-    if include:
-        args.extend(["--include", include])
+    copy_to = operator_registry_path().parent / "mcp-specs" / f"{name}.yaml"
+    tools, _path = _register_openapi_server(
+        name,
+        spec_path=str(source),
+        base_url=base_url,
+        auth_envs=auth_envs,
+        header_envs=[],
+        param_defaults=param_defaults,
+        replace=replace,
+        copy_to=copy_to,
+    )
 
-    entry: dict[str, object] = {"command": "python3", "args": args}
-    if env:
-        entry["env"] = env
-    path = write_entry(name, entry)
-
-    print(f"Imported {len(tools)} tool(s) from {absolute_spec} as MCP server {name!r}.")
-    for tool in tools:
-        print(f"  {tool.name}")
-    print(f"Registry: {path.resolve()}")
+    tool_name = str(getattr(tools[0], "name", "")) if tools else ""
+    print(f"Knowledge-base connector {name!r} is ready.")
+    if tool_name:
+        print(f"Tool: {tool_name}")
+    print(
+        f"Next: mini-ork mcp test {name} --tool {tool_name} "
+        "--args '{\"query\": \"...\"}'"
+    )
+    print("Grant it to a node in a workflow:")
+    print("  nodes:")
+    print("    - name: researcher")
+    print(f"      mcp_servers: [{name}]")
     return 0
 
 
@@ -568,6 +787,8 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
             return _cmd_launch(args)
         if action == "import-openapi":
             return _cmd_import_openapi(args)
+        if action == "add-kb":
+            return _cmd_add_kb(args)
         if action == "test":
             return _cmd_test(args)
         if action == "proxy":

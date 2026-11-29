@@ -6,7 +6,8 @@ turns a plain OpenAPI document into the MCP surface a node already understands:
 
     python -m mini_ork.dispatch.openapi_mcp --spec api.yaml \\
         --base-url https://api.example.com [--auth-env TOKEN] \\
-        [--header-env X-Tenant=TENANT] [--allow-writes] [--include opId,...]
+        [--header-env X-Tenant=TENANT] [--allow-writes] [--include opId,...] \\
+        [--param-default NAME=VALUE]
 
 JSON-RPC 2.0 runs over stdin/stdout, one object per line. Every diagnostic goes
 to stderr: stdout is the MCP transport, so a stray ``print`` there corrupts the
@@ -15,7 +16,10 @@ stream.
 Safety properties, and why they exist:
 
 - Only ``GET``/``HEAD`` are exposed unless ``--allow-writes`` is given, so an
-  agent granted this server cannot mutate the API by accident.
+  agent granted this server cannot mutate the API by accident. An operation
+  that declares ``x-mini-ork-read-only: true`` is the exception: it is a
+  documented read (a search POST, for instance) and is exposed without
+  ``--allow-writes``.
 - ``--auth-env``/``--header-env`` fail closed: an unset variable stops startup
   with exit 2 rather than sending an empty ``Authorization`` header.
 - A plain ``http`` base URL is refused for anything but loopback unless
@@ -39,7 +43,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +53,10 @@ _PROTOCOL_VERSION = "2024-11-05"
 _MAX_REF_DEPTH = 10
 _RESPONSE_CAP = 1024 * 1024
 _REQUEST_TIMEOUT = 30
+_EXTRACT_MAX_ITEMS = 20
+_EXTRACT_MAX_TEXT = 1500
+
+_MISSING = object()
 
 _READ_METHODS = frozenset({"get", "head"})
 _WRITE_METHODS = frozenset({"post", "put", "patch", "delete", "options", "trace"})
@@ -76,6 +84,10 @@ class Tool:
     input_schema: dict[str, Any]
     parameters: tuple[dict[str, Any], ...]
     body_required: bool
+    body_schema: dict[str, Any] | None = None
+    param_defaults: dict[str, Any] = field(default_factory=dict)
+    extract: dict[str, str] | None = None
+    flatten_body: bool = False
 
     def as_mcp(self) -> dict[str, Any]:
         """The public ``tools/list`` entry — name, description and inputSchema."""
@@ -238,6 +250,49 @@ def _merge_parameters(
     return list(merged.values())
 
 
+def parse_param_defaults(raw_values: list[str] | None) -> dict[str, str]:
+    """``NAME=VALUE`` pairs from repeatable ``--param-default`` flags.
+
+    A malformed pair is a configuration error (exit 2 at startup), never a
+    silently dropped default: a connector configured with an empty dataset id
+    would otherwise call the API with the field missing and fail deep inside a
+    node.
+    """
+    defaults: dict[str, str] = {}
+    for raw in raw_values or []:
+        if not isinstance(raw, str) or "=" not in raw:
+            raise OpenApiError(f"--param-default expects NAME=VALUE, got {raw!r}")
+        name, value = raw.split("=", 1)
+        name = name.strip()
+        if not name:
+            raise OpenApiError(f"--param-default expects NAME=VALUE, got {raw!r}")
+        defaults[name] = value
+    return defaults
+
+
+def _extract_directive(operation: dict[str, Any]) -> dict[str, str] | None:
+    """The ``x-mini-ork-extract`` mapping, or ``None`` when absent/unusable.
+
+    A malformed directive is ignored rather than fatal: the tool keeps today's
+    raw-response behaviour instead of taking the whole server down.
+    """
+    raw = operation.get("x-mini-ork-extract")
+    if not isinstance(raw, dict):
+        return None
+    items = raw.get("items")
+    text = raw.get("text")
+    if not isinstance(items, str) or not items:
+        return None
+    if not isinstance(text, str) or not text:
+        return None
+    directive: dict[str, str] = {"items": items, "text": text}
+    for key in ("score", "source", "error_code"):
+        value = raw.get(key)
+        if isinstance(value, str) and value:
+            directive[key] = value
+    return directive
+
+
 def _build_tool(
     name: str,
     method: str,
@@ -245,7 +300,9 @@ def _build_tool(
     operation: dict[str, Any],
     path_params: Any,
     spec: dict[str, Any],
+    param_defaults: dict[str, str] | None = None,
 ) -> Tool:
+    defaults = dict(param_defaults or {})
     properties: dict[str, Any] = {}
     required: list[str] = []
     parameters: list[dict[str, Any]] = []
@@ -264,6 +321,7 @@ def _build_tool(
         parameters.append({"name": pname, "in": where, "required": is_required})
 
     body_required = False
+    body_schema: dict[str, Any] | None = None
     request_body = _resolve_object(operation.get("requestBody"), spec, "requestBody")
     if isinstance(request_body, dict):
         content = request_body.get("content")
@@ -273,10 +331,52 @@ def _build_tool(
                 body_schema = _resolve_refs(media.get("schema") or {"type": "object"}, spec)
                 if not isinstance(body_schema, dict):
                     body_schema = {"type": "object"}
-                properties["body"] = body_schema
                 body_required = bool(request_body.get("required"))
-                if body_required:
-                    required.append("body")
+
+    extract = _extract_directive(operation)
+    body_properties = body_schema.get("properties") if isinstance(body_schema, dict) else None
+    if not isinstance(body_properties, dict):
+        body_properties = {}
+
+    # Coerce defaults aimed at array-typed body fields: `dataset_ids=a,b` means
+    # the two-element list, not one id literally named "a,b".
+    coerced_defaults: dict[str, Any] = {}
+    for default_name, raw_value in defaults.items():
+        value: Any = raw_value
+        prop = body_properties.get(default_name)
+        if isinstance(prop, dict) and prop.get("type") == "array" and isinstance(raw_value, str):
+            value = [part.strip() for part in raw_value.split(",") if part.strip()]
+        coerced_defaults[default_name] = value
+
+    if body_schema is not None:
+        body_required_fields = body_schema.get("required")
+        if isinstance(body_required_fields, list):
+            remaining = [n for n in body_required_fields if n not in coerced_defaults]
+            body_schema = dict(body_schema)
+            if remaining:
+                body_schema["required"] = remaining
+            else:
+                body_schema.pop("required", None)
+                body_required = False
+        if extract is not None:
+            # Flatten the body into top-level arguments for extracting tools, so
+            # a caller passes {"query": ...} rather than {"body": {"query": ...}}.
+            for prop_name, prop_schema in body_properties.items():
+                properties.setdefault(str(prop_name), prop_schema)
+            for req_name in body_schema.get("required") or []:
+                if req_name not in required:
+                    required.append(req_name)
+            # The flattened shape has no `body` argument to require.
+            body_required = False
+        else:
+            properties["body"] = body_schema
+            if body_required:
+                required.append("body")
+
+    # A defaulted field is no longer required of the caller.
+    for default_name in coerced_defaults:
+        if default_name in required:
+            required.remove(default_name)
 
     input_schema: dict[str, Any] = {"type": "object", "properties": properties}
     if required:
@@ -292,6 +392,12 @@ def _build_tool(
         input_schema=input_schema,
         parameters=tuple(parameters),
         body_required=body_required,
+        body_schema=body_schema,
+        param_defaults=coerced_defaults,
+        extract=extract,
+        # Flattening is only meaningful when there is a body to flatten; an
+        # extracting GET must not sprout a JSON request body from stray args.
+        flatten_body=extract is not None and body_schema is not None,
     )
 
 
@@ -300,8 +406,13 @@ def build_tools(
     *,
     allow_writes: bool = False,
     include: str | None = None,
+    param_defaults: dict[str, str] | None = None,
 ) -> list[Tool]:
     """One ``Tool`` per selected operation; operations that cannot be built skip.
+
+    A write method is selected only with ``--allow-writes`` — unless the
+    operation declares ``x-mini-ork-read-only: true``, which marks a documented
+    read (a search POST, for instance) safe to expose without the flag.
 
     A remote (or otherwise unresolvable) ``$ref`` is an error for *that
     operation* only: it is logged and skipped, so the rest of a spec still
@@ -311,7 +422,6 @@ def build_tools(
     ``tools_by_name``.
     """
     include_set = _include_set(include)
-    allowed = _READ_METHODS | (_WRITE_METHODS if allow_writes else frozenset())
     paths = spec.get("paths") or {}
     if not isinstance(paths, dict):
         raise OpenApiError("'paths' must be an object")
@@ -322,18 +432,21 @@ def build_tools(
             continue
         path_params = item.get("parameters")
         for method in _METHOD_ORDER:
-            if method not in allowed:
-                continue
             operation = item.get(method)
             if not isinstance(operation, dict):
                 continue
+            if method in _WRITE_METHODS and not allow_writes:
+                if operation.get("x-mini-ork-read-only") is not True:
+                    continue
             name = _tool_name(method, str(path), operation)
             operation_id = operation.get("operationId")
             if include_set is not None:
                 if name not in include_set and str(operation_id) not in include_set:
                     continue
             try:
-                tool = _build_tool(name, method, str(path), operation, path_params, spec)
+                tool = _build_tool(
+                    name, method, str(path), operation, path_params, spec, param_defaults
+                )
             except OpenApiError as exc:
                 print(f"[openapi-mcp] skipping operation {name}: {exc}", file=sys.stderr)
                 continue
@@ -427,6 +540,112 @@ def _error_result(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
+def _walk_json_path(node: Any, dotted: str) -> Any:
+    """Follow a dotted path (``data.chunks``) through dicts and lists."""
+    for token in str(dotted).split("."):
+        if isinstance(node, dict):
+            if token not in node:
+                return _MISSING
+            node = node[token]
+        elif isinstance(node, list) and token.lstrip("-").isdigit():
+            try:
+                node = node[int(token)]
+            except IndexError:
+                return _MISSING
+        else:
+            return _MISSING
+    return node
+
+
+def _pretty_json(text: str) -> str:
+    try:
+        return json.dumps(json.loads(text), indent=2)
+    except ValueError:
+        return text
+
+
+def _mismatch_result(payload: Any, status: int) -> dict[str, Any]:
+    """Raw body plus a one-line note when the extract paths do not match."""
+    note = (
+        "[extract] response did not match the configured x-mini-ork-extract "
+        "paths; showing the raw body."
+    )
+    return {
+        "content": [{"type": "text", "text": note + "\n" + json.dumps(payload, indent=2)}],
+        "isError": status >= 400,
+    }
+
+
+def _is_zero_code(value: Any) -> bool:
+    """True only for a numeric zero (``0``, ``0.0``, ``"0"``), never ``None``.
+
+    Some APIs report success as a float or a numeric string; an absent code is
+    not a success and is handled as an error by the caller.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        try:
+            return float(value) == 0.0
+        except ValueError:
+            return False
+    return False
+
+
+def _extract_response(text: str, extract: dict[str, str], status: int) -> dict[str, Any]:
+    """Compact a JSON response into a numbered, citable list.
+
+    Every mismatch falls back to the raw body; nothing in here raises, because
+    an exception would become a JSON-RPC ``-32603`` instead of a usable answer.
+    """
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {"content": [{"type": "text", "text": text}], "isError": status >= 400}
+
+    error_path = extract.get("error_code")
+    if error_path:
+        code = _walk_json_path(payload, error_path)
+        if code is _MISSING:
+            return _mismatch_result(payload, status)
+        if not _is_zero_code(code):
+            return {"content": [{"type": "text", "text": _pretty_json(text)}], "isError": True}
+
+    items = _walk_json_path(payload, extract["items"])
+    if not isinstance(items, list):
+        return _mismatch_result(payload, status)
+
+    lines: list[str] = []
+    for index, item in enumerate(items[:_EXTRACT_MAX_ITEMS], start=1):
+        if not isinstance(item, dict):
+            return _mismatch_result(payload, status)
+        content = _walk_json_path(item, extract["text"])
+        if content is _MISSING:
+            return _mismatch_result(payload, status)
+        meta: list[str] = []
+        score_path = extract.get("score")
+        if score_path:
+            score = _walk_json_path(item, score_path)
+            if score is not _MISSING:
+                meta.append(f"score {score}")
+        source_path = extract.get("source")
+        if source_path:
+            source = _walk_json_path(item, source_path)
+            if source is not _MISSING:
+                meta.append(str(source))
+        prefix = f"[{index}] ({' · '.join(meta)})" if meta else f"[{index}]"
+        lines.append(f"{prefix} {str(content)[:_EXTRACT_MAX_TEXT]}")
+
+    if not lines:
+        return {
+            "content": [{"type": "text", "text": "[extract] the response contained no items."}],
+            "isError": status >= 400,
+        }
+    return {"content": [{"type": "text", "text": "\n".join(lines)}], "isError": status >= 400}
+
+
 def call_tool(
     tool: Tool,
     arguments: Any,
@@ -434,14 +653,12 @@ def call_tool(
     headers: dict[str, str],
 ) -> dict[str, Any]:
     """Perform the HTTP request behind one tool call and wrap it as MCP content."""
-    args = arguments if isinstance(arguments, dict) else {}
-    missing = [
-        param["name"]
-        for param in tool.parameters
-        if param["required"] and param["name"] not in args
-    ]
-    if tool.body_required and "body" not in args:
-        missing.append("body")
+    caller_args = arguments if isinstance(arguments, dict) else {}
+    # Defaults fill what the caller omitted; a caller value always wins.
+    args: dict[str, Any] = dict(tool.param_defaults)
+    args.update(caller_args)
+
+    missing = [name for name in tool.input_schema.get("required", ()) if name not in args]
     if missing:
         # Fail before touching the network: the fixture server must see zero hits.
         return _error_result("missing required argument(s): " + ", ".join(missing))
@@ -449,8 +666,10 @@ def call_tool(
     path = tool.path
     query: list[tuple[str, str]] = []
     request_headers = dict(headers)
+    consumed = {"body"}
     for param in tool.parameters:
         name = param["name"]
+        consumed.add(name)
         if name not in args:
             continue
         value = str(args[name])
@@ -472,9 +691,42 @@ def call_tool(
     if query:
         url += "?" + urllib.parse.urlencode(query)
     data = None
-    if "body" in args:
-        data = json.dumps(args["body"]).encode("utf-8")
+    body_properties = {}
+    if isinstance(tool.body_schema, dict):
+        raw_properties = tool.body_schema.get("properties")
+        if isinstance(raw_properties, dict):
+            body_properties = raw_properties
+    if tool.flatten_body and tool.body_schema is not None:
+        # Body fields arrived as top-level arguments; anything not consumed by
+        # a declared path/query/header parameter belongs to the request body.
+        body: Any = args.get("body")
+        if not isinstance(body, dict):
+            body = {key: value for key, value in args.items() if key not in consumed}
+        if body:
+            data = json.dumps(body).encode("utf-8")
+            request_headers.setdefault("Content-Type", "application/json")
+    elif "body" in args:
+        body = args["body"]
+        body_defaults = {
+            name: value for name, value in tool.param_defaults.items()
+            if name in body_properties
+        }
+        if body_defaults and isinstance(body, dict):
+            merged = dict(body_defaults)
+            merged.update(body)
+            body = merged
+        data = json.dumps(body).encode("utf-8")
         request_headers.setdefault("Content-Type", "application/json")
+    elif tool.param_defaults:
+        # A body field default with no caller body: synthesize the body so the
+        # default actually reaches the request.
+        body = {
+            name: value for name, value in tool.param_defaults.items()
+            if name in body_properties
+        }
+        if body:
+            data = json.dumps(body).encode("utf-8")
+            request_headers.setdefault("Content-Type", "application/json")
 
     try:
         request = urllib.request.Request(url, data=data, method=tool.method.upper())
@@ -482,12 +734,12 @@ def call_tool(
             request.add_header(key, value)
         response = _OPENER.open(request, timeout=_REQUEST_TIMEOUT)
         status = int(getattr(response, "status", 0) or 0)
-        body = response.read(_RESPONSE_CAP)
+        body_bytes = response.read(_RESPONSE_CAP)
     except urllib.error.HTTPError as exc:
         # Includes 3xx: with redirects disabled urllib raises, and the body the
         # API sent is still the useful answer.
         status = int(exc.code)
-        body = exc.read(_RESPONSE_CAP)
+        body_bytes = exc.read(_RESPONSE_CAP)
     except (urllib.error.URLError, TimeoutError, OSError,
             http.client.HTTPException) as exc:
         return _error_result(f"request to {url} failed: {exc}")
@@ -496,12 +748,19 @@ def call_tool(
         # an argument could be secret material, so never echo it.
         return _error_result("request could not be built: invalid URL or header value")
 
-    text = body.decode("utf-8", "replace")
-    try:
-        text = json.dumps(json.loads(text), indent=2)
-    except ValueError:
-        pass
-    return {"content": [{"type": "text", "text": text}], "isError": status >= 400}
+    text = body_bytes.decode("utf-8", "replace")
+    if tool.extract:
+        try:
+            return _extract_response(text, tool.extract, status)
+        except Exception as exc:  # compaction must never kill the reply
+            print(
+                f"[openapi-mcp] extract failed: {type(exc).__name__}",
+                file=sys.stderr,
+            )
+            return {"content": [{"type": "text", "text": _pretty_json(text)}],
+                    "isError": status >= 400}
+    return {"content": [{"type": "text", "text": _pretty_json(text)}],
+            "isError": status >= 400}
 
 
 # ── JSON-RPC stdio loop ──────────────────────────────────────────────────────
@@ -626,6 +885,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-writes", action="store_true",
                         help="also expose POST/PUT/PATCH/DELETE operations")
     parser.add_argument("--include", help="comma-separated operationIds to keep")
+    parser.add_argument(
+        "--param-default",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="fill an omitted path/query/body field; removes it from inputSchema.required",
+    )
     parser.add_argument("--allow-insecure-http", action="store_true",
                         help="accept a non-loopback plain http base URL")
     return parser
@@ -637,7 +903,13 @@ def main(argv: list[str] | None = None) -> int:
         validate_base_url(args.base_url, allow_insecure_http=args.allow_insecure_http)
         headers = static_headers(args.auth_env, args.header_env)
         spec = load_spec(args.spec)
-        tools = build_tools(spec, allow_writes=args.allow_writes, include=args.include)
+        param_defaults = parse_param_defaults(args.param_default)
+        tools = build_tools(
+            spec,
+            allow_writes=args.allow_writes,
+            include=args.include,
+            param_defaults=param_defaults,
+        )
     except OpenApiError as exc:
         print(f"openapi-mcp: {exc}", file=sys.stderr)
         return 2

@@ -1,0 +1,56 @@
+openapi: 3.0.3
+info:
+  title: Dify Knowledge Base
+  version: "1.0.0"
+  description: >
+    Retrieve segments from one Dify knowledge-base dataset. Use the Service
+    API base URL (for example https://api.dify.ai/v1) and a dataset API key.
+paths:
+  /datasets/{dataset_id}/retrieve:
+    parameters:
+      - name: dataset_id
+        in: path
+        required: true
+        description: Knowledge-base dataset id
+        schema:
+          type: string
+    post:
+      operationId: retrieveSegments
+      summary: Retrieve the knowledge-base segments that match a query
+      description: >
+        Semantic search over one Dify dataset. Returns scored segments with
+        the document name, ready to cite.
+      x-mini-ork-read-only: true
+      x-mini-ork-extract:
+        items: records
+        text: segment.content
+        score: score
+        source: segment.document.name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - query
+              properties:
+                query:
+                  type: string
+                  maxLength: 250
+                  description: What to look for in the knowledge base
+                retrieval_model:
+                  type: object
+                  description: Dify retrieval settings (search method, top_k, ...)
+      responses:
+        "200":
+          description: Matching segments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  records:
+                    type: array
+                    items:
+                      type: object

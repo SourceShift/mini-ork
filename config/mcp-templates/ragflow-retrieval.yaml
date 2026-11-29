@@ -1,0 +1,60 @@
+openapi: 3.0.3
+info:
+  title: RAGFlow Retrieval
+  version: "1.0.0"
+  description: >
+    Retrieve chunks from one or more RAGFlow datasets. Use the RAGFlow server
+    base URL and an API key.
+paths:
+  /api/v1/retrieval:
+    post:
+      operationId: retrieveChunks
+      summary: Retrieve the knowledge-base chunks that match a question
+      description: >
+        Semantic search across the given RAGFlow datasets. Returns scored
+        chunks with the document keyword, ready to cite.
+      x-mini-ork-read-only: true
+      x-mini-ork-extract:
+        items: data.chunks
+        text: content
+        score: similarity
+        source: document_keyword
+        error_code: code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - question
+              properties:
+                question:
+                  type: string
+                  description: What to look for in the knowledge base
+                dataset_ids:
+                  type: array
+                  description: Datasets to search
+                  items:
+                    type: string
+                top_k:
+                  type: integer
+                  description: Number of candidates to retrieve
+                similarity_threshold:
+                  type: number
+                  description: Minimum similarity for a chunk to be returned
+                page_size:
+                  type: integer
+                  description: Number of chunks in the response
+      responses:
+        "200":
+          description: Matching chunks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: object
