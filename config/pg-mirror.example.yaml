@@ -1,0 +1,34 @@
+# Example mirror config: copy to <home>/config/pg-mirror.yaml
+#
+# `mini-ork db-mirror` reads this file from the resolved home
+# (`$MINI_ORK_HOME`, default `.mini-ork`). When the file is absent the mirror
+# runs in the simple tier.
+
+# --- simple tier (default) -------------------------------------------------
+# No server, no daemon. The DSN comes from the environment or the vault's
+# env/file backends, which is fine on one laptop:
+#
+#   export MINI_ORK_PG_DSN='postgresql://mirror@localhost:5432/teamdb'
+#   mini-ork db-mirror --dry-run
+#   mini-ork db-mirror
+#
+# It fails closed: if the named key is missing the command exits 2 naming the
+# variable name, never an empty connection string.
+tier: simple
+
+# --- secure tier (shared or audited deployments) ---------------------------
+# Replace `tier: simple` above with `tier: secure`. The secure tier requires
+# both of:
+#
+#   1. A protected vault chain — `vault.protection_gap()` must be None, i.e.
+#      a sops / command / openbao backend is configured (see
+#      config/vault.example.yaml). A chain that only reads env/file in the
+#      clear is refused.
+#   2. TLS on the DSN — `sslmode=verify-full` or `sslmode=require`.
+#
+# tier: secure
+#
+# The DSN itself is never written here or passed on argv. Put it in the vault
+# under the key named by --dsn-env (default MINI_ORK_PG_DSN):
+#
+#   MINI_ORK_PG_DSN = "postgresql://mirror@pg.internal:5432/teamdb?sslmode=verify-full"
