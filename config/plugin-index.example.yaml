@@ -1,0 +1,31 @@
+# Plugin pack index — named packs resolvable by `mini-ork plugin install <name>`.
+#
+# Copy to <home>/config/plugin-index.yaml and add an entry per pack. A name that
+# is not a filesystem path and not a git URL is looked up here.
+#
+#   packs:
+#     <name>:
+#       git: <git URL or local repo path>
+#       ref: <tag | branch | full 40-hex sha>   # optional; required (as a full
+#                                               # sha) for installs in the
+#                                               # secure tier
+#       sha256: <hex digest>                    # optional; checked in the
+#                                               # secure tier only
+#
+# The `sha256` is the SHA-256 of the pack's canonical file list: sort the
+# POSIX-relative paths, then for each emit `<path>\0<sha256-of-file>\n` and hash
+# the concatenation. Reproduce it with:
+#
+#   python3 - <<'PY'
+#   import hashlib, pathlib
+#   root = pathlib.Path("path/to/pack")
+#   lines = sorted(
+#       (p.relative_to(root).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest())
+#       for p in root.rglob("*") if p.is_file()
+#   )
+#   h = hashlib.sha256()
+#   for rel, digest in lines:
+#       h.update(f"{rel}\0{digest}\n".encode())
+#   print(h.hexdigest())
+#   PY
+packs: {}

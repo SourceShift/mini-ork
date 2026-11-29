@@ -1,0 +1,17 @@
+# Plugin pack confirmation tier (mini-ork plugin install).
+#
+# Copy to <home>/config/plugins.yaml to opt in. A missing file means `simple`.
+#
+#   simple  --yes confirms; a TTY `y` confirms; risky commands are printed as
+#           warnings and the install proceeds. This is the laptop tier: no
+#           server, no extra infrastructure.
+#
+#   secure  --yes is refused (exit 2); a git source must pin --ref to a full
+#           40-hex commit sha (exit 2 otherwise); an index `sha256` is checked
+#           against the pack's canonical file list (exit 1 on mismatch); the
+#           typed pack name is required to confirm; and any risky command in a
+#           verifier blocks the install (exit 1).
+#
+# Both tiers fail closed: an unreadable or unknown `tier` is a config error
+# (exit 2), never a silent downgrade to simple.
+tier: simple
