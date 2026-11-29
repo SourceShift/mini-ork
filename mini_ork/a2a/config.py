@@ -29,6 +29,7 @@ _DEFAULT_MAX_KICKOFF_BYTES = 65536
 _DEFAULT_STREAM_POLL_SECONDS = 2
 _DEFAULT_MAX_STREAM_SECONDS = 3600
 _MAX_STREAM_SECONDS_CEILING = 86400
+_DEFAULT_PUSH_POLL_SECONDS = 5
 _ALLOWED_KEYS = frozenset(
     {
         "enabled",
@@ -38,6 +39,8 @@ _ALLOWED_KEYS = frozenset(
         "max_kickoff_bytes",
         "stream_poll_seconds",
         "max_stream_seconds",
+        "push_poll_seconds",
+        "push_allowed_hosts",
     }
 )
 _TIERS = ("simple", "secure")
@@ -58,6 +61,8 @@ class A2AConfig:
     max_kickoff_bytes: int
     stream_poll_seconds: int = _DEFAULT_STREAM_POLL_SECONDS
     max_stream_seconds: int = _DEFAULT_MAX_STREAM_SECONDS
+    push_poll_seconds: int = _DEFAULT_PUSH_POLL_SECONDS
+    push_allowed_hosts: tuple[str, ...] = ()
 
 
 def _config_path(home: Path) -> Path:
@@ -73,6 +78,8 @@ def _disabled() -> A2AConfig:
         max_kickoff_bytes=_DEFAULT_MAX_KICKOFF_BYTES,
         stream_poll_seconds=_DEFAULT_STREAM_POLL_SECONDS,
         max_stream_seconds=_DEFAULT_MAX_STREAM_SECONDS,
+        push_poll_seconds=_DEFAULT_PUSH_POLL_SECONDS,
+        push_allowed_hosts=(),
     )
 
 
@@ -108,7 +115,8 @@ def load_config(home: Path) -> A2AConfig:
         raise A2AConfigError(
             f"{path} has unknown key(s): {', '.join(unknown)}; "
             "allowed keys are enabled, tier, skills, public_url, "
-            "max_kickoff_bytes, stream_poll_seconds, max_stream_seconds"
+            "max_kickoff_bytes, stream_poll_seconds, max_stream_seconds, "
+            "push_poll_seconds, push_allowed_hosts"
         )
 
     tier = data.get("tier", "simple")
@@ -155,6 +163,21 @@ def load_config(home: Path) -> A2AConfig:
             f"{_MAX_STREAM_SECONDS_CEILING}"
         )
 
+    push_poll = data.get("push_poll_seconds", _DEFAULT_PUSH_POLL_SECONDS)
+    if isinstance(push_poll, bool) or not isinstance(push_poll, int) or push_poll < 1:
+        raise A2AConfigError(
+            f"{path} 'push_poll_seconds' must be an integer >= 1"
+        )
+
+    raw_allowed = data.get("push_allowed_hosts", [])
+    if not isinstance(raw_allowed, list) or any(
+        not isinstance(host, str) or not host.strip() for host in raw_allowed
+    ):
+        raise A2AConfigError(
+            f"{path} 'push_allowed_hosts' must be a list of host names"
+        )
+    push_allowed = tuple(host.strip().lower() for host in raw_allowed)
+
     enabled = data.get("enabled")
     if enabled is not True:
         return A2AConfig(
@@ -165,6 +188,8 @@ def load_config(home: Path) -> A2AConfig:
             max_kickoff_bytes=max_bytes,
             stream_poll_seconds=poll_seconds,
             max_stream_seconds=max_stream,
+            push_poll_seconds=push_poll,
+            push_allowed_hosts=push_allowed,
         )
 
     # A configured skill that the catalog cannot resolve is a config error, not
@@ -197,4 +222,6 @@ def load_config(home: Path) -> A2AConfig:
         max_kickoff_bytes=max_bytes,
         stream_poll_seconds=poll_seconds,
         max_stream_seconds=max_stream,
+        push_poll_seconds=push_poll,
+        push_allowed_hosts=push_allowed,
     )

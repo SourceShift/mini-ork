@@ -553,7 +553,7 @@ def test_card_advertises_streaming_true(spec):
     assert resp.status_code == 200, resp.text
     capabilities = resp.json()["capabilities"]
     assert capabilities["streaming"] is True, capabilities
-    assert capabilities["pushNotifications"] is False, capabilities
+    assert capabilities["pushNotifications"] is True, capabilities
 
 
 # ── Done When 8 (race half) — the post-continuation race ────────────────────

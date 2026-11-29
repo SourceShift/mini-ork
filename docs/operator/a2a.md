@@ -162,6 +162,98 @@ caller uses.
 An `A2A-Version` request header other than `1.0` or `0.3` is rejected with
 `-32009`.
 
+## Push notifications
+
+A caller that cannot hold a stream open — a serverless agent, a queue worker —
+can register a webhook and let the server POST each task update to it. The
+card advertises `capabilities.pushNotifications: true`.
+
+### Methods
+
+The v1.0 names and their v0.3 aliases:
+
+| v1.0 | v0.3 |
+|---|---|
+| `CreateTaskPushNotificationConfig` | `tasks/pushNotificationConfig/set` |
+| `GetTaskPushNotificationConfig` | `tasks/pushNotificationConfig/get` |
+| `ListTaskPushNotificationConfigs` | `tasks/pushNotificationConfig/list` |
+| `DeleteTaskPushNotificationConfig` | `tasks/pushNotificationConfig/delete` |
+
+`CreateTaskPushNotificationConfig` takes
+`{"taskId", "pushNotificationConfig": {"id"?, "url", "token"?}}`; a v1 shape
+that nests the config under `config` is accepted too. An absent `id` becomes a
+uuid4 hex. The task must be owned by the calling key (`-32001` otherwise) and
+not finished (`-32004` for a terminal task). The result is
+`{"taskId", "pushNotificationConfig": {"id", "url"}}` — **the token is never
+echoed**. At most 5 configs are allowed per task (`-32602` beyond that), and a
+token, when given, must be at most 256 printable ASCII characters.
+
+`GetTaskPushNotificationConfig` (`{"taskId", "id"}`) and
+`ListTaskPushNotificationConfigs` (`{"taskId"}`) return configs without their
+tokens; `DeleteTaskPushNotificationConfig` (`{"taskId", "id"}`) removes one and
+returns `{}`. All of them check ownership.
+
+`SendMessage` / `SendStreamingMessage` may carry
+`params.configuration.pushNotificationConfig`; it is registered on the new task
+by the same rules as `CreateTaskPushNotificationConfig`.
+
+### URL policy
+
+The same URL is re-validated immediately before every delivery, so a DNS
+change after registration cannot redirect a webhook to an internal address.
+
+* Both tiers: the URL must have a host and no userinfo (`user:pass@`). When
+  `push_allowed_hosts` is non-empty, the host must be on it.
+* **simple** tier: `https` anywhere; `http` only to `localhost`, `127.0.0.1`
+  or `::1`.
+* **secure** tier: `https` only, and the host is resolved — the config is
+  refused when *any* resolved address is not globally routable (private,
+  loopback, link-local, multicast, reserved, unspecified, CGNAT, benchmarking
+  and documentation ranges).
+
+The delivery-time re-check resolves the host again, which narrows but does not
+eliminate a DNS-rebinding window: the HTTP client resolves a second time when
+it connects. A deployment that must close that window should send push traffic
+through an egress proxy that enforces the same policy.
+
+A refused URL is `-32602` at registration; at delivery it is not contacted.
+
+### Delivery
+
+Each time a task's state or status message changes, the server POSTs the same
+update object the stream emits (a v1 `{"statusUpdate": …}` wrapper, or the v0.3
+status-update object with `kind` and `final`), in the dialect the task was
+created with. On `completed` / `failed` the run-summary artifact update is sent
+first. Every request carries `Content-Type: application/json` and, when the
+config has one, `X-A2A-Notification-Token: <token>`; it has a 10-second timeout,
+follows no redirects and ignores a response body beyond 64 KiB.
+
+A non-2xx response or transport error is retried on a later pass with
+exponential backoff — 5 s, 10 s, 20 s … capped at 10 minutes. After 8
+consecutive failures the config is marked `disabled` with a reason and is not
+attempted again. Once a terminal update is delivered, the task's configs are
+removed.
+
+### Notifier
+
+The first config creation starts one daemon thread per server process. It
+polls every `push_poll_seconds` (default 5, minimum 1), catching and logging
+any per-pass error so it never dies silently. Tokens are never logged: they
+live in the 0600 task store only to be sent back to the caller's webhook.
+
+**Run one server process (or one uvicorn worker) per `<home>`.** The
+notifier's one-thread guard is per process, not per home: N workers sharing a
+home each start their own notifier, so every update is POSTed N times and the
+workers race over the same retry/backoff state. There is no delivery lease in
+this version — horizontal scale needs a shared queue or a single elected
+notifier.
+
+A delivery pass writes its result back by config id under the store lock, so a
+`CreateTaskPushNotificationConfig` or `DeleteTaskPushNotificationConfig`
+that commits while a pass is in flight is preserved: a new config is not
+discarded, and a deleted one is not resurrected (and therefore cannot keep
+receiving its token).
+
 ## State mapping
 
 | Run | A2A state |
@@ -262,8 +354,6 @@ not change any call site.
 
 ## Not supported yet
 
-* **Push notifications** — no `tasks/pushNotificationConfig/*`; use
-  `SubscribeToTask` or poll `GetTask` instead.
 * **Calling external A2A agents from a recipe** — mini-ork is an A2A *server*
   here, not a client.
 

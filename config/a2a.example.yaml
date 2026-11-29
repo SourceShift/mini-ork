@@ -31,3 +31,11 @@ stream_poll_seconds: 2
 # The longest a single stream stays open, in seconds (1..86400). The stream
 # ends with a non-final status update and the caller may resubscribe.
 max_stream_seconds: 3600
+
+# Push notifications (CreateTaskPushNotificationConfig and friends).
+# How often the notifier re-reads task state and delivers due updates, in
+# seconds (integer >= 1).
+push_poll_seconds: 5
+# When non-empty, a webhook URL's host must be one of these names. Empty means
+# no host restriction (the per-tier scheme/address policy still applies).
+push_allowed_hosts: []

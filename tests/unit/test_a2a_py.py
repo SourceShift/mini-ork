@@ -256,7 +256,7 @@ def test_card_skill_is_catalog_recipe(a2a, home):
 
 def test_card_capabilities_and_interface(a2a):
     card = a2a.client.get("/.well-known/agent-card.json").json()
-    assert card["capabilities"] == {"streaming": True, "pushNotifications": False}
+    assert card["capabilities"] == {"streaming": True, "pushNotifications": True}
     entry = card["supportedInterfaces"][0]
     assert entry["protocolBinding"] == "JSONRPC"
     assert entry["protocolVersion"] == "1.0"

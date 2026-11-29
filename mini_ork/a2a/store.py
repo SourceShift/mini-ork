@@ -28,6 +28,7 @@ from typing import Iterator
 __all__ = [
     "append_answer_event",
     "get_entry",
+    "mutate_entry",
     "put_entry",
     "read_store",
     "set_cancel_requested",
@@ -118,6 +119,31 @@ def put_entry(home: Path, task_id: str, entry: dict) -> None:
         _write_atomic(
             store_path(home), json.dumps(store, indent=2, sort_keys=True) + "\n"
         )
+
+
+def mutate_entry(home: Path, task_id: str, mutate) -> bool:
+    """Read-modify-write one task entry under the write lock.
+
+    ``mutate`` receives the live entry dict. It may raise to abort the write —
+    nothing is persisted, which lets callers reject a change (a config cap, a
+    foreign owner) without racing a concurrent writer. Its return value is
+    passed through, defaulting to ``True`` when it returns ``None``.
+
+    Returns ``False`` when the task is unknown; ``True`` once written.
+    """
+    if not isinstance(task_id, str) or not task_id:
+        return False
+    with _write_lock(home):
+        store = read_store(home)
+        entry = store.get(task_id)
+        if entry is None:
+            return False
+        result = mutate(entry)
+        store[task_id] = entry
+        _write_atomic(
+            store_path(home), json.dumps(store, indent=2, sort_keys=True) + "\n"
+        )
+        return True if result is None else bool(result)
 
 
 def set_cancel_requested(home: Path, task_id: str) -> bool:
