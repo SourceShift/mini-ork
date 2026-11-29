@@ -171,6 +171,24 @@ def finish_reason_for_failure(rc, text: str = "") -> str:
 # finer detection problem deferred to the layered-reward slice.
 _NON_LEARNABLE_FINISH_REASONS = frozenset({"timeout", "cost_limit"})
 
+# Publisher outcomes that return rc 0 (the withheld edit must survive) while
+# nothing was published. A "success" node end carrying one of these is not a
+# landed effect — see ``_cp``.
+_WITHHELD_PUBLISH_FINISH_REASONS = frozenset(
+    {"publish_abstain", "publish_abstained", "levels_unverified"})
+
+
+def _is_landed_effect_end(status: str, finish_reason: str) -> bool:
+    """Whether a node end proves its declared effect actually landed.
+
+    Only a ``success`` end can close an effect record, and a publisher that
+    withheld the publish ends ``success`` with rc 0 (the withheld edit must
+    survive) while nothing was published — so its finish reason disqualifies
+    it. Closing the record there would record a withheld publish as a landed
+    effect, the same silent-green shape the run verdict check exists to catch.
+    """
+    return status == "success" and finish_reason not in _WITHHELD_PUBLISH_FINISH_REASONS
+
 
 def is_non_learnable_exit(finish_reason: str) -> bool:
     return (str(finish_reason) or "").lower() in _NON_LEARNABLE_FINISH_REASONS
@@ -639,8 +657,6 @@ def _emit_run_verdict(run_dir, fail_count, dispatched, *, dry_run=False, task_cl
         verdict = "abstain"
     else:
         verdict = "pass"
-    if publish_abstained and not abstained:
-        abstained = ["publish"]
     verdict_path = os.path.join(
         run_dir, "verdict.dryrun.json" if dry_run else "verdict.json")
     recipe_fail_reason = ""
@@ -703,6 +719,12 @@ def _emit_run_verdict(run_dir, fail_count, dispatched, *, dry_run=False, task_cl
         # abstained, so the no-abstention bytes are unchanged.
         if abstained:
             payload["failure_kinds"] = abstained
+        # A withheld publish is tracked separately: ``failure_kinds`` names the
+        # verifier TOOLCHAIN kinds (``abstained_kinds`` reads it back and drops
+        # anything outside ``FAILURE_KINDS``), so "publish" in that list is a
+        # kind the field cannot represent and a consumer could never validate.
+        if publish_abstained:
+            payload["publish_withheld"] = True
         # Same byte-stability rule: only a recipe-forced fail carries a reason.
         if recipe_fail_reason:
             payload["reason"] = recipe_fail_reason
@@ -5134,13 +5156,20 @@ def _make_checkpoint_fn(db, run_id, run_dir, recipe, task_class):
         # attempt it makes is a recovery move, first attempts included.
         move_kind = (mc.MOVE_RECOVER
                      if os.environ.get("MO_RECOVER_OF", "").strip() else None)
+        # trace() passes the handler's finish_reason; direct callers (and the
+        # bash-era seam) publish it through MO_NODE_FINISH_REASON.
+        fr = finish_reason or os.environ.get("MO_NODE_FINISH_REASON", "")
         # Close the effect record at node end, BEFORE the success/output_file
         # split below: the publisher takes the append_node_attempt branch and
         # never reaches the checkpoint branch, so a flip inside the artifact
         # half would never run for the one node the record exists for. A
         # non-success end leaves the record pending — that is the evidence a
         # recovery must reconcile rather than blindly repeat.
-        if status == "success":
+        #
+        # A publisher that WITHHELD the publish returns rc 0 by contract, so
+        # its node end is ``success`` while nothing landed — see
+        # ``_is_landed_effect_end``.
+        if _is_landed_effect_end(status, fr):
             mc.mark_effect_done(run_dir, node_id)
         now = int(time.time())
         attempt_started = _attempt_started.get(node_id, started_at)
@@ -5148,9 +5177,6 @@ def _make_checkpoint_fn(db, run_id, run_dir, recipe, task_class):
             db, run_id, after_id=_cost_floor)
         failure_class = None
         if status != "success":
-            # trace() passes the handler's finish_reason; direct callers (and
-            # the bash-era seam) publish it through MO_NODE_FINISH_REASON.
-            fr = finish_reason or os.environ.get("MO_NODE_FINISH_REASON", "")
             failure_class = mc.failure_class_for_finish_reason(fr)
         if status != "success" or not output_file:
             # No checkpoint to produce (a failure, or a success with nothing

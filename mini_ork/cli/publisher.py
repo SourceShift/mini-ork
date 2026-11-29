@@ -117,6 +117,23 @@ def _record_publish_abstain(run_dir, reason, detail):
         pass
 
 
+def _clear_publish_abstain(run_dir):
+    """A publish that SUCCEEDED retires the withheld-publish signal.
+
+    The marker is live state, not a tombstone: ``execute._emit_run_verdict``
+    reads it to stamp ``abstain``, so a prior attempt's marker left behind
+    after a real publish would withhold the verdict forever. The delegating
+    no-commit path keeps its own marker on purpose (nothing was committed) and
+    deliberately does not call this.
+    """
+    if not run_dir:
+        return
+    try:
+        os.unlink(os.path.join(run_dir, _PUBLISH_ABSTAIN_FILE))
+    except OSError:
+        pass
+
+
 def _note(db, run_id, note):
     """Append ``note`` to ``task_runs.notes``; never masks the publish refusal."""
     if not db or not run_id or not os.path.isfile(db):
@@ -127,7 +144,10 @@ def _note(db, run_id, note):
 
 # The markers an attempt writes for a revise/retry loop. They describe the
 # attempt that produced them, so a publish archives them instead of leaving a
-# dead attempt's narrative at the run-dir root (RB-16).
+# dead attempt's narrative at the run-dir root (RB-16). ``publish-abstain.json``
+# is NOT one of them: the delegating no-commit path deliberately keeps it at
+# the root (nothing was committed), and a real publish retires it outright
+# through ``_clear_publish_abstain``.
 _ATTEMPT_ARCHIVE_FILES = ("NEEDS-CHANGE.md", "retry-hint.json", "retry-gate.json")
 
 
@@ -643,6 +663,9 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         _note(db, run_id,
               f"publisher: a verifier could not run its tool ({', '.join(abstained)}) "
               "— publish withheld")
+        _record_publish_abstain(
+            run_dir, "verifier_abstained",
+            f"a verifier could not run its tool ({', '.join(abstained)})")
         set_status(db, run_id, "failed")
         return 0, "levels_unverified"
     # ── level-vector gate (MO_LEVEL_VECTOR): publish only when every required
@@ -661,6 +684,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             print(f"  [ABSTAIN] publisher: level vector not proven ({detail}) — publish withheld")
             _note(db, run_id,
                   f"publisher: level vector not proven ({detail}) — publish withheld")
+            _record_publish_abstain(
+                run_dir, "levels_unverified", f"level vector not proven ({detail})")
             set_status(db, run_id, "failed")
             return 0, "levels_unverified"
         print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
@@ -803,6 +828,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             set_status(db, run_id, "failed")
             return 0, "publish_abstain"
         _archive_stale_attempt_markers(run_dir, db, run_id)
+        _clear_publish_abstain(run_dir)
         _mark_published(db, run_id)
         return 0, "done"
     # ── copy source_artifact → outputs[] + git-commit each.
@@ -914,6 +940,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         return 1, "error"
     print(f"  [ok] publisher: {published_count} artifact(s) published")
     _archive_stale_attempt_markers(run_dir, db, run_id)
+    _clear_publish_abstain(run_dir)
     _mark_published(db, run_id)
     # Record the DELIVERED artifact on the run's row. A run that took the
     # no-commit early return above delivered nothing and is deliberately not

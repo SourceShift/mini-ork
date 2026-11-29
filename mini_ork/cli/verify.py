@@ -412,6 +412,14 @@ def _declared_unmeasured(evidence) -> str:
             continue
         if not isinstance(env, dict):
             continue
+        # A positive verdict wins over any abstention word. The canonical
+        # node-level reader (execute.py's ``abstain_kind``) abstains only when
+        # ``pass is not True``, and code-fix's ``fallback_guard.py`` emits
+        # ``{"pass": true, "status": "unverified"}`` for a non-gating "not
+        # checked" finding — reading that as unmeasured would withhold the
+        # publish for every patch with no change surface to guard.
+        if env.get("pass") is True:
+            return ""
         # The canonical abstain contract (docs/architecture/verification-stack.md;
         # ``execute.py``'s node-level reader): the ENVELOPE decides, not the exit
         # code and not the ``pass`` bit. A verifier that says ``status:
@@ -446,14 +454,17 @@ def _envelope_outcome(payload) -> str:
     """
     if not isinstance(payload, dict):
         return "fail"
+    # Same precedence as :func:`_declared_unmeasured`: a positive verdict wins
+    # (the node-level reader abstains only when ``pass is not True``), so a
+    # non-gating ``{"pass": true, "status": "unverified"}`` is a pass.
+    if payload.get("pass") is True:
+        return "pass"
     status = str(payload.get("status") or "").strip().lower()
     verdict = str(payload.get("verdict") or "").strip().lower()
     if (status in ("unverified", "abstain")
             or verdict in ("vacuous", "abstain", "unverified")
             or abstain_kind(payload)):
         return "abstain"
-    if payload.get("pass") is True:
-        return "pass"
     if "pass" in payload and payload["pass"] is None:
         return "abstain"
     return "fail"

@@ -311,6 +311,22 @@ def test_delegated_to_children_still_finalizes(scenario):
     assert _head(s.repo) == head_before
 
 
+def test_a_real_publish_retires_a_stale_abstain_marker(scenario):
+    """The marker is live state: a prior attempt's refusal left at the root
+    after a real publish would keep the run verdict at ``abstain`` forever
+    (``execute._emit_run_verdict`` reads it on every later execution)."""
+    s = scenario(with_reviewer=False)
+    _write_json(s.run_dir / "verdict.json", {"pass": True, "files_changed": 1})
+    _verifier(s.run_dir, "docs", {"pass": True, "gating": True})
+    _write_json(s.run_dir / "implementer-summary.json", {"files_changed": ["notes.txt"]})
+    (s.run_dir / "publish-abstain.json").write_text('{"reason": "publish-no-approval"}')
+
+    rc, finish = _publish(s)
+
+    assert (rc, finish) == (0, "done")
+    assert _abstain(s.run_dir) is None
+
+
 # ── RB-28: a real publish records APPROVE ───────────────────────────────────
 
 def test_successful_publish_records_approve(scenario):

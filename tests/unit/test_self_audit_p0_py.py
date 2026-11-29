@@ -134,3 +134,101 @@ def test_a_successful_publish_clears_the_signal(run_dir):
     marker.unlink()  # what a successful publish does
     ex._emit_run_verdict(str(run_dir), 0, 1, task_class="", execution="second")
     assert _verdict(run_dir)["verdict"] == "pass"
+
+
+def test_the_withheld_flag_is_not_a_failure_kind(run_dir, monkeypatch):
+    """``failure_kinds`` names verifier TOOLCHAIN kinds; a withheld publish is
+    recorded under its own key instead of masquerading as one."""
+    monkeypatch.setenv("MO_LEVEL_VECTOR", "1")
+    (run_dir / "publish-abstain.json").write_text("{}")
+    ex._emit_run_verdict(str(run_dir), 0, 1, task_class="")
+    payload = _verdict(run_dir)
+    assert payload["verdict"] == "abstain"
+    assert payload["publish_withheld"] is True
+    assert "failure_kinds" not in payload
+
+
+# ── review-495: every publish-withhold path writes the marker, and a withheld
+#    publish is not a landed effect ──────────────────────────────────────────
+
+
+def test_an_abstaining_verifier_writes_the_publish_abstain_marker(tmp_path,
+                                                                  monkeypatch):
+    """The verifier-abstention gate returned rc 0 without a marker, so the new
+    run-verdict check never saw it and stamped ``pass`` on a withheld publish."""
+    from mini_ork.cli import publisher as pub
+
+    rd = tmp_path / "run-abstaining"
+    rd.mkdir()
+    (rd / "verifier_toolchain.json").write_text(json.dumps({
+        "pass": False, "verdict": "abstain", "status": "unverified",
+        "failure_kind": "toolchain"}))
+    monkeypatch.delenv("MO_LEVEL_VECTOR", raising=False)
+    monkeypatch.setattr(pub, "set_status", lambda *a, **k: None)
+    rc, reason = pub.publisher_node(str(REPO), str(rd), "", "run-abstaining",
+                                    "code-fix", "code_fix")
+    assert (rc, reason) == (0, "levels_unverified")
+    marker = json.loads((rd / "publish-abstain.json").read_text())
+    assert marker["reason"] == "verifier_abstained"
+    assert "could not run its tool" in marker["detail"]
+
+
+def test_a_level_vector_abstain_writes_the_publish_abstain_marker(
+        tmp_path, monkeypatch):
+    from mini_ork.cli import publisher as pub
+
+    rd = tmp_path / "run-levels"
+    rd.mkdir()
+    monkeypatch.setenv("MO_LEVEL_VECTOR", "1")
+    monkeypatch.setattr(pub._levels, "level_report", lambda run_dir, task_class: {
+        "levels": {"executes": "unverified"},
+        "levels_required": [],
+        "levels_decision": "abstain",
+    })
+    monkeypatch.setattr(pub, "set_status", lambda *a, **k: None)
+    rc, reason = pub.publisher_node(str(REPO), str(rd), "", "run-levels",
+                                    "code-fix", "code_fix")
+    assert (rc, reason) == (0, "levels_unverified")
+    marker = json.loads((rd / "publish-abstain.json").read_text())
+    assert marker["reason"] == "levels_unverified"
+    assert "level vector not proven" in marker["detail"]
+
+
+def test_a_clean_success_closes_the_effect_record():
+    assert ex._is_landed_effect_end("success", "") is True
+    assert ex._is_landed_effect_end("success", "done") is True
+
+
+def test_a_withheld_publish_does_not_close_the_effect_record():
+    for fr in ("publish_abstain", "publish_abstained", "levels_unverified"):
+        assert ex._is_landed_effect_end("success", fr) is False, fr
+    assert ex._is_landed_effect_end("failure", "") is False
+
+
+# ── review-495(b): a positive verdict wins over an abstention word ──────────
+
+
+def _verify_mod():
+    from mini_ork.cli import verify as v
+    return v
+
+
+def test_a_pass_true_envelope_is_not_unmeasured():
+    """code-fix's fallback_guard emits ``{"pass": true, "status":
+    "unverified"}`` for a non-gating "not checked" finding. Reading the status
+    word as an abstention withheld the publish for every such patch."""
+    v = _verify_mod()
+    env = json.dumps({"pass": True, "status": "unverified"})
+    assert v._declared_unmeasured(env) == ""
+    assert v._envelope_outcome({"pass": True, "status": "unverified"}) == "pass"
+    assert v._envelope_outcome({"pass": True, "verdict": "abstain"}) == "pass"
+
+
+def test_a_real_abstention_still_abstains():
+    v = _verify_mod()
+    env = json.dumps({"pass": False, "verdict": "abstain",
+                      "status": "unverified", "failure_kind": "toolchain"})
+    assert v._declared_unmeasured(env) != ""
+    assert v._envelope_outcome({"pass": False, "status": "unverified",
+                                "failure_kind": "toolchain"}) == "abstain"
+

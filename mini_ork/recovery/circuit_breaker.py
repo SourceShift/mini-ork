@@ -692,8 +692,19 @@ def check_liveness_breaker(
     # (e.g. the stuck lane paused, so artifact/verdict/cost signals fall below
     # threshold) must not clear it early. ``opened_at`` and ``trip_count`` are
     # preserved — rewriting ``opened_at`` would restart the cooldown.
+    #
+    # EXCEPT when the trip that opened the scope was a floor/collapse signal:
+    # those are edge-triggered and latched by design, and the next evaluation
+    # must be able to clear the latch and PROCEED (pinned by
+    # tests/unit/test_circuit_breaker_floor.py sections (d)-(f)). Holding them
+    # in cooldown would make the latch permanent and every later run of the
+    # class halt on rc 1.
+    _last_tokens = str((st["last_reason"] if st else "") or "")
+    _latched_origin = any(
+        tok in _last_tokens for tok in ("collapse_floor", "collapse_halt"))
     hold_in_cooldown = (
         prev_state == "OPEN" and cooldown_remaining > 0 and not trip
+        and not _latched_origin
     )
     if hold_in_cooldown:
         new_state = "OPEN"
