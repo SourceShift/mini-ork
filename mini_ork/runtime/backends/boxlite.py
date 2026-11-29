@@ -118,12 +118,25 @@ class _LoopThread:
         """Drive ``factory()`` (a zero-arg callable returning a coroutine) on the
         private loop and wait up to ``timeout`` seconds for its result.
 
+        ``factory`` must be CALLED inside a coroutine already running on the
+        loop: BoxLite's native (pyo3) async methods grab
+        ``asyncio.get_running_loop()`` at CALL time, not at await time, so
+        evaluating ``boxlite.Boxlite.default().create(...)`` as a plain argument
+        — in the caller's thread, where no loop runs — raises
+        ``RuntimeError: no running event loop``. Wrapping the call in ``_driver``
+        defers it until the loop is live (the same trap and fix documented in
+        :mod:`mini_ork.runtime.backends.microvm` ``_run``).
+
         On a bridge timeout the future is cancelled (so the loop does not keep
         running a stranded coroutine) and the builtin ``TimeoutError`` is
         re-raised — the caller maps that to the dispatch timeout contract.
         """
         loop = self._ensure_loop()
-        future = asyncio.run_coroutine_threadsafe(factory(), loop)
+
+        async def _driver() -> Any:
+            return await factory()
+
+        future = asyncio.run_coroutine_threadsafe(_driver(), loop)
         try:
             return future.result(timeout)
         except (concurrent.futures.TimeoutError, TimeoutError):
@@ -160,6 +173,40 @@ async def _drain(chunks: Any) -> str:
         else:
             parts.append(str(chunk))
     return "".join(parts)
+
+
+def _open_no_follow(root_real: str, rel: str) -> int:
+    """Open ``rel`` beneath ``root_real`` without following any symlink.
+
+    ``rel`` is the ALREADY-resolved path relative to ``root_real`` (it came
+    from ``os.path.relpath(host_real, drive_real)``), so it contains no symlink
+    at check time — but a process inside the VM may swap any component for a
+    symlink after that check. Walking each component from a directory fd
+    anchored at ``root_real`` with ``O_NOFOLLOW`` makes such a swap fail the
+    open (``ELOOP``) instead of being followed off the drive; ``O_DIRECTORY``
+    on the intermediate components refuses a swapped-in non-directory at open
+    time too. Returns an open fd on the leaf — the caller reads and closes it.
+    """
+    dir_fd = os.open(
+        root_real, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    )
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if not parts:
+        # ``rel`` resolved to the drive root itself (``get(mount_path)``); the
+        # caller reading this directory fd raises, matching open(directory).
+        return dir_fd
+    try:
+        for i, part in enumerate(parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if i < len(parts) - 1:
+                flags |= getattr(os, "O_DIRECTORY", 0)
+            nxt = os.open(part, flags, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = nxt
+        return dir_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
 
 
 class BoxliteWorkspace:
@@ -230,6 +277,7 @@ class BoxliteWorkspace:
         os.makedirs(self._drive_root, exist_ok=True)
 
         bridge = _LoopThread()
+        box = None
         try:
             # Options are built INSIDE the boot try so an SDK signature mismatch
             # (BoxOptions/NetworkSpec) surfaces as the loud RuntimeError below,
@@ -258,15 +306,50 @@ class BoxliteWorkspace:
                 lambda: boxlite.Boxlite.default().create(opts, name=self._name),
                 timeout=300,
             )
+            self._bridge = bridge
+            self._box = box
+            # create() returns a box in state `configured`; the first exec boots
+            # it to `running`. Run one warm-up here so a box that cannot boot
+            # fails up() (and is reaped), not the first user command.
+            bridge.run(lambda: self._warmup(), timeout=120.0 + _BRIDGE_GRACE_S)
         except Exception as exc:  # boot failure → loud, never a silent fallback
+            if box is not None:
+                # Best-effort remove the box by name ON the bridge before the
+                # loop is torn down, so a half-booted box does not leak.
+                try:
+                    bridge.run(
+                        lambda: boxlite.Boxlite.default().remove(
+                            self._name, force=True
+                        ),
+                        timeout=60,
+                    )
+                except Exception:  # fallback-guard: allow: a failed remove must not mask the boot error
+                    pass
+            self._box = None
+            self._bridge = None
             bridge.close()
             raise RuntimeError(
                 f"boxlite boot failed for {self._name!r} (image {self._image!r}): "
                 f"{exc}. Requires macOS Apple Silicon Hypervisor.framework or "
                 "Linux /dev/kvm."
             ) from exc
-        self._bridge = bridge
-        self._box = box
+
+    async def _warmup(self) -> None:
+        """Boot-probe: ``exec("true")`` so a box that cannot boot fails ``up()``.
+
+        ``create()`` returns a box in state ``configured``; the first ``exec``
+        boots it to ``running``. Running that boot here moves the failure from
+        the first user command into ``up()``. Streams are drained and ``wait()``
+        is awaited exactly as :meth:`_exec_coro` does; a non-zero exit raises so
+        ``up()`` reaps the box and raises the boot error.
+        """
+        result, _stdout, _stderr = await self._exec_coro(
+            ["true"], None, None, self._mount_path, 120.0
+        )
+        if result.exit_code != 0:
+            raise RuntimeError(
+                f"boxlite warm-up exec('true') exited {result.exit_code}"
+            )
 
     async def _exec_coro(
         self,
@@ -305,9 +388,24 @@ class BoxliteWorkspace:
         # Drain both streams AND feed stdin CONCURRENTLY: the two output
         # iterators share one pipe pair and feeding stdin shares the third, so
         # draining any one to completion first can full-pipe (or starve) another.
-        stdout, stderr, _ = await asyncio.gather(
-            _drain(execution.stdout()), _drain(execution.stderr()), _feed()
-        )
+        drain_out = asyncio.create_task(_drain(execution.stdout()))
+        drain_err = asyncio.create_task(_drain(execution.stderr()))
+        feed = asyncio.create_task(_feed())
+        try:
+            results = await asyncio.gather(drain_out, drain_err, feed)
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            # If one member raises (e.g. feeding stdin to a process that already
+            # exited), gather() propagates the error but leaves the sibling drain
+            # tasks running unawaited on the private loop. Cancel and await them
+            # so no stranded task outlives the command.
+            for task in (drain_out, drain_err, feed):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(drain_out, drain_err, feed, return_exceptions=True)
+            raise
+        stdout, stderr, _ = results
         try:
             result = await execution.wait()
         except Exception as exc:
@@ -439,7 +537,20 @@ class BoxliteWorkspace:
             host_real = os.path.realpath(host_path)
             if os.path.commonpath([drive_real, host_real]) != drive_real:
                 raise ValueError(f"get() path {path!r} escapes the workspace")
-            with open(host_path, "r", encoding="utf-8") as fh:
+            # Open the checked, fully resolved path WITHOUT following a symlink
+            # swapped in after the check: the VM can replace the resolved leaf
+            # (or a parent directory) with a symlink between the realpath check
+            # and the open, and a plain ``open(host_real)`` would follow it off
+            # the drive. Walking the resolved components from a drive-root
+            # directory fd with O_NOFOLLOW makes such a swap fail the open
+            # instead of being followed.
+            fd = _open_no_follow(drive_real, os.path.relpath(host_real, drive_real))
+            try:
+                fh = os.fdopen(fd, "r", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with fh:
                 return fh.read()
         rc, out = self.exec(f"cat -- {shlex.quote(path)}", cwd=mount, timeout=60)
         if rc != 0:

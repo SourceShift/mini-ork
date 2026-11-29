@@ -2,17 +2,22 @@
 
 Everything here is hermetic: the ``boxlite`` SDK is faked in-process with a
 ``types.ModuleType`` installed into ``sys.modules``, so no VM is booted, no
-image is pulled and no network is touched. The fake's coroutines are ordinary
-``async def`` functions, so they run on the backend's real ``_LoopThread`` —
-exercising the async→sync bridge for real, without the greenlet ``Sync*`` API.
+image is pulled and no network is touched. The fake's async SDK methods are
+**pyo3-shaped** — a plain ``def`` that resolves ``asyncio.get_running_loop()``
+at CALL time (raising when there is none, exactly like the native binding) and
+only then returns the coroutine — so they run on the backend's real
+``_LoopThread`` and catch the call-time-loop trap that a plain-``async def``
+fake never would, without the greenlet ``Sync*`` API.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 from datetime import datetime, timezone
@@ -29,39 +34,78 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _aiter(chunks):
+def _aiter(chunks, block=False):
     async def gen():
         for chunk in chunks:
             await asyncio.sleep(0)
             yield chunk
+        if block:
+            # A drain that never finishes: leaves the task genuinely pending so
+            # a sibling gather member raising exercises the cancel-and-await path.
+            await asyncio.sleep(3600)
     return gen()
 
 
+def _native(meth):
+    """Make an ``async def`` SDK method pyo3-shaped.
+
+    The native binding resolves ``asyncio.get_running_loop()`` at CALL time, so
+    a plain ``async def`` fake (which only touches the loop when awaited) hides
+    the event-loop bridge bug. Wrapping with a plain ``def`` that resolves the
+    loop first — raising ``RuntimeError: no running event loop`` when there is
+    none — and then returns the coroutine reproduces the real binding.
+    """
+
+    @functools.wraps(meth)
+    def call(self, *args, **kwargs):
+        asyncio.get_running_loop()
+        return meth(self, *args, **kwargs)
+
+    return call
+
+
 class _FakeWriter:
-    def __init__(self, rt):
+    def __init__(self, rt, log=True):
         self._rt = rt
+        self._log = log
 
+    @_native
     async def send_input(self, data):
-        self._rt.stdin_log.append(("send", data))
+        if self._rt.stdin_send_raises is not None:
+            raise self._rt.stdin_send_raises
+        if self._log:
+            self._rt.stdin_log.append(("send", data))
 
+    @_native
     async def close(self):
-        self._rt.stdin_log.append(("close", None))
+        if self._log:
+            self._rt.stdin_log.append(("close", None))
 
 
 class _FakeExecution:
-    def __init__(self, rt):
+    def __init__(self, rt, exit_code=None, log_stdin=True):
         self._rt = rt
         self._cfg = dict(rt.exec_config)
+        if exit_code is not None:
+            # A warm-up execution uses a dedicated exit code, never the mutable
+            # exec_config a test may have pointed at its own failing command.
+            self._cfg["exit_code"] = exit_code
+            self._cfg["error_message"] = None
+            self._cfg["wait_raises"] = None
+            self._cfg["stdout_chunks"] = [b""]
+            self._cfg["stderr_chunks"] = [b""]
+        self._log_stdin = log_stdin
 
     def stdin(self):
-        return _FakeWriter(self._rt)
+        return _FakeWriter(self._rt, log=self._log_stdin)
 
     def stdout(self):
-        return _aiter(self._cfg["stdout_chunks"])
+        return _aiter(self._cfg["stdout_chunks"], block=self._rt.block_streams)
 
     def stderr(self):
-        return _aiter(self._cfg["stderr_chunks"])
+        return _aiter(self._cfg["stderr_chunks"], block=self._rt.block_streams)
 
+    @_native
     async def wait(self):
         if self._cfg["wait_raises"] is not None:
             raise self._cfg["wait_raises"]
@@ -76,9 +120,29 @@ class _FakeBox:
         self._rt = rt
         self.name = name
 
+    @_native
     async def exec(self, command, args=None, env=None, tty=None,
                    user=None, timeout_secs=None, cwd=None):
-        self._rt.exec_calls.append({
+        rt = self._rt
+        if rt._warmup_pending:
+            # The first exec after create() is up()'s warm-up boot-probe: route
+            # it to a dedicated channel so its exit code never shares the mutable
+            # exec_config a test points at its own command, and its stdin close
+            # does not pollute stdin_log.
+            rt._warmup_pending = False
+            rt.warmup_calls.append({
+                "command": command,
+                "args": args,
+                "env": env,
+                "tty": tty,
+                "timeout_secs": timeout_secs,
+                "cwd": cwd,
+            })
+            if rt.warmup_raises is not None:
+                raise rt.warmup_raises
+            return _FakeExecution(rt, exit_code=rt.warmup_exit_code,
+                                  log_stdin=False)
+        rt.exec_calls.append({
             "command": command,
             "args": args,
             "env": env,
@@ -86,13 +150,14 @@ class _FakeBox:
             "timeout_secs": timeout_secs,
             "cwd": cwd,
         })
-        delay = self._rt.exec_config.get("delay") or 0.0
+        delay = rt.exec_config.get("delay") or 0.0
         if delay:
             await asyncio.sleep(delay)
-        if self._rt.exec_raises is not None:
-            raise self._rt.exec_raises
-        return _FakeExecution(self._rt)
+        if rt.exec_raises is not None:
+            raise rt.exec_raises
+        return _FakeExecution(rt)
 
+    @_native
     async def stop(self):
         self._rt.stops.append(self.name)
         if self._rt.stop_raises is not None:
@@ -114,6 +179,8 @@ class _FakeRuntime:
         self.stop_raises = None
         self.remove_raises = None
         self.create_raises = None
+        self.stdin_send_raises = None
+        self.block_streams = False
         self.list_info_result = []
         self.list_info_raises = None
         self.created = []
@@ -121,18 +188,28 @@ class _FakeRuntime:
         self.exec_calls = []
         self.stdin_log = []
         self.stops = []
+        # up()'s warm-up exec runs through its own channel so it never shares
+        # the mutable exec_config / stdin_log with a test's own command.
+        self.warmup_exit_code = 0
+        self.warmup_raises = None
+        self.warmup_calls = []
+        self._warmup_pending = False
 
+    @_native
     async def create(self, opts=None, name=None):
         if self.create_raises is not None:
             raise self.create_raises
         self.created.append((opts, name))
+        self._warmup_pending = True
         return _FakeBox(self, name)
 
+    @_native
     async def list_info(self):
         if self.list_info_raises is not None:
             raise self.list_info_raises
         return list(self.list_info_result)
 
+    @_native
     async def remove(self, id_or_name=None, force=False):
         self.removed.append((id_or_name, force))
         if self.remove_raises is not None:
@@ -444,6 +521,31 @@ def test_spawn_env_allowlist(fake_sdk, make_ws):
     assert "PATH" not in keys
 
 
+def test_stdin_failure_cancels_drains_and_leaves_no_tasks(fake_sdk, make_ws):
+    """A send_input failure must not strand drain tasks on the bridge loop.
+
+    Done When 4a (F10): send_input raises, so gather() re-raises while the two
+    drain tasks are still pending (blocked streams); the backend must cancel
+    and await them, so ``asyncio.all_tasks(loop)`` is empty after the call.
+    """
+    ws = make_ws()
+    ws.up()
+    loop = ws._bridge._loop
+
+    # Only after up()'s warm-up: block the drains and break stdin so the gather
+    # member raises while its siblings are genuinely still pending.
+    fake_sdk.rt.block_streams = True
+    fake_sdk.rt.stdin_send_raises = RuntimeError("broken pipe")
+
+    with pytest.raises(RuntimeError, match="broken pipe"):
+        ws.spawn(
+            ["sh", "-c", "echo hi"], stdin="prompt\n", timeout=10, env={}, cwd=None
+        )
+
+    assert asyncio.all_tasks(loop) == set()
+    ws.down()
+
+
 # --- constructor + factory validation (Done When 7) -------------------------
 
 
@@ -531,6 +633,78 @@ def test_get_absolute_rel_and_symlink_escapes_are_rejected(make_ws, tmp_path):
     (tmp_path / "drive" / "leak").symlink_to(outside)
     with pytest.raises(ValueError):
         ws.get("/workspace/leak")
+
+
+def test_get_reads_the_resolved_path_that_was_checked(make_ws, tmp_path, monkeypatch):
+    """get() must open the resolved path it checked, not the unresolved link.
+
+    Done When 4a (F9): a realpath hook makes the checked path's realpath differ
+    from the path a naive ``open(host_path)`` would read, and proves get()
+    reads the resolved file. The VM wrote ``link.txt`` -> ``decoy.txt`` into the
+    drive; the hook claims it resolves to ``real.txt``, so reading the checked
+    path must return ``real.txt``'s contents, never the decoy's.
+    """
+    drive = tmp_path / "drive"
+    drive.mkdir(parents=True, exist_ok=True)
+    real = drive / "real.txt"
+    decoy = drive / "decoy.txt"
+    link = drive / "link.txt"
+    real.write_text("RESOLVED\n", encoding="utf-8")
+    decoy.write_text("UNCHECKED-LINK-TARGET\n", encoding="utf-8")
+    link.symlink_to(decoy)
+
+    actual_realpath = os.path.realpath
+
+    def fake_realpath(path, *args, **kwargs):
+        if os.path.normpath(os.fspath(path)) == os.path.normpath(str(link)):
+            return actual_realpath(real, *args, **kwargs)
+        return actual_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", fake_realpath)
+
+    ws = make_ws()
+    got = ws.get("/workspace/link.txt")
+    assert got == "RESOLVED\n", got
+    assert got != "UNCHECKED-LINK-TARGET\n", got
+
+
+def test_get_refuses_a_symlink_swapped_in_after_the_check(
+    make_ws, tmp_path, monkeypatch
+):
+    """A symlink swapped in AFTER the realpath check must not be followed.
+
+    Done When 4a (F9): the VM can replace the checked, resolved leaf with a
+    symlink to a host file between the realpath check and the open. The hook
+    performs that swap and still returns the PRE-swap resolved path, so the
+    commonpath check passes — but the open must refuse the swapped-in symlink
+    rather than read the out-of-drive host file.
+    """
+    drive = tmp_path / "drive"
+    drive.mkdir(parents=True, exist_ok=True)
+    target = drive / "a.txt"
+    target.write_text("SAFE\n", encoding="utf-8")
+    outside = tmp_path / "host-secret.txt"
+    outside.write_text("HOST SECRET\n", encoding="utf-8")
+
+    actual_realpath = os.path.realpath
+    swapped = {"done": False}
+
+    def fake_realpath(path, *args, **kwargs):
+        result = actual_realpath(path, *args, **kwargs)
+        if (
+            not swapped["done"]
+            and os.path.normpath(os.fspath(path)) == os.path.normpath(str(target))
+        ):
+            swapped["done"] = True
+            target.unlink()
+            target.symlink_to(outside)
+        return result
+
+    monkeypatch.setattr(os.path, "realpath", fake_realpath)
+
+    ws = make_ws()
+    with pytest.raises((ValueError, OSError)):
+        ws.get("/workspace/a.txt")
 
 
 def test_get_outside_mount_uses_exec(fake_sdk, make_ws):
@@ -675,3 +849,76 @@ def test_smoke_script_exits_2_without_sdk(tmp_path):
     assert "boxlite" in combined.lower()
     assert "mini-ork[boxlite]" in combined
     assert "Traceback" not in combined
+
+
+# --- event-loop bridge + warm-up (kickoff bridge fix) -----------------------
+
+
+def test_bridge_invokes_factory_on_the_loop_thread():
+    """The bridge must invoke factory() ON its private loop thread.
+
+    BoxLite's native methods resolve ``asyncio.get_running_loop()`` at CALL
+    time, so a factory that does the same must be evaluated on the
+    ``mo-boxlite-loop`` thread — not in the caller's thread (the pre-fix bridge
+    evaluated ``factory()`` there and only handed the awaitable to
+    ``run_coroutine_threadsafe``, which is the "no running event loop" crash).
+    """
+    bridge = boxlite_backend._LoopThread()
+    seen = {}
+
+    def factory():
+        seen["thread"] = threading.current_thread().name
+        seen["loop"] = asyncio.get_running_loop()
+
+        async def coro():
+            return "bridge-value"
+
+        return coro()
+
+    try:
+        assert bridge.run(factory, timeout=10) == "bridge-value"
+    finally:
+        bridge.close()
+    assert seen.get("thread") == "mo-boxlite-loop", seen
+    assert isinstance(seen.get("loop"), asyncio.AbstractEventLoop), seen
+
+
+def test_up_boots_with_a_pyo3_shaped_sdk(fake_sdk, make_ws):
+    """up() then exec() then down() succeed against the pyo3-shaped fake.
+
+    Done When 1: the pre-fix bridge (``run_coroutine_threadsafe(factory(),
+    loop)``) evaluated ``factory()`` in the caller's thread, so the fake's
+    pyo3-shaped ``create()`` — which resolves ``get_running_loop()`` at call
+    time — raised ``RuntimeError("no running event loop")`` and this test
+    failed before the warm-up ran. The fixed bridge drives ``create()`` on the
+    loop thread, and up() records ``create`` followed by a warm-up exec of
+    ``true``.
+    """
+    ws = make_ws()
+    ws.up()
+
+    assert len(fake_sdk.rt.created) == 1
+    assert len(fake_sdk.rt.warmup_calls) == 1, (
+        f"up() must run one warm-up exec; warmups={fake_sdk.rt.warmup_calls}"
+    )
+    warmup = fake_sdk.rt.warmup_calls[0]
+    assert warmup["command"] == "true"
+    assert warmup["timeout_secs"] == 120.0
+
+    rc, _out = ws.exec("echo hi", cwd="/workspace", timeout=10)
+    assert rc == 0
+
+    ws.down()
+    assert ws.session_id() in fake_sdk.rt.stops
+
+
+def test_up_warmup_failure_removes_box_and_raises(fake_sdk, make_ws):
+    fake_sdk.rt.warmup_exit_code = 1
+    ws = make_ws()
+    with pytest.raises(RuntimeError) as excinfo:
+        ws.up()
+    assert ws.session_id() in str(excinfo.value)
+    assert any(
+        name == ws.session_id() and force is True
+        for name, force in fake_sdk.rt.removed
+    )

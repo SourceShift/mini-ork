@@ -99,8 +99,12 @@ def main() -> int:
     finally:
         ws.down()
 
-    # After down(), the box must be gone from list_info().
-    infos = asyncio.run(boxlite.Boxlite.default().list_info())
+    # After down(), the box must be gone from list_info(). The SDK's native
+    # async methods need a running loop at CALL time, so call it inside one.
+    async def _list_infos():
+        return await boxlite.Boxlite.default().list_info()
+
+    infos = asyncio.run(_list_infos())
     remaining = [b.name for b in infos if getattr(b, "name", None) == ws.session_id()]
     check("down() removes the box", not remaining, f"remaining={remaining}")
 
