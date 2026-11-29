@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Iterator
 
 __all__ = [
+    "append_answer_event",
     "get_entry",
     "put_entry",
     "read_store",
@@ -127,6 +128,39 @@ def set_cancel_requested(home: Path, task_id: str) -> bool:
         if entry is None:
             return False
         entry["cancel_requested"] = True
+        store[task_id] = entry
+        _write_atomic(
+            store_path(home), json.dumps(store, indent=2, sort_keys=True) + "\n"
+        )
+        return True
+
+
+def append_answer_event(home: Path, task_id: str, event: dict) -> bool:
+    """Append one continuation event to a task entry.
+
+    The event is reduced to exactly ``{"at", "questions"}`` — the answer *text*
+    is deliberately dropped (it already lives in the run's
+    ``profile-answers.json``), so the store never holds what a caller answered.
+    ``cancel_requested`` is preserved verbatim: a canceled task is terminal and
+    must not be resurrected by answering it.
+
+    Returns ``False`` when the task is unknown; otherwise ``True``.
+    """
+    if not isinstance(task_id, str) or not task_id:
+        return False
+    payload = {
+        "at": event.get("at"),
+        "questions": [str(qid) for qid in (event.get("questions") or [])],
+    }
+    with _write_lock(home):
+        store = read_store(home)
+        entry = store.get(task_id)
+        if entry is None:
+            return False
+        events = entry.get("answer_events")
+        events = list(events) if isinstance(events, list) else []
+        events.append(payload)
+        entry["answer_events"] = events
         store[task_id] = entry
         _write_atomic(
             store_path(home), json.dumps(store, indent=2, sort_keys=True) + "\n"

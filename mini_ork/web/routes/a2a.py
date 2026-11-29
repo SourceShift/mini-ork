@@ -16,9 +16,10 @@ Two rules govern the whole module:
 2. **The bearer token is never echoed.** Auth failures say only "unauthorized";
    the token itself is never placed in a response or a log line.
 
-The request seams — :func:`_launch`, :func:`_run_row`, :func:`_stop` and
-:func:`_client_is_local` — are module-level names so tests can monkeypatch them
-and exercise every path without launching a run.
+The request seams — :func:`_launch`, :func:`_run_row`, :func:`_stop`,
+:func:`_save_answers`, :func:`_resume` and :func:`_client_is_local` — are
+module-level names so tests can monkeypatch them and exercise every path
+without launching a run.
 """
 
 from __future__ import annotations
@@ -104,6 +105,24 @@ def _stop(home: Path, run_id: str) -> dict:
     from ..db import db_for
 
     return stop_run(Path(home), db_for(Path(home)), run_id)
+
+
+def _save_answers(home: Path, run_id: str, answers_by_text: dict[str, str]) -> dict:
+    """Store answers on the run's profile — the *same* path the board uses.
+
+    The map is keyed by question **text**: that is what the planner re-reads
+    when it re-dispatches, so an id here would answer a question never asked.
+    """
+    from ..control import save_answers
+
+    return save_answers(Path(home), run_id, answers_by_text)
+
+
+def _resume(home: Path, run_id: str) -> dict:
+    """Re-spawn a parked run — the *same* retry the board's ``retry`` verb uses."""
+    from mini_ork.cli import board_cmd
+
+    return board_cmd._act_retry(Path(home), run_id, ack_change=True)
 
 
 def _client_is_local(request: Request) -> bool:
@@ -251,6 +270,159 @@ def _done(run_id: str, entry: dict, row: dict | None, home: Path, version: str) 
     )
 
 
+def _invalid_params(message: str, pending: list[tuple[str, str]] | None = None):
+    """An -32602 carrying the pending ``{id, text}`` pairs in its ``data``."""
+    exc = protocol.ProtocolError(protocol.INVALID_PARAMS, message)
+    if pending is not None:
+        exc.data = {
+            "questions": [{"id": qid, "text": text} for qid, text in pending]
+        }
+    return exc
+
+
+def _metadata_answers(metadata: Any) -> dict | None:
+    """The ``answers`` object on a metadata block, if it is a non-empty dict."""
+    if not isinstance(metadata, dict):
+        return None
+    answers = metadata.get("answers")
+    if isinstance(answers, dict) and answers:
+        return answers
+    return None
+
+
+def _pending_questions(home: Path, run_id: str) -> list[tuple[str, str]]:
+    """The profile's unanswered questions as ``(q<N>, text)`` — exactly what
+    ``board_cmd._act_answer`` computes, so the two answer paths agree."""
+    from mini_ork.cli.plan import _question_text
+    from mini_ork.web.control import get_profile
+
+    profile = get_profile(home, run_id)
+    raw = profile.get("questions")
+    questions = [_question_text(q) for q in raw] if isinstance(raw, list) else []
+    answers = profile.get("answers")
+    answered = set(answers.keys()) if isinstance(answers, dict) else set()
+    return [
+        (f"q{index}", text)
+        for index, text in enumerate(questions, 1)
+        if text not in answered
+    ]
+
+
+def _continue_task(
+    home: Path,
+    check: apikeys.KeyCheck,
+    params: dict,
+    message: dict,
+    version: str,
+) -> dict:
+    """Answer the pending questions on an ``input_required`` task and resume it.
+
+    Saves through :func:`_save_answers` and resumes through :func:`_resume` — the
+    same save-and-retry path the board uses. Answer *text* is never logged and
+    never stored on the task entry; only the answered question ids are recorded.
+    """
+    run_id = message.get("taskId")
+    entry = _owned_entry(home, check, run_id)
+
+    row = _run_row(home, run_id)
+    profile = _read_profile(home, run_id)
+    state = protocol.task_state(row, profile, bool(entry.get("cancel_requested")))
+    if state != protocol.TASK_STATE_INPUT_REQUIRED:
+        raise protocol.ProtocolError(
+            protocol.UNSUPPORTED_OPERATION,
+            f"task {run_id} is not waiting for input (state {state})",
+        )
+
+    pending = _pending_questions(home, run_id)
+    answers_map = _metadata_answers(message.get("metadata")) or _metadata_answers(
+        params.get("metadata")
+    )
+
+    answers_by_text: dict[str, str] = {}
+    answered_ids: list[str] = []
+    if answers_map is not None:
+        by_id = {qid: text for qid, text in pending}
+        by_text = {text: qid for qid, text in pending}
+        resolved: dict[str, str] = {}
+        for key, value in answers_map.items():
+            if key in by_id:
+                qid = key
+            elif key in by_text:
+                qid = by_text[key]
+            else:
+                raise _invalid_params(
+                    f"Invalid Params: {key!r} is not a pending question", pending
+                )
+            if not isinstance(value, str) or not value.strip():
+                raise _invalid_params(
+                    f"Invalid Params: the answer for {qid} is empty", pending
+                )
+            resolved[qid] = value.strip()
+        for qid, text in pending:
+            if qid in resolved:
+                answers_by_text[text] = resolved[qid]
+                answered_ids.append(qid)
+    else:
+        joined = protocol.join_parts(message.get("parts"))
+        if not pending:
+            raise _invalid_params(
+                f"Invalid Params: task {run_id} has no pending questions", pending
+            )
+        if len(pending) > 1:
+            raise _invalid_params(
+                "Invalid Params: several questions are pending; pass "
+                "metadata.answers",
+                pending,
+            )
+        answer = joined.strip()
+        if not answer:
+            raise _invalid_params("Invalid Params: the answer is empty", pending)
+        qid, text = pending[0]
+        answers_by_text[text] = answer
+        answered_ids.append(qid)
+
+    try:
+        saved = _save_answers(home, run_id, answers_by_text)
+    except protocol.ProtocolError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — surface any save fault as -32603
+        logger.debug("a2a: save_answers raised: %s", exc)
+        raise protocol.ProtocolError(
+            protocol.INTERNAL_ERROR, f"save answers failed: {exc}"
+        ) from None
+    if isinstance(saved, dict) and saved.get("ok") is False:
+        raise protocol.ProtocolError(
+            protocol.INTERNAL_ERROR, str(saved.get("error") or "save answers failed")
+        )
+
+    try:
+        resumed = _resume(home, run_id)
+    except Exception as exc:  # noqa: BLE001 — surface any resume fault as -32603
+        logger.debug("a2a: resume raised: %s", exc)
+        raise protocol.ProtocolError(
+            protocol.INTERNAL_ERROR, f"resume failed: {exc}"
+        ) from None
+    if not isinstance(resumed, dict) or not resumed.get("ok"):
+        detail = resumed.get("error") if isinstance(resumed, dict) else None
+        raise protocol.ProtocolError(
+            protocol.INTERNAL_ERROR, str(detail or "resume failed")
+        )
+
+    store.append_answer_event(
+        home, run_id, {"at": protocol.now_iso(), "questions": answered_ids}
+    )
+
+    return protocol.build_task(
+        run_id=run_id,
+        context_id=str(entry.get("context_id") or run_id),
+        state=protocol.TASK_STATE_WORKING,
+        row=row,
+        profile=profile,
+        recipe=entry.get("skill"),
+        version=version,
+    )
+
+
 def _handle_send(
     home: Path,
     cfg: config_mod.A2AConfig,
@@ -264,11 +436,8 @@ def _handle_send(
             protocol.INVALID_PARAMS, "Invalid Params: message is required"
         )
     if message.get("taskId"):
-        raise protocol.ProtocolError(
-            protocol.UNSUPPORTED_OPERATION,
-            "continuing a task is not supported; send a new message with the "
-            "answers included",
-        )
+        task = _continue_task(home, check, params, message, version)
+        return {"task": task} if version == "1.0" else task
 
     skill = _pick_skill(params, message, cfg)
     _check_scope(check, skill)
@@ -470,7 +639,11 @@ async def jsonrpc(request: Request) -> JSONResponse:
         else:
             result = _handle_cancel(home, check, params, version)
     except protocol.ProtocolError as exc:
-        return JSONResponse(protocol.error_envelope(rpc_id, exc.code, exc.message))
+        envelope = protocol.error_envelope(rpc_id, exc.code, exc.message)
+        data = getattr(exc, "data", None)
+        if data is not None:
+            envelope["error"]["data"] = data
+        return JSONResponse(envelope)
     except _ScopeDenied:
         return _error(403, "the API key is not scoped for this recipe")
 

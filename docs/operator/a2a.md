@@ -128,14 +128,45 @@ An `A2A-Version` request header other than `1.0` or `0.3` is rejected with
 | `not_needed` / `superseded` | `canceled` |
 
 A `needs_answers` run carries the planner's questions in `status.message`;
-answer them by sending a **new** `SendMessage` with the answers included
-(continuing an existing task via `params.message.taskId` is not supported and
-returns `-32004`).
+answer them on the same task — see [Continuing a task](#continuing-a-task).
 
 A `completed` / `failed` task carries one `run-summary` artifact: a data part
 (`run_id`, `recipe`, `status`, `verdict`, `cost_usd`, `duration_ms`,
 `artifact_hash`) and a one-line text summary. Neither contains a filesystem
 path.
+
+## Continuing a task
+
+When a `needs_answers` run is reported as `input-required`, send a `SendMessage`
+(alias `message/send`) that carries the task id in `params.message.taskId` and
+the answers. The task must belong to the calling key; a foreign or unknown id is
+`-32001`. The run is resumed in place, keeps its original `contextId` (a
+`contextId` sent on a continuation is ignored), and the task comes back in state
+`working`.
+
+**One question pending** — the joined text of the message parts answers it:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "SendMessage",
+ "params": {"message": {"taskId": "run-abc", "parts": [{"text": "py311, be terse"}]}}}
+```
+
+**Several questions pending** — pass a map, either `params.metadata.answers` or
+`params.message.metadata.answers`. Each key is a question's exact text or its
+1-based id `q<N>`; each value is that question's answer:
+
+```json
+{"message": {"taskId": "run-abc", "parts": []},
+ "metadata": {"answers": {"q1": "py311", "q2": "the repo root"}}}
+```
+
+Plain text while several questions are pending is refused (`-32602`) with the
+pending `{id, text}` pairs in the error's `data` — it never guesses. A map key
+that names no pending question, or a blank answer, is also `-32602`. A task in
+any other state (working, completed, failed, canceled) is `-32004`, naming the
+state. A resume failure is `-32603`: the answers were already saved, so the
+caller may retry. Answer text is never written to the A2A task store; only the
+answered question ids and a timestamp are recorded.
 
 ## Tiers
 
@@ -178,8 +209,6 @@ not change any call site.
 * **Streaming** — `SendStreamingMessage` / `message/stream` return `-32004`.
   Use `SendMessage` then poll `GetTask`.
 * **Push notifications** — no `tasks/pushNotificationConfig/*`; poll instead.
-* **Continuing a task** — you cannot append to a run; send a new message with
-  the answers or the follow-up included.
 * **Calling external A2A agents from a recipe** — mini-ork is an A2A *server*
   here, not a client.
 

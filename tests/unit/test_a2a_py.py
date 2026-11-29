@@ -405,12 +405,12 @@ def test_kickoff_over_limit_invalid_params(a2a, home, key):
 
 
 def test_task_id_rejected(a2a, key):
+    # A taskId now continues an existing task. This fixture has no store entry
+    # for "run-1", so the continuation is answered TaskNotFound — never a launch.
     token, _ = key
     resp = _send_text(a2a, token, task_id="run-1", metadata={"skill": "code-fix"})
     err = _error(resp)
-    assert err["code"] == -32004
-    assert "continuing a task is not supported" in err["message"]
-    assert "send a new message with the answers included" in err["message"]
+    assert err["code"] == -32001
     assert a2a.state["launch"] == []
 
 
