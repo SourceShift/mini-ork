@@ -52,6 +52,15 @@ class _Spy:
         if name in self._iattrs:
             return _Spy(self._iattrs[name], f"{self._path}.{name}",
                         self._responder, self._calls, unbound=True)
+        if self._unbound and isinstance(
+                inspect.getattr_static(self._target, name, None), property):
+            # A property on the real class (Tenki's ``Sandbox.info``): an instance
+            # returns its VALUE, so answer through the responder instead of
+            # wrapping the descriptor. Calling it, as a method, then fails exactly
+            # like the real SDK does.
+            path = f"{self._path}.{name}"
+            self._calls.append(path)
+            return self._responder(path, (), {})
         val = getattr(self._target, name)  # AttributeError on a wrong path
         path = f"{self._path}.{name}"
         if callable(val) and not inspect.isclass(val):
