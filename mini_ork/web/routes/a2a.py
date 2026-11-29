@@ -27,11 +27,14 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from mini_ork import apikeys
 from mini_ork.a2a import card as card_mod
@@ -44,14 +47,27 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["a2a"])
 
+#: Time seams. ``_stream_task`` reads the clock and pauses only through these
+#: names, so tests monkeypatch them for an instant virtual clock and the
+#: generator never sleeps for real.
+_sleep = time.sleep
+_monotonic = time.monotonic
+
+#: An SSE comment line keeps proxies from cutting an idle stream.
+_KEEPALIVE_SECONDS = 15.0
+
 _V1_METHODS = {
     "SendMessage": ("send", "1.0"),
+    "SendStreamingMessage": ("send_stream", "1.0"),
     "GetTask": ("get", "1.0"),
+    "SubscribeToTask": ("subscribe", "1.0"),
     "CancelTask": ("cancel", "1.0"),
 }
 _V03_METHODS = {
     "message/send": ("send", "0.3"),
+    "message/stream": ("send_stream", "0.3"),
     "tasks/get": ("get", "0.3"),
+    "tasks/resubscribe": ("subscribe", "0.3"),
     "tasks/cancel": ("cancel", "0.3"),
 }
 #: Methods that are real A2A operations mini-ork has not implemented. They are
@@ -59,9 +75,6 @@ _V03_METHODS = {
 #: "you invented a method".
 _UNSUPPORTED_METHODS = frozenset(
     {
-        "SendStreamingMessage",
-        "message/stream",
-        "tasks/resubscribe",
         "tasks/pushNotificationConfig/set",
         "tasks/pushNotificationConfig/get",
         "tasks/pushNotificationConfig/list",
@@ -69,6 +82,18 @@ _UNSUPPORTED_METHODS = frozenset(
     }
 )
 _ACCEPTED_VERSIONS = frozenset({"1.0", "0.3"})
+
+#: States after which the event generator stops: a terminal state, plus
+#: ``input_required`` where the caller must answer on a new request.
+_STREAM_STOP_STATES = frozenset(
+    {
+        protocol.TASK_STATE_COMPLETED,
+        protocol.TASK_STATE_FAILED,
+        protocol.TASK_STATE_CANCELED,
+        protocol.TASK_STATE_REJECTED,
+        protocol.TASK_STATE_INPUT_REQUIRED,
+    }
+)
 
 
 class _ScopeDenied(Exception):
@@ -89,8 +114,8 @@ def _run_row(home: Path, run_id: str) -> dict | None:
 
     try:
         return db_for(Path(home)).row(
-            "SELECT id, status, verdict, cost_usd, duration_ms, artifact_hash "
-            "FROM task_runs WHERE id = ?",
+            "SELECT id, status, verdict, cost_usd, duration_ms, artifact_hash, "
+            "updated_at FROM task_runs WHERE id = ?",
             (run_id,),
         )
     except (FileNotFoundError, OSError, sqlite3.DatabaseError) as exc:
@@ -255,10 +280,21 @@ def _owned_entry(home: Path, check: apikeys.KeyCheck, run_id: str) -> dict:
     return entry
 
 
+def _task_state(entry: dict, row: dict | None, profile: dict | None) -> str:
+    """The one state computation shared by GetTask, the SSE stream and later
+    push: the row + profile + cancel flag, plus the post-continuation race (a
+    newer answer event than the stale row's ``updated_at`` reads ``working``)."""
+    return protocol.task_state(
+        row,
+        profile,
+        bool(entry.get("cancel_requested")),
+        protocol.newest_answer_at(entry),
+    )
+
+
 def _done(run_id: str, entry: dict, row: dict | None, home: Path, version: str) -> dict:
-    cancel_requested = bool(entry.get("cancel_requested"))
     profile = _read_profile(home, run_id)
-    state = protocol.task_state(row, profile, cancel_requested)
+    state = _task_state(entry, row, profile)
     return protocol.build_task(
         run_id=run_id,
         context_id=str(entry.get("context_id") or run_id),
@@ -326,7 +362,7 @@ def _continue_task(
 
     row = _run_row(home, run_id)
     profile = _read_profile(home, run_id)
-    state = protocol.task_state(row, profile, bool(entry.get("cancel_requested")))
+    state = _task_state(entry, row, profile)
     if state != protocol.TASK_STATE_INPUT_REQUIRED:
         raise protocol.ProtocolError(
             protocol.UNSUPPORTED_OPERATION,
@@ -423,13 +459,30 @@ def _continue_task(
     )
 
 
-def _handle_send(
+@dataclass
+class _SendStart:
+    """The result of the shared send path: the launched or resumed task and the
+    store entry both the HTTP and the streaming response build on."""
+
+    run_id: str
+    entry: dict
+    result: dict
+
+
+def _prepare_send(
     home: Path,
     cfg: config_mod.A2AConfig,
     check: apikeys.KeyCheck,
     params: dict,
     version: str,
-) -> dict:
+) -> _SendStart:
+    """Validate, authorize, launch (or resume) and record one SendMessage.
+
+    ``SendMessage`` and ``SendStreamingMessage`` share this path so validation,
+    scope and store behaviour cannot drift between them. Every failure here
+    happens *before* any stream exists, so the route answers it as a plain
+    JSON-RPC error.
+    """
     message = params.get("message")
     if not isinstance(message, dict):
         raise protocol.ProtocolError(
@@ -437,7 +490,10 @@ def _handle_send(
         )
     if message.get("taskId"):
         task = _continue_task(home, check, params, message, version)
-        return {"task": task} if version == "1.0" else task
+        run_id = str(message.get("taskId"))
+        entry = store.get_entry(home, run_id) or {}
+        result = {"task": task} if version == "1.0" else task
+        return _SendStart(run_id=run_id, entry=entry, result=result)
 
     skill = _pick_skill(params, message, cfg)
     _check_scope(check, skill)
@@ -473,17 +529,14 @@ def _handle_send(
 
     raw_context = message.get("contextId")
     context_id = raw_context if isinstance(raw_context, str) and raw_context else run_id
-    store.put_entry(
-        home,
-        run_id,
-        {
-            "key_id": check.key_id,
-            "context_id": context_id,
-            "skill": skill,
-            "created_at": protocol.now_iso(),
-            "cancel_requested": False,
-        },
-    )
+    entry = {
+        "key_id": check.key_id,
+        "context_id": context_id,
+        "skill": skill,
+        "created_at": protocol.now_iso(),
+        "cancel_requested": False,
+    }
+    store.put_entry(home, run_id, entry)
 
     task = protocol.build_task(
         run_id=run_id,
@@ -494,7 +547,18 @@ def _handle_send(
         recipe=skill,
         version=version,
     )
-    return {"task": task} if version == "1.0" else task
+    result = {"task": task} if version == "1.0" else task
+    return _SendStart(run_id=run_id, entry=entry, result=result)
+
+
+def _handle_send(
+    home: Path,
+    cfg: config_mod.A2AConfig,
+    check: apikeys.KeyCheck,
+    params: dict,
+    version: str,
+) -> dict:
+    return _prepare_send(home, cfg, check, params, version).result
 
 
 def _run_id_from(params: dict) -> str:
@@ -521,7 +585,7 @@ def _handle_cancel(
     entry = _owned_entry(home, check, run_id)
     row = _run_row(home, run_id)
     profile = _read_profile(home, run_id)
-    state = protocol.task_state(row, profile, bool(entry.get("cancel_requested")))
+    state = _task_state(entry, row, profile)
     if protocol.is_terminal_state(state):
         raise protocol.ProtocolError(
             protocol.TASK_NOT_CANCELABLE,
@@ -547,7 +611,9 @@ def _handle_cancel(
     task = protocol.build_task(
         run_id=run_id,
         context_id=str(entry.get("context_id") or run_id),
-        state=protocol.task_state(row, profile, True),
+        state=protocol.task_state(
+            row, profile, True, protocol.newest_answer_at(entry)
+        ),
         row=row,
         profile=profile,
         recipe=entry.get("skill"),
@@ -556,8 +622,191 @@ def _handle_cancel(
     return task
 
 
-@router.post("/a2a")
-async def jsonrpc(request: Request) -> JSONResponse:
+# ── Server-Sent Events streaming ─────────────────────────────────────────────
+
+
+def _sse_frame(payload: dict) -> str:
+    """One SSE data frame: a single JSON-RPC envelope on one ``data:`` line."""
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _task_result(task: dict, version: str) -> dict:
+    """The first streaming event's result: ``{"task": ...}`` for v1.0, the Task
+    itself (with ``kind: "task"``) for v0.3 — matching the non-streaming send."""
+    return {"task": task} if version == "1.0" else task
+
+
+def _status_signature(state: str, profile: dict | None, version: str) -> tuple:
+    """What a status change is detected on: the state and the status message.
+
+    The status timestamp is deliberately excluded — it changes on every poll
+    and must not turn an unchanged state into a duplicate event.
+    """
+    message = protocol.build_status(state, profile, version).get("message")
+    return (state, json.dumps(message, sort_keys=True) if message else None)
+
+
+def _stream_response(events: Iterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _stream_task(
+    home: Path,
+    run_id: str,
+    entry: dict,
+    version: str,
+    request_id: Any,
+    cfg: config_mod.A2AConfig,
+) -> Iterator[str]:
+    """Yield one SSE frame per A2A event for ``run_id`` until it stops.
+
+    The first event is the task's current state. Each poll re-reads the row,
+    the profile and the store entry through the seams, so no store lock and no
+    DB connection is held across a pause. A terminal task (a resubscribe to a
+    finished run) yields one -32004 error event and closes. ``_monotonic`` and
+    ``_sleep`` are module seams, so tests drive an instant virtual clock.
+    """
+    poll_seconds = max(1, int(cfg.stream_poll_seconds))
+    max_seconds = int(cfg.max_stream_seconds)
+    recipe = entry.get("skill")
+    context_id = str(entry.get("context_id") or run_id)
+
+    row = _run_row(home, run_id)
+    profile = _read_profile(home, run_id)
+    entry = store.get_entry(home, run_id) or entry
+    state = _task_state(entry, row, profile)
+
+    if protocol.is_terminal_state(state):
+        yield _sse_frame(
+            protocol.error_envelope(
+                request_id,
+                protocol.UNSUPPORTED_OPERATION,
+                f"UnsupportedOperation: task {run_id} has already finished",
+            )
+        )
+        return
+
+    task = protocol.build_task(
+        run_id=run_id,
+        context_id=context_id,
+        state=state,
+        row=row,
+        profile=profile,
+        recipe=recipe,
+        version=version,
+    )
+    yield _sse_frame(
+        protocol.result_envelope(request_id, _task_result(task, version))
+    )
+
+    last_output = _monotonic()
+    started = last_output
+    if state in _STREAM_STOP_STATES:
+        # input-required at entry: the caller answers on a new request.
+        return
+
+    last_sig = _status_signature(state, profile, version)
+    last_state = state
+    last_profile = profile
+
+    while True:
+        _sleep(poll_seconds)
+        now = _monotonic()
+        if now - started >= max_seconds:
+            # Cutoff: one last update of the current state, non-final, so the
+            # caller can resubscribe and keep following the run.
+            update = protocol.build_status_update(
+                task_id=run_id,
+                context_id=context_id,
+                state=last_state,
+                profile=last_profile,
+                version=version,
+                final=False,
+            )
+            yield _sse_frame(protocol.result_envelope(request_id, update))
+            return
+        if now - last_output >= _KEEPALIVE_SECONDS:
+            yield ": keepalive\n\n"
+            last_output = now
+
+        row = _run_row(home, run_id)
+        profile = _read_profile(home, run_id)
+        entry = store.get_entry(home, run_id) or entry
+        state = _task_state(entry, row, profile)
+        sig = _status_signature(state, profile, version)
+        if sig == last_sig:
+            continue
+
+        # The run-summary artifact precedes the final status on completion.
+        if (
+            state in (protocol.TASK_STATE_COMPLETED, protocol.TASK_STATE_FAILED)
+            and row is not None
+        ):
+            artifact = protocol.build_artifact_update(
+                task_id=run_id,
+                context_id=context_id,
+                row=row,
+                recipe=recipe,
+                run_id=run_id,
+                version=version,
+            )
+            yield _sse_frame(protocol.result_envelope(request_id, artifact))
+
+        final = state in _STREAM_STOP_STATES
+        update = protocol.build_status_update(
+            task_id=run_id,
+            context_id=context_id,
+            state=state,
+            profile=profile,
+            version=version,
+            final=final,
+        )
+        yield _sse_frame(protocol.result_envelope(request_id, update))
+        last_output = _monotonic()
+        last_sig = sig
+        last_state = state
+        last_profile = profile
+        if final:
+            return
+
+
+def _handle_send_streaming(
+    home: Path,
+    cfg: config_mod.A2AConfig,
+    check: apikeys.KeyCheck,
+    params: dict,
+    version: str,
+    request_id: Any,
+) -> StreamingResponse:
+    """Start a task and stream its progress — the shared send path, then SSE."""
+    start = _prepare_send(home, cfg, check, params, version)
+    return _stream_response(
+        _stream_task(home, start.run_id, start.entry, version, request_id, cfg)
+    )
+
+
+def _handle_subscribe(
+    home: Path,
+    cfg: config_mod.A2AConfig,
+    check: apikeys.KeyCheck,
+    params: dict,
+    version: str,
+    request_id: Any,
+) -> StreamingResponse:
+    """Re-attach to an existing task, ownership checked as GetTask does."""
+    run_id = _run_id_from(params)
+    entry = _owned_entry(home, check, run_id)
+    return _stream_response(
+        _stream_task(home, run_id, entry, version, request_id, cfg)
+    )
+
+
+@router.post("/a2a", response_model=None)
+async def jsonrpc(request: Request) -> JSONResponse | StreamingResponse:
     cfg, error = _resolve_config()
     if error is not None:
         return error
@@ -632,6 +881,12 @@ async def jsonrpc(request: Request) -> JSONResponse:
         )
 
     try:
+        if kind == "send_stream":
+            return _handle_send_streaming(
+                home, cfg, check, params, version, rpc_id
+            )
+        if kind == "subscribe":
+            return _handle_subscribe(home, cfg, check, params, version, rpc_id)
         if kind == "send":
             result = _handle_send(home, cfg, check, params, version)
         elif kind == "get":

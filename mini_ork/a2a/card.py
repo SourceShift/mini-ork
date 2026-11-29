@@ -77,7 +77,7 @@ def build_agent_card(
             }
         ],
         "version": __version__,
-        "capabilities": {"streaming": False, "pushNotifications": False},
+        "capabilities": {"streaming": True, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["application/json", "text/plain"],
         "skills": [_skill_entry(skill_id, home) for skill_id in config.skills],

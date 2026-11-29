@@ -22,6 +22,8 @@ tier: simple            # simple | secure
 skills: [code-fix]      # recipe ids exposed as A2A skills
 public_url: null        # secure tier: required, https://…
 max_kickoff_bytes: 65536
+stream_poll_seconds: 2  # how often an SSE stream re-reads the run state
+max_stream_seconds: 3600 # longest one stream stays open before it pauses
 ```
 
 The file is read on every request, so a change takes effect without a restart.
@@ -104,13 +106,58 @@ not leaked.
 `CancelTask` on a live run asks the dispatcher to stop cleanly and returns the
 task in its current state. A finished run gets `-32002`.
 
+### Streaming
+
+Instead of polling `GetTask`, a caller can keep one connection open and let
+the server push each change. The card advertises `capabilities.streaming: true`.
+
+* **`SendStreamingMessage`** (v0.3 `message/stream`) starts a task exactly as
+  `SendMessage` does — same auth, scope, validation and launch — and then
+  returns `200` with `Content-Type: text/event-stream`.
+* **`SubscribeToTask`** (v0.3 `tasks/resubscribe`) re-attaches to an existing
+  owned task; ownership is checked as `GetTask` does (`-32001` for a foreign or
+  missing id).
+
+Each event is one JSON-RPC response object on one `data: <json>` line,
+terminated by a blank line, carrying the request's `id`:
+
+```
+data: {"jsonrpc":"2.0","id":1,"result":{"statusUpdate":{…}}}
+
+```
+
+The events, in order:
+
+1. the task in its current state — `result.task` in v1.0, the Task itself with
+   `kind: "task"` in v0.3;
+2. a status update on every state or status-message change — v1.0
+   `{"statusUpdate": {taskId, contextId, status}}`, v0.3
+   `{"kind": "status-update", taskId, contextId, status, final}`;
+3. on `completed` / `failed`, an artifact update carrying the `run-summary`
+   artifact before the final status — v1.0
+   `{"artifactUpdate": {taskId, contextId, artifact, index: 0}}`, v0.3
+   `{"kind": "artifact-update", taskId, contextId, artifact, lastChunk: true}`.
+
+The stream ends after `completed`, `failed`, `canceled`, `rejected` or
+`input-required`; in v0.3 the last status update carries `final: true`. A
+resubscribe to an already-terminal task gets one `-32004` error event and
+closes. Errors found before the stream starts (auth, scope, bad params,
+version, config) are ordinary `application/json` JSON-RPC errors, not SSE.
+
+The server re-reads the run state every `stream_poll_seconds` and holds no
+lock between polls; a silent stream carries a `: keepalive` comment every 15
+seconds so proxies do not cut it. After `max_stream_seconds` the stream ends
+with a **non-final** status update of the current state — `final: false` in
+v0.3 — and the caller can `SubscribeToTask` to keep following the run.
+
 ### v0.3 clients
 
-Use the aliases `message/send`, `tasks/get` and `tasks/cancel`. In v0.3 the
-result is the Task itself (`kind: "task"`), states are lower-case
-(`submitted`, `working`, `input-required`, `completed`, `failed`, `canceled`),
-and parts carry `kind: "text"` / `kind: "data"`. The dialect is selected by the
-alias the caller uses.
+Use the aliases `message/send`, `tasks/get` and `tasks/cancel` (and
+`message/stream`, `tasks/resubscribe` for streaming). In v0.3 the result is
+the Task itself (`kind: "task"`), states are lower-case (`submitted`,
+`working`, `input-required`, `completed`, `failed`, `canceled`), and parts
+carry `kind: "text"` / `kind: "data"`. The dialect is selected by the alias the
+caller uses.
 
 An `A2A-Version` request header other than `1.0` or `0.3` is rejected with
 `-32009`.
@@ -206,9 +253,8 @@ not change any call site.
 
 ## Not supported yet
 
-* **Streaming** — `SendStreamingMessage` / `message/stream` return `-32004`.
-  Use `SendMessage` then poll `GetTask`.
-* **Push notifications** — no `tasks/pushNotificationConfig/*`; poll instead.
+* **Push notifications** — no `tasks/pushNotificationConfig/*`; use
+  `SubscribeToTask` or poll `GetTask` instead.
 * **Calling external A2A agents from a recipe** — mini-ork is an A2A *server*
   here, not a client.
 

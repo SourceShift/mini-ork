@@ -129,7 +129,65 @@ def join_parts(parts: Any) -> str:
 # ── state mapping ────────────────────────────────────────────────────────────
 
 
-def task_state(row: dict | None, profile: dict | None, cancel_requested: bool) -> str:
+def _parse_iso_unix(text: Any) -> float | None:
+    """An ISO-8601 timestamp as unix seconds, or ``None`` if unparseable."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    raw = text.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.timestamp()
+
+
+def newest_answer_at(entry: dict | None) -> str | None:
+    """The newest ``answer_events[-1].at`` ISO timestamp on a task entry.
+
+    A continuation records one ``{"at", "questions"}`` event per answered
+    round; only the timestamp matters for the race mapping below. Missing or
+    malformed entries are simply "no continuation", never an error.
+    """
+    if not isinstance(entry, dict):
+        return None
+    events = entry.get("answer_events")
+    if not isinstance(events, list):
+        return None
+    for event in reversed(events):
+        if isinstance(event, dict) and event.get("at"):
+            return event["at"]
+    return None
+
+
+def _resumed_after_failure(row: dict, answer_at: str | None) -> bool:
+    """Whether a continued task has outrun its still-stale failed row.
+
+    A continuation appends an ``answer_event`` and flips the profile to
+    ``ready`` before the re-spawned run updates ``task_runs``. Until that write
+    the row still says ``failed``/``rolled_back``; the state must read
+    ``working`` so GetTask, the SSE stream and push all agree.
+    """
+    if not answer_at:
+        return False
+    answer_unix = _parse_iso_unix(answer_at)
+    if answer_unix is None:
+        return False
+    updated_at = row.get("updated_at")
+    if isinstance(updated_at, bool) or not isinstance(updated_at, (int, float)):
+        return False
+    return answer_unix > float(updated_at)
+
+
+def task_state(
+    row: dict | None,
+    profile: dict | None,
+    cancel_requested: bool,
+    answer_at: str | None = None,
+) -> str:
     """Map a run row + profile + cancel flag to a v1.0 task state.
 
     ``row`` is what ``_run_row`` returns (or ``None`` before the run's first DB
@@ -137,6 +195,11 @@ def task_state(row: dict | None, profile: dict | None, cancel_requested: bool) -
     a ``needs_answers`` failure is ``input_required`` (not ``failed``) so the
     caller is invited to answer; ``cancel_requested`` turns a later failure into
     ``canceled``; ``not_needed``/``superseded`` are cancellations, not defects.
+
+    ``answer_at`` is the newest continuation timestamp from the task entry. A
+    failed/rolled_back row whose ``updated_at`` predates it, with the profile no
+    longer ``needs_answers``, is the resumed run not having written its row yet
+    — it reads ``working``, not ``failed``.
     """
     if not row:
         return TASK_STATE_SUBMITTED
@@ -150,6 +213,8 @@ def task_state(row: dict | None, profile: dict | None, cancel_requested: bool) -
             return TASK_STATE_INPUT_REQUIRED
         if cancel_requested:
             return TASK_STATE_CANCELED
+        if _resumed_after_failure(row, answer_at):
+            return TASK_STATE_WORKING
         return TASK_STATE_FAILED
     if status in ("not_needed", "superseded"):
         return TASK_STATE_CANCELED
@@ -250,6 +315,30 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def build_status(
+    state: str,
+    profile: dict | None,
+    version: str,
+    *,
+    timestamp: str | None = None,
+) -> dict:
+    """One A2A ``TaskStatus`` object in the requested dialect.
+
+    ``state`` is always the v1.0 enum. ``input_required`` carries the planner's
+    questions as an agent message. Shared by the task object and the streaming
+    status-update events so both read identically.
+    """
+    status: dict[str, Any] = {
+        "state": state_for_version(state, version),
+        "timestamp": timestamp or now_iso(),
+    }
+    if state == TASK_STATE_INPUT_REQUIRED:
+        questions = _questions(profile)
+        if questions:
+            status["message"] = _status_message(questions, version)
+    return status
+
+
 def build_task(
     *,
     run_id: str,
@@ -266,14 +355,7 @@ def build_task(
     ``input_required`` carries the planner's questions as an agent message, and
     ``completed``/``failed`` carry the run-summary artifact.
     """
-    status: dict[str, Any] = {
-        "state": state_for_version(state, version),
-        "timestamp": now_iso(),
-    }
-    if state == TASK_STATE_INPUT_REQUIRED:
-        questions = _questions(profile)
-        if questions:
-            status["message"] = _status_message(questions, version)
+    status = build_status(state, profile, version)
 
     task: dict[str, Any] = {
         "id": run_id,
@@ -285,3 +367,73 @@ def build_task(
     if version != "1.0":
         task["kind"] = "task"
     return task
+
+
+# ── streaming event payloads ─────────────────────────────────────────────────
+
+
+def build_status_update(
+    *,
+    task_id: str,
+    context_id: str,
+    state: str,
+    profile: dict | None,
+    version: str,
+    final: bool,
+) -> dict:
+    """A status-change event result.
+
+    v1.0 wraps the update in ``{"statusUpdate": {taskId, contextId, status}}``;
+    v0.3 carries the fields flat with ``kind: "status-update"`` and a ``final``
+    flag that is true only when this update ends the stream.
+    """
+    status = build_status(state, profile, version)
+    if version == "1.0":
+        return {
+            "statusUpdate": {
+                "taskId": task_id,
+                "contextId": context_id,
+                "status": status,
+            }
+        }
+    return {
+        "kind": "status-update",
+        "taskId": task_id,
+        "contextId": context_id,
+        "status": status,
+        "final": bool(final),
+    }
+
+
+def build_artifact_update(
+    *,
+    task_id: str,
+    context_id: str,
+    row: dict,
+    recipe: str | None,
+    run_id: str,
+    version: str,
+) -> dict:
+    """An artifact event carrying the run-summary.
+
+    v1.0 uses ``{"artifactUpdate": {taskId, contextId, artifact, index: 0}}``;
+    v0.3 uses ``kind: "artifact-update"`` with ``lastChunk: true`` because a
+    run-summary artifact is emitted whole in one chunk.
+    """
+    artifact = build_run_summary(row, recipe, run_id, version)
+    if version == "1.0":
+        return {
+            "artifactUpdate": {
+                "taskId": task_id,
+                "contextId": context_id,
+                "artifact": artifact,
+                "index": 0,
+            }
+        }
+    return {
+        "kind": "artifact-update",
+        "taskId": task_id,
+        "contextId": context_id,
+        "artifact": artifact,
+        "lastChunk": True,
+    }

@@ -256,7 +256,7 @@ def test_card_skill_is_catalog_recipe(a2a, home):
 
 def test_card_capabilities_and_interface(a2a):
     card = a2a.client.get("/.well-known/agent-card.json").json()
-    assert card["capabilities"] == {"streaming": False, "pushNotifications": False}
+    assert card["capabilities"] == {"streaming": True, "pushNotifications": False}
     entry = card["supportedInterfaces"][0]
     assert entry["protocolBinding"] == "JSONRPC"
     assert entry["protocolVersion"] == "1.0"
@@ -612,11 +612,22 @@ def test_file_part_content_type_error(a2a, key):
     assert _error(resp)["code"] == -32005
 
 
-def test_streaming_unsupported_error(a2a, key):
+def test_send_streaming_returns_event_stream(a2a, key, monkeypatch):
+    # Streaming is supported now: SendStreamingMessage answers text/event-stream.
+    # The row script goes none -> published so the stream terminates at once,
+    # and the sleep seam is neutralised so the test never waits a poll interval.
     token, _ = key
+    rows = iter([None, _row("run-1", "published")])
+    monkeypatch.setattr(
+        a2a.routes, "_run_row", lambda h, rid: next(rows, _row(rid, "published"))
+    )
+    monkeypatch.setattr(a2a.routes, "_sleep", lambda seconds: None)
     resp = _send_text(a2a, token, method="SendStreamingMessage",
                       metadata={"skill": "code-fix"})
-    assert _error(resp)["code"] == -32004
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert any(line.startswith("data:") for line in resp.text.splitlines())
+    assert "TASK_STATE_COMPLETED" in resp.text
 
 
 def test_unknown_method_error(a2a, key):

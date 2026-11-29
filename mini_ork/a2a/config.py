@@ -26,8 +26,19 @@ from mini_ork import apikeys, recipes_catalog
 __all__ = ["A2AConfig", "A2AConfigError", "load_config"]
 
 _DEFAULT_MAX_KICKOFF_BYTES = 65536
+_DEFAULT_STREAM_POLL_SECONDS = 2
+_DEFAULT_MAX_STREAM_SECONDS = 3600
+_MAX_STREAM_SECONDS_CEILING = 86400
 _ALLOWED_KEYS = frozenset(
-    {"enabled", "tier", "skills", "public_url", "max_kickoff_bytes"}
+    {
+        "enabled",
+        "tier",
+        "skills",
+        "public_url",
+        "max_kickoff_bytes",
+        "stream_poll_seconds",
+        "max_stream_seconds",
+    }
 )
 _TIERS = ("simple", "secure")
 
@@ -45,6 +56,8 @@ class A2AConfig:
     skills: tuple[str, ...]
     public_url: str | None
     max_kickoff_bytes: int
+    stream_poll_seconds: int = _DEFAULT_STREAM_POLL_SECONDS
+    max_stream_seconds: int = _DEFAULT_MAX_STREAM_SECONDS
 
 
 def _config_path(home: Path) -> Path:
@@ -58,6 +71,8 @@ def _disabled() -> A2AConfig:
         skills=(),
         public_url=None,
         max_kickoff_bytes=_DEFAULT_MAX_KICKOFF_BYTES,
+        stream_poll_seconds=_DEFAULT_STREAM_POLL_SECONDS,
+        max_stream_seconds=_DEFAULT_MAX_STREAM_SECONDS,
     )
 
 
@@ -92,7 +107,8 @@ def load_config(home: Path) -> A2AConfig:
     if unknown:
         raise A2AConfigError(
             f"{path} has unknown key(s): {', '.join(unknown)}; "
-            "allowed keys are enabled, tier, skills, public_url, max_kickoff_bytes"
+            "allowed keys are enabled, tier, skills, public_url, "
+            "max_kickoff_bytes, stream_poll_seconds, max_stream_seconds"
         )
 
     tier = data.get("tier", "simple")
@@ -117,6 +133,28 @@ def load_config(home: Path) -> A2AConfig:
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         raise A2AConfigError(f"{path} 'max_kickoff_bytes' must be a positive integer")
 
+    poll_seconds = data.get("stream_poll_seconds", _DEFAULT_STREAM_POLL_SECONDS)
+    if (
+        isinstance(poll_seconds, bool)
+        or not isinstance(poll_seconds, int)
+        or poll_seconds < 1
+    ):
+        raise A2AConfigError(
+            f"{path} 'stream_poll_seconds' must be an integer >= 1"
+        )
+
+    max_stream = data.get("max_stream_seconds", _DEFAULT_MAX_STREAM_SECONDS)
+    if (
+        isinstance(max_stream, bool)
+        or not isinstance(max_stream, int)
+        or max_stream < 1
+        or max_stream > _MAX_STREAM_SECONDS_CEILING
+    ):
+        raise A2AConfigError(
+            f"{path} 'max_stream_seconds' must be an integer between 1 and "
+            f"{_MAX_STREAM_SECONDS_CEILING}"
+        )
+
     enabled = data.get("enabled")
     if enabled is not True:
         return A2AConfig(
@@ -125,6 +163,8 @@ def load_config(home: Path) -> A2AConfig:
             skills=skills,
             public_url=public_url.strip() if public_url else None,
             max_kickoff_bytes=max_bytes,
+            stream_poll_seconds=poll_seconds,
+            max_stream_seconds=max_stream,
         )
 
     # A configured skill that the catalog cannot resolve is a config error, not
@@ -155,4 +195,6 @@ def load_config(home: Path) -> A2AConfig:
         skills=skills,
         public_url=public_url.strip() if public_url else None,
         max_kickoff_bytes=max_bytes,
+        stream_poll_seconds=poll_seconds,
+        max_stream_seconds=max_stream,
     )

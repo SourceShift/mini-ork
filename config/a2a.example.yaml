@@ -24,3 +24,10 @@ public_url: null
 
 # The largest joined kickoff (in UTF-8 bytes) a SendMessage may carry.
 max_kickoff_bytes: 65536
+
+# SSE streaming (SendStreamingMessage / message/stream, SubscribeToTask).
+# How often the stream re-reads the run state, in seconds (integer >= 1).
+stream_poll_seconds: 2
+# The longest a single stream stays open, in seconds (1..86400). The stream
+# ends with a non-final status update and the caller may resubscribe.
+max_stream_seconds: 3600
