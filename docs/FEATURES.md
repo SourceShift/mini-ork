@@ -112,6 +112,7 @@ experience and feeds it forward:
 | Run event stream | `lib/mo_node_events.sh` (`run_events`) | Node-level lifecycle events for live progress. |
 | Honest status taxonomy | `db/migrations/0019_execution_traces_status_vacuous.sql` | `running` and `vacuous` are first-class statuses — in-flight work is visible, empty verification reads amber, not green. |
 | OTel / Langfuse path | `docs/architecture/otel-langfuse.md` | Architecture for exporting traces to standard observability stacks. |
+| Release-readiness report | `mini-ork eval-report` (`mini_ork/eval_report.py`) | Delivery, vacuous and verifier-pass rates, cost and duration percentiles, failing nodes and lane mix for one recipe, checked against release gates (`config/release-gates.example.yaml`). Exit 0 READY, 1 NOT_READY, 3 INSUFFICIENT_DATA, so CI can gate on it. Read-only on `state.db`; the secure tier redacts paths and signs the report. See [operator/eval-report.md](operator/eval-report.md). |
 
 ## 6. Extensibility — extend without forking
 
@@ -122,6 +123,14 @@ experience and feeds it forward:
 | Python SDK | `mini_ork/` + `docs/PYTHON-SDK.md` | Importable primitives (verification, dispatch, memory, routing) **and** the typed `MiniOrk().run(RunRequest(...))` orchestrator — embed mini-ork inside your own app. |
 | Recursive orchestration | `bin/mini-ork-spawn` + `lib/recursive_orchestration.sh` | Bounded parent/child mini-ork delegation with lineage tracking and policy limits. |
 | Custom utility scoring | `${MINI_ORK_HOME}/config/utility_functions/` | Override the promotion utility function per task class. |
+| Plain-language recipe builder | `mini-ork recipes new` (`mini_ork/recipe_builder.py`) | Describe a workflow; a model turns it into a recipe spec, asking up to three clarifying questions. The spec is validated, repaired and drafted, then graded. Every generated verifier command is shown before commit. Headless use passes `--answers` (exit 3 means questions are pending). The IDE's `/recipe new` uses the same `recipe_author` core. See [operator/recipe-builder.md](operator/recipe-builder.md). |
+
+## 7. Interoperability — other agent platforms call mini-ork
+
+| Feature | Where | What it gives you |
+|---|---|---|
+| A2A endpoint | `mini_ork/a2a/` + `mini_ork/web/routes/a2a.py` | `mini-ork serve` speaks Agent2Agent (v1.0, plus the v0.3 method aliases):<br>• Agent Card at `/.well-known/agent-card.json`, listing the recipes `config/a2a.yaml` exposes.<br>• `POST /a2a`: `SendMessage` launches a run, `GetTask` maps the run's status to a task state, `CancelTask` soft-stops it.<br>• A run that needs answers surfaces as `input-required`, carrying its questions.<br>• A task is visible only to the key that created it.<br>See [operator/a2a.md](operator/a2a.md). |
+| Scoped API keys | `mini-ork apikeys` (`mini_ork/apikeys.py`) | `mok_` keys scoped per recipe, with expiry and revocation. Only an HMAC digest is stored, and the token is shown once. Simple tier: a 0600 pepper file. Secure tier: the pepper comes from a protected vault backend, and the command refuses to run without one. See [operator/api-keys.md](operator/api-keys.md). |
 
 ---
 
