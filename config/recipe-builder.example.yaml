@@ -1,0 +1,29 @@
+# Tier selection for `mini-ork recipes new`.
+#
+# Copy this file to <home>/config/recipe-builder.yaml (usually
+# .mini-ork/config/recipe-builder.yaml) to pick a tier. With no file the
+# `simple` tier is used.
+tier: simple
+#
+# simple  — `--commit --yes` commits, and so does typing the recipe id at the
+#           interactive prompt. Risky verifier checks are printed as warnings
+#           only. This is the laptop tier: one file, no server, no daemon.
+#
+# secure  — `--yes` is refused, because a flag is not a human reading a
+#           command. A commit requires an interactive typed recipe id; a
+#           non-interactive `--commit` exits 1; and any risky verifier check
+#           blocks the commit (exit 1) and is listed so it can be rewritten.
+#
+# Why a typed confirmation exists at all: a generated verifier's `check` runs
+# with shell=True inside a later run. `recipes new` prints every check command
+# verbatim before asking, so the commit is gated on a human having seen the
+# exact command that will execute. The secure tier never relaxes that — it adds
+# the deny-pattern block on top and removes the non-interactive escape hatch.
+#
+# Risky patterns (case-insensitive, matched as shell words/tokens):
+#   curl, wget, nc, ncat, ssh, scp, rsync, sudo, eval,
+#   rm -rf /, rm -rf ~, chmod 777, base64 -d, base64 --decode,
+#   | sh, | bash, /dev/tcp
+#
+# Local deterministic commands (pytest, ruff, grep, test -f, python -m ...) are
+# never flagged.

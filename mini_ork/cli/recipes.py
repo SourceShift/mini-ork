@@ -36,8 +36,16 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+from mini_ork.recipe_author import commit_draft
+from mini_ork.recipe_builder import (
+    BuilderReplyError,
+    build_recipe,
+    load_tier,
+)
 
 HELP_TEXT = (
     "Usage: mini-ork recipes check [<recipe>...] [--json] [--strict]\n"
@@ -52,6 +60,28 @@ HELP_TEXT = (
     "  --json     Emit JSON instead of a human-readable report.\n"
     "  --strict   Treat warnings (an incomplete recipe) as failures too.\n"
     "  --help     Show this help.\n"
+    "\n"
+    "Subcommand: new\n"
+    "\n"
+    "  mini-ork recipes new \"<description>\" [--from-file F] [--answers FILE]\n"
+    "                           [--lane LANE] [--commit] [--yes] [--test]\n"
+    "                           [--json]\n"
+    "\n"
+    "  Turn a plain-language workflow description into a validated, graded\n"
+    "  recipe draft. Every generated verifier command is printed for review\n"
+    "  before anything can be committed.\n"
+    "\n"
+    "  Arguments:\n"
+    "    <description>  the workflow, in plain language (or use --from-file)\n"
+    "\n"
+    "  Options:\n"
+    "    --from-file F  Read the description from a UTF-8 text file.\n"
+    "    --answers F    JSON object {question: answer} pre-supplying answers.\n"
+    "    --lane LANE    Model lane to use (default: the configured planner lane).\n"
+    "    --commit       Promote the draft into the recipe tree.\n"
+    "    --yes          Confirm the commit non-interactively (simple tier only).\n"
+    "    --test         Run the committed recipe's example kickoff as a dry run.\n"
+    "    --json         Emit JSON instead of a human-readable report.\n"
 )
 
 REQUIRED_FILES = ("task_class.yaml", "workflow.yaml", "artifact_contract.yaml")
@@ -217,12 +247,393 @@ def render_human(results: dict[str, list[dict]], fatal: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# `recipes new` — plain-language builder
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _home() -> Path:
+    """Resolve the mini-ork home the same way the other CLIs do.
+
+    ``$MINI_ORK_HOME`` when set, else ``<cwd>/.mini-ork``. No new env var.
+    """
+    value = os.environ.get("MINI_ORK_HOME", "").strip()
+    return Path(value) if value else (Path.cwd() / ".mini-ork")
+
+
+def _parse_new_args(
+    args: list[str],
+) -> tuple[dict | None, str | None]:
+    """Parse ``new`` flags. Returns ``(opts, error)``; error means usage (exit 2)."""
+    opts: dict = {
+        "description": None,
+        "from_file": None,
+        "answers": None,
+        "lane": None,
+        "commit": False,
+        "yes": False,
+        "test": False,
+        "json": False,
+        "help": False,
+    }
+    positionals: list[str] = []
+    value_flags = {"--from-file": "from_file", "--answers": "answers",
+                   "--lane": "lane"}
+    flag_flags = {"--commit": "commit", "--yes": "yes", "--test": "test",
+                  "--json": "json"}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--help", "-h"):
+            opts["help"] = True
+            i += 1
+            continue
+        if arg in flag_flags:
+            opts[flag_flags[arg]] = True
+            i += 1
+            continue
+        if arg in value_flags:
+            if i + 1 >= len(args):
+                return None, f"{arg} needs a value"
+            opts[value_flags[arg]] = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            return None, f"unknown flag: {arg}"
+        positionals.append(arg)
+        i += 1
+
+    if opts["help"]:
+        return opts, None
+    if len(positionals) > 1:
+        return None, "expected at most one description argument"
+    if positionals:
+        opts["description"] = positionals[0]
+
+    if (opts["description"] is None) == (opts["from_file"] is None):
+        return None, "provide exactly one of DESCRIPTION or --from-file"
+    if opts["test"] and not opts["commit"]:
+        return None, "--test requires --commit"
+    return opts, None
+
+
+def _verifier_checks(spec: dict | None) -> list[str]:
+    checks: list[str] = []
+    for step in (spec or {}).get("steps") or []:
+        if isinstance(step, dict) and step.get("type") == "verifier":
+            check = step.get("check")
+            if isinstance(check, str):
+                checks.append(check)
+    return checks
+
+
+def _draft_paths(draft: dict | None) -> list[str]:
+    paths: list[str] = []
+    for entry in (draft or {}).get("files") or []:
+        path = entry.get("path") if isinstance(entry, dict) else entry
+        if path:
+            paths.append(str(path))
+    return paths
+
+
+def _report_human(result) -> None:
+    draft = result.draft or {}
+    grade = draft.get("grade") or {}
+    lines = [
+        "Recipe draft: %s" % draft.get("draft_id"),
+        "Grade: %s (score %s)" % (grade.get("letter"), grade.get("score")),
+        "",
+        "Files written:",
+    ]
+    for path in _draft_paths(draft):
+        lines.append("  %s" % path)
+    lines.extend(["", "Verifier checks (review before committing):"])
+    checks = _verifier_checks(result.spec)
+    if checks:
+        for check in checks:
+            lines.append("  %s" % check)
+    else:
+        lines.append("  (none)")
+
+    warnings = draft.get("warnings") or result.findings or []
+    if warnings:
+        lines.extend(["", "Warnings:"])
+        for warning in warnings:
+            message = warning.get("msg") if isinstance(warning, dict) else warning
+            lines.append("  - %s" % message)
+
+    risky = result.risky or []
+    if risky:
+        lines.extend(["", "⚠ Risky checks:"])
+        for entry in risky:
+            lines.append(
+                "  - %s: %s (matched %r)"
+                % (entry.get("step"), entry.get("check"), entry.get("pattern"))
+            )
+
+    lines.extend([
+        "",
+        "Model cost: $%.4f over %d call(s)"
+        % (result.cost_usd, result.model_calls),
+    ])
+    sys.stdout.write("\n".join(lines) + "\n")
+
+
+def _report_json(result) -> None:
+    draft = result.draft or {}
+    payload = {
+        "status": result.status,
+        "draft_id": draft.get("draft_id"),
+        "grade": draft.get("grade"),
+        "files": _draft_paths(draft),
+        "checks": _verifier_checks(result.spec),
+        "risky": result.risky or [],
+        "warnings": draft.get("warnings") or result.findings or [],
+        "cost_usd": result.cost_usd,
+        "model_calls": result.model_calls,
+    }
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+
+
+def _make_ask():
+    def ask(question: str) -> str:
+        sys.stderr.write("%s\n> " % question)
+        sys.stderr.flush()
+        try:
+            return input()
+        except EOFError:
+            return ""
+    return ask
+
+
+def _typed_confirmation(draft_id: str) -> bool:
+    sys.stdout.write("Type the recipe id (%s) to confirm: " % draft_id)
+    sys.stdout.flush()
+    try:
+        typed = input()
+    except EOFError:
+        return False
+    return typed.strip() == draft_id
+
+
+def _confirm_commit(home: Path, result, *, yes: bool, interactive: bool):
+    """Apply the tier commit rules; return an exit code to block, or None.
+
+    May raise ``ValueError`` for an unreadable/invalid tier config — the caller
+    turns that into exit 2.
+    """
+    tier = load_tier(home)
+    draft = result.draft or {}
+    draft_id = draft.get("draft_id")
+    risky = result.risky or []
+
+    if tier == "secure":
+        if yes:
+            sys.stderr.write(
+                "secure tier commits need a typed confirmation\n"
+            )
+            return 2
+        if risky:
+            sys.stdout.write(
+                "Commit blocked: risky verifier checks in the secure tier:\n"
+            )
+            for entry in risky:
+                sys.stdout.write(
+                    "  - %s: %s\n" % (entry.get("step"), entry.get("check"))
+                )
+            return 1
+        if not interactive:
+            sys.stderr.write(
+                "secure tier commit needs an interactive typed confirmation\n"
+            )
+            return 1
+        if not _typed_confirmation(draft_id):
+            sys.stderr.write("confirmation did not match; nothing committed\n")
+            return 1
+    else:
+        confirmed = bool(yes)
+        if not confirmed and interactive:
+            confirmed = _typed_confirmation(draft_id)
+        if not confirmed:
+            sys.stderr.write(
+                "commit not confirmed: pass --yes or type the recipe id\n"
+            )
+            return 1
+
+    outcome = commit_draft(home, draft_id)
+    if not outcome.get("ok"):
+        sys.stderr.write(
+            "commit failed: %s\n" % (outcome.get("error") or outcome)
+        )
+        return 1
+    return None
+
+
+def _run_dry_test(home: Path, recipe_id: str) -> int:
+    """Run the committed recipe's example kickoff with ``MINI_ORK_DRY_RUN=1``."""
+    engine = Path(__file__).resolve().parents[2]
+    kickoff = home / "recipes" / recipe_id / "examples" / "basic" / "kickoff.md"
+    env = dict(os.environ)
+    env["MINI_ORK_DRY_RUN"] = "1"
+    env["MINI_ORK_HOME"] = str(home)
+    return subprocess.run(
+        [sys.executable, str(engine / "bin" / "mini-ork"),
+         "run", recipe_id, str(kickoff)],
+        env=env,
+    ).returncode
+
+
+def _load_answers(path: str) -> tuple[list[tuple[str, str]] | None, str | None]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return None, f"cannot read --answers {path}: {exc}"
+    if not isinstance(data, dict):
+        return None, "--answers must be a JSON object of question -> answer"
+    return [(str(q), str(a)) for q, a in data.items()], None
+
+
+def _new_main(args: list[str]) -> int:
+    opts, error = _parse_new_args(args)
+    if error is not None:
+        sys.stderr.write(f"{error}\n")
+        sys.stderr.write(HELP_TEXT)
+        return 2
+    assert opts is not None
+    if opts["help"]:
+        sys.stdout.write(HELP_TEXT)
+        return 0
+
+    description = opts["description"]
+    if opts["from_file"] is not None:
+        try:
+            description = Path(opts["from_file"]).read_text(
+                encoding="utf-8"
+            ).strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            sys.stderr.write(
+                f"cannot read --from-file {opts['from_file']}: {exc}\n"
+            )
+            return 2
+        if not description:
+            sys.stderr.write("--from-file is empty\n")
+            return 2
+
+    answers: list[tuple[str, str]] = []
+    if opts["answers"] is not None:
+        loaded, error = _load_answers(opts["answers"])
+        if error is not None:
+            sys.stderr.write(f"{error}\n")
+            return 2
+        answers = loaded or []
+
+    json_mode = bool(opts["json"])
+    interactive = (not json_mode) and sys.stdin.isatty()
+    ask = _make_ask() if interactive else None
+    home = _home()
+
+    try:
+        result = build_recipe(
+            home,
+            description,
+            answers=answers,
+            lane=opts["lane"],
+            ask=ask,
+        )
+    except (ValueError, BuilderReplyError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    if result.status == "needs_answers":
+        if json_mode:
+            sys.stdout.write(json.dumps({
+                "status": "needs_answers",
+                "questions": result.questions,
+            }) + "\n")
+        else:
+            sys.stdout.write(
+                "More information is needed before a recipe can be drafted:\n"
+            )
+            for question in result.questions:
+                sys.stdout.write("  - %s\n" % question)
+            sys.stdout.write(
+                "\nRe-run with --answers FILE (a JSON object of "
+                "question -> answer).\n"
+            )
+        return 3
+
+    if result.status == "invalid":
+        findings = result.findings or []
+        if json_mode:
+            sys.stdout.write(json.dumps({
+                "status": "invalid",
+                "findings": findings,
+                "cost_usd": result.cost_usd,
+                "model_calls": result.model_calls,
+            }, indent=2) + "\n")
+        else:
+            sys.stdout.write("Could not draft a valid recipe:\n")
+            for finding in findings:
+                message = (
+                    finding.get("msg") if isinstance(finding, dict) else finding
+                )
+                sys.stdout.write("  - %s\n" % message)
+        return 1
+
+    if result.status == "dispatch_failed":
+        findings = result.findings or []
+        if json_mode:
+            sys.stdout.write(json.dumps({
+                "status": "dispatch_failed",
+                "findings": findings,
+                "cost_usd": result.cost_usd,
+                "model_calls": result.model_calls,
+            }, indent=2) + "\n")
+        else:
+            sys.stderr.write("Model dispatch failed:\n")
+            for finding in findings:
+                message = (
+                    finding.get("msg") if isinstance(finding, dict) else finding
+                )
+                sys.stderr.write("  - %s\n" % message)
+        return 4
+
+    # drafted
+    if json_mode:
+        _report_json(result)
+    else:
+        _report_human(result)
+
+    if not opts["commit"]:
+        return 0
+
+    try:
+        blocked = _confirm_commit(
+            home, result, yes=bool(opts["yes"]), interactive=interactive
+        )
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    if blocked is not None:
+        return blocked
+
+    if opts["test"]:
+        draft_id = (result.draft or {}).get("draft_id")
+        rc = _run_dry_test(home, draft_id)
+        if rc != 0:
+            sys.stdout.write("dry run failed with rc %d\n" % rc)
+            return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     if argv and argv[0] in ("--help", "-h", "help"):
         sys.stdout.write(HELP_TEXT)
         return 0
+    if argv and argv[0] == "new":
+        return _new_main(argv[1:])
     if argv and argv[0] != "check":
         sys.stderr.write(f"Unknown recipes subcommand: {argv[0]}\n")
         sys.stderr.write(HELP_TEXT)
