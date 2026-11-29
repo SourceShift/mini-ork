@@ -47,6 +47,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from mini_ork.remote.providers.base import (
+    ProviderSecretMissing,
     ProviderUnavailableError,
     register_node_provider,
     resolve_provider_secret,
@@ -191,10 +192,13 @@ def _sdk() -> Any:
 
 
 def _optional_api_key(env: Mapping[str, str]) -> str | None:
-    """The API key is optional: a local insecure server needs none."""
+    """The API key is optional: a local insecure server needs none.
+
+    Only the "not configured anywhere" signal returns ``None``; a broken vault
+    backend must fail closed, not silently connect without the key."""
     try:
         return resolve_provider_secret("OPEN_SANDBOX_API_KEY", env, provider=NAME)
-    except ProviderUnavailableError:
+    except ProviderSecretMissing:
         return None
 
 

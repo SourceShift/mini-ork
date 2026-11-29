@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from datetime import datetime, timezone
 
 import pytest
 
@@ -254,6 +255,50 @@ def test_sign_v4_headers_strips_default_port_from_host():
                               query={"Action": "ListSandboxes", "Version": "2024-06-06"},
                               headers={**base, "Host": "example.com:443"}, body=body)
     assert auth == _expected_authorization("example.com", x_date, body)
+
+
+# The pinned OFFICIAL vector, computed with BytePlus/Volcengine's own
+# ``volcenginesdkcore.signv4.SignerV4`` on 2026-11-29. It is a literal: never
+# re-computed, so any one-byte change to the canonical request fails this test.
+
+PINNED_AUTHORIZATION = (
+    "HMAC-SHA256 Credential=AK-SAMPLE/20261120/ap-southeast-1/vefaas/request, "
+    "SignedHeaders=content-type;host;x-content-sha256;x-date;x-security-token, "
+    "Signature=b9adaf80457faa7a5bf04f0317f78f0ed3a8683daf4395502d838db4984637f6"
+)
+
+_PINNED_VECTOR_TIME = datetime(2026, 11, 20, 10, 30, 45, tzinfo=timezone.utc)
+
+
+class _FrozenDatetime(datetime):
+    """A stand-in for ``vf.datetime``: ``now()`` pinned at the vector time."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return _PINNED_VECTOR_TIME if tz is not None else _PINNED_VECTOR_TIME.replace(tzinfo=None)
+
+
+def test_request_pins_the_official_signer_vector(monkeypatch):
+    captured = {}
+
+    def fake_http(method, url, *, headers, body, timeout):
+        captured.update(method=method, url=url, headers=dict(headers), body=body)
+        return 200, b'{"ResponseMetadata": {}, "Result": {"SandboxId": "sbx-vec-1"}}'
+
+    monkeypatch.setattr(vf, "_http", fake_http)
+    monkeypatch.setattr(vf, "datetime", _FrozenDatetime)
+
+    client = vf._VeFaaSClient(
+        access_key="AK-SAMPLE", secret_key="SK-SAMPLE-SECRET",
+        session_token="STS-TOKEN-123", region="ap-southeast-1",
+        endpoint="https://vefaas.ap-southeast-1.byteplusapi.com", timeout=30)
+    result = client._request("CreateSandbox", {"FunctionId": "fn-123", "Timeout": 60})
+
+    assert result.get("SandboxId") == "sbx-vec-1"
+    assert captured["method"] == "POST"
+    assert captured["body"] == b'{"FunctionId": "fn-123", "Timeout": 60}'
+    assert captured["headers"]["X-Date"] == "20261120T103045Z"
+    assert captured["headers"]["Authorization"] == PINNED_AUTHORIZATION
 
 
 # --- Done When 2: wiring ----------------------------------------------------------
@@ -507,6 +552,27 @@ def test_reap_kills_only_older_than_max_age(fake):
     assert killed == ["sbx-old"]
 
 
+def test_list_sandboxes_keeps_only_fully_labelled_and_reap_kills_only_them(fake):
+    now = int(time.time())
+    fake.sandboxes["sbx-ours"] = {"Status": "Running", "Metadata": {
+        "mo.sandbox": "1", "mo.provider": "vefaas", "mo.created": str(now - 72000)}}
+    fake.sandboxes["sbx-foreign"] = {"Status": "Running", "Metadata": {}}
+    fake.sandboxes["sbx-other-cloud"] = {"Status": "Running", "Metadata": {
+        "mo.sandbox": "1", "mo.provider": "daytona", "mo.created": str(now - 72000)}}
+    fake.sandboxes["sbx-unlabelled"] = {"Status": "Running", "Metadata": {
+        "mo.provider": "vefaas", "mo.created": str(now - 72000)}}
+    fake.ignore_list_filter = True  # the server returns everything in the app
+    provider = vf.VeFaaSProvider()
+    env = make_env()
+    assert [s.id for s in provider.list_sandboxes(env)] == ["sbx-ours"]
+    assert provider.reap(max_age_s=3600, dry_run=True, env=env) == ["sbx-ours"]
+    assert fake.control_calls("KillSandbox") == []
+    assert provider.reap(max_age_s=3600, dry_run=False, env=env) == ["sbx-ours"]
+    killed = [FakeHTTP._payload(call).get("SandboxId")
+              for _, call in fake.control_calls("KillSandbox")]
+    assert killed == ["sbx-ours"]
+
+
 def test_reap_fails_open_without_credentials(fake):
     assert vf.VeFaaSProvider().reap(max_age_s=3600, dry_run=False, env={}) == []
     assert fake.calls == []
@@ -623,7 +689,7 @@ def test_half_configured_gateway_pair_fails_closed(fake, tmp_path, over):
 
 def test_optional_secret_swallows_only_missing(monkeypatch):
     def missing(key, env, *, provider):
-        raise base.ProviderUnavailableError(f"node provider 'vefaas' needs {key}: set it")
+        raise base.ProviderSecretMissing(f"node provider 'vefaas' needs {key}: set it")
     monkeypatch.setattr(vf, "resolve_provider_secret", missing)
     assert vf._optional_secret("BYTEPLUS_SESSION_TOKEN", {}) == ""
 

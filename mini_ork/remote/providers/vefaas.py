@@ -58,6 +58,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from mini_ork.remote.providers.base import (
+    ProviderSecretMissing,
     ProviderUnavailableError,
     register_node_provider,
     resolve_provider_secret,
@@ -326,13 +327,11 @@ class _Connection:
 def _optional_secret(key: str, env: Mapping[str, str]) -> str:
     try:
         return resolve_provider_secret(key, env, provider=NAME)
-    except ProviderUnavailableError as exc:
+    except ProviderSecretMissing:
         # Only the plain "no value anywhere" case is allowed to fall back to an
         # empty string; a broken vault backend must fail closed, not silently
         # drop the session or gateway token.
-        if f"needs {key}" in str(exc):
-            return ""
-        raise
+        return ""
 
 
 def _require_https(url: str, variable: str) -> None:
@@ -600,7 +599,17 @@ class VeFaaSProvider(SandboxNodeProvider):
             infos = conn.client.list_sandboxes(conn.function_id, metadata=query)
         except _NotFound:
             return []
-        return [_VeFaaSListed(conn, info) for info in infos]
+        # The ListSandboxes Metadata filter is an unverified vendor detail: never
+        # trust it to have excluded another app's sandbox. Keep, client-side,
+        # only items fully labelled as a mini-ork vefaas sandbox — exactly like
+        # find_run_sandbox re-verifies mo.run — so a sweep can never kill a
+        # sandbox in the same Sandbox App that mini-ork did not create.
+        kept: list[_VeFaaSListed] = []
+        for info in infos:
+            labels = _metadata(info)
+            if labels.get(LABEL_SANDBOX) == "1" and labels.get(LABEL_PROVIDER) == NAME:
+                kept.append(_VeFaaSListed(conn, info))
+        return kept
 
 
 # --- provider_options -------------------------------------------------------------

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from mini_ork.remote.providers import sandbox_node as sn
-from mini_ork.remote.providers.base import ProviderUnavailableError
+from mini_ork.remote.providers.base import ProviderSecretMissing, ProviderUnavailableError
 
 
 # --- the fake `opensandbox` SDK ------------------------------------------------
@@ -552,3 +552,19 @@ def test_metrics_disabled_before_sdk_import(monkeypatch):
             os.environ.pop("OPENSANDBOX_DISABLE_METRICS", None)
         else:
             os.environ["OPENSANDBOX_DISABLE_METRICS"] = prior
+
+
+def test_optional_api_key_swallows_only_missing(monkeypatch):
+    mod = install_opensandbox(monkeypatch, new_rec())
+
+    def missing(key, env, *, provider):
+        raise ProviderSecretMissing(f"node provider 'opensandbox' needs {key}: set it")
+    monkeypatch.setattr(mod, "resolve_provider_secret", missing)
+    assert mod._optional_api_key({}) is None
+
+    def broken(key, env, *, provider):
+        raise ProviderUnavailableError(
+            f"node provider 'opensandbox': secret vault unusable while resolving {key}")
+    monkeypatch.setattr(mod, "resolve_provider_secret", broken)
+    with pytest.raises(ProviderUnavailableError):
+        mod._optional_api_key({})

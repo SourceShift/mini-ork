@@ -32,8 +32,8 @@ machinery is `mini_ork/remote/providers/sandbox_node.py`; the veFaaS adapter is
 # access domain to it (note the domain).
 echo "export BYTEPLUS_ACCESS_KEY_ID='…'" >> "$MINI_ORK_HOME/config/secrets.local.sh"
 echo "export BYTEPLUS_SECRET_ACCESS_KEY='…'" >> "$MINI_ORK_HOME/config/secrets.local.sh"
-echo "export BYTEPLUS_VEFAAS_SANDBOX_APP_ID='<FunctionId>'" >> "$MINI_ORK_HOME/config/secrets.local.sh"
-echo "export BYTEPLUS_VEFAAS_SANDBOX_BASE_URL='https://<access-domain>'" >> "$MINI_ORK_HOME/config/secrets.local.sh"
+export BYTEPLUS_VEFAAS_SANDBOX_APP_ID='<FunctionId>'
+export BYTEPLUS_VEFAAS_SANDBOX_BASE_URL='https://<access-domain>'
 cp config/environments/vefaas.yaml.example "$MINI_ORK_HOME/config/environments/vefaas.yaml"
 
 PYTHONPATH=. python3 scripts/smoke_sandbox_node.py --provider vefaas   # one sandbox
@@ -44,14 +44,15 @@ mini-ork run code-fix <kickoff> --placement remote --env vefaas
 
 ### Simple (laptop)
 
-- AK/SK in `$MINI_ORK_HOME/config/secrets.local.sh` (the zero-setup tier of the
-  vault chain: env, then that file, then a backend in `config/vault.yaml`).
-- The connection variables in the same file (or exported): `BYTEPLUS_REGION`
-  (default `ap-southeast-1`), the two required ones (`BYTEPLUS_VEFAAS_SANDBOX_APP_ID`,
-  `BYTEPLUS_VEFAAS_SANDBOX_BASE_URL`), and optionally
-  `BYTEPLUS_VEFAAS_ENDPOINT`, plus the gateway key pair
-  `BYTEPLUS_VEFAAS_ACCESS_HEADER` + `BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN`
-  (set together, or neither).
+- AK/SK (and, if you use them, `BYTEPLUS_SESSION_TOKEN` and
+  `BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN`) in
+  `$MINI_ORK_HOME/config/secrets.local.sh` — the zero-setup tier of the vault
+  chain (env, then that file, then a backend in `config/vault.yaml`).
+- The connection settings are plain environment variables (exported in your
+  shell): `BYTEPLUS_REGION` (default `ap-southeast-1`), the two required ones
+  (`BYTEPLUS_VEFAAS_SANDBOX_APP_ID`, `BYTEPLUS_VEFAAS_SANDBOX_BASE_URL`), and
+  optionally `BYTEPLUS_VEFAAS_ENDPOINT` and `BYTEPLUS_VEFAAS_ACCESS_HEADER`
+  (the header-name half of the gateway key pair).
 - Works after copying the example config; no server, no daemon, no extra SDK.
 
 ### Secure (shared/hostile deployment)
@@ -82,9 +83,8 @@ mini-ork run code-fix <kickoff> --placement remote --env vefaas
 ## Connection settings are environment-only
 
 `BYTEPLUS_VEFAAS_SANDBOX_APP_ID`, `BYTEPLUS_VEFAAS_SANDBOX_BASE_URL`,
-`BYTEPLUS_REGION`, `BYTEPLUS_VEFAAS_ENDPOINT`, `BYTEPLUS_VEFAAS_ACCESS_HEADER`
-and `BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN` are read from the environment
-(through the vault chain), never from `provider_options`. The reason is the
+`BYTEPLUS_REGION`, `BYTEPLUS_VEFAAS_ENDPOINT` and `BYTEPLUS_VEFAAS_ACCESS_HEADER`
+are plain environment variables, never `provider_options`. The reason is the
 same as the boxd, Tenki and OpenSandbox providers: `create`, `attach`,
 `release` and `reap` run in separate processes that only see the environment,
 so an inline `provider_options` value would apply to `create` alone and leave
@@ -93,9 +93,14 @@ Naming `function_id`, `sandbox_base_url`, `region`, `endpoint` or
 `access_header` in `provider_options` fails closed naming the environment
 variable to set instead. `BYTEPLUS_VEFAAS_SANDBOX_BASE_URL` must be `https://`
 and carry no userinfo; `BYTEPLUS_VEFAAS_ENDPOINT` must be `https://` and carry
-no userinfo. The gateway key pair is fail-closed: setting
-`BYTEPLUS_VEFAAS_ACCESS_HEADER` without `BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN`,
-or the reverse, is an error before any API call.
+no userinfo.
+
+The credentials — `BYTEPLUS_ACCESS_KEY_ID`, `BYTEPLUS_SECRET_ACCESS_KEY`,
+`BYTEPLUS_SESSION_TOKEN` and `BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN` — resolve
+through the vault chain and fail closed. The gateway key pair is fail-closed:
+setting `BYTEPLUS_VEFAAS_ACCESS_HEADER` without
+`BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN`, or the reverse, is an error before any
+API call.
 
 ## Security
 

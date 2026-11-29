@@ -11,13 +11,17 @@
 #      URL. Optional: enable gateway key auth with a configurable header (any
 #      header EXCEPT Authorization, which the node-agent bearer needs).
 #
-# Connection settings are read through the vault chain (env, then
+# Credentials — BYTEPLUS_ACCESS_KEY_ID, BYTEPLUS_SECRET_ACCESS_KEY, and the
+# optional BYTEPLUS_SESSION_TOKEN and BYTEPLUS_VEFAAS_SANDBOX_ACCESS_TOKEN —
+# resolve through the vault chain (env, then
 # $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
-# config/vault.yaml). They are NOT provider_options: create, attach, release and
-# reap run in separate processes that only see the environment, so a
-# provider_option would apply to create alone — naming one fails closed naming
-# the environment variable to set instead. A missing app id / base URL / AK / SK
-# fails the run before any API call.
+# config/vault.yaml) and fail closed.
+#
+# Connection settings are plain environment variables (NOT provider_options):
+# create, attach, release and reap run in separate processes that only see the
+# environment, so a provider_option would apply to create alone — naming one
+# fails closed naming the environment variable to set instead. A missing app id
+# / base URL / AK / SK fails the run before any API call.
 #
 #   export BYTEPLUS_ACCESS_KEY_ID=...
 #   export BYTEPLUS_SECRET_ACCESS_KEY=...

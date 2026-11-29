@@ -52,6 +52,7 @@ __all__ = [
     "NodeEndpoint",
     "NodeProvider",
     "NodeProviderFactory",
+    "ProviderSecretMissing",
     "ProviderUnavailableError",
     "acquire_run_node",
     "attach_run_node",
@@ -81,6 +82,18 @@ class ProviderUnavailableError(RuntimeError):
     quota hit, or the cloud API refused. Always loud — remote placement never
     falls back to the host. The remote workspace maps it to
     ``failure_class=remote_unavailable``."""
+
+
+class ProviderSecretMissing(ProviderUnavailableError):
+    """No value for the key in the environment or any configured vault backend.
+
+    The typed signal for an *optional* credential that is simply not configured
+    anywhere, raised only by :func:`resolve_provider_secret`'s final missing-key
+    branch. A broken vault keeps raising plain :class:`ProviderUnavailableError`
+    (a setup error), so readers can tell "absent, fine to skip" from "vault is
+    unusable, fail closed" by type — never by matching the message text. Every
+    existing ``except ProviderUnavailableError`` keeps working: this is a
+    subclass."""
 
 
 @dataclass(frozen=True)
@@ -230,7 +243,7 @@ def resolve_provider_secret(key: str, env: Mapping[str, str], *, provider: str) 
                 f"node provider {provider!r}: secret vault unusable while "
                 f"resolving {key}: {exc}") from exc
     if not value:
-        raise ProviderUnavailableError(
+        raise ProviderSecretMissing(
             f"node provider {provider!r} needs {key}: set it in the environment, "
             f"in $MINI_ORK_HOME/config/secrets.local.sh, or in a backend declared "
             f"in config/vault.yaml (check with: mini-ork vault which {key})")
