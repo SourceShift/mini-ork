@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from mini_ork.verify.gaming_scan import added_lines
+from mini_ork.verify.sarif import build_sarif, write_sarif
+from mini_ork.version import __version__
 
 RULES: tuple[tuple[str, str, str], ...] = (
     ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key material"),
@@ -210,14 +212,37 @@ def main(argv: list[str] | None = None) -> int:
                         help="repository root to scan")
     parser.add_argument("--base", default="", metavar="REF",
                         help="base revision for the diff")
+    parser.add_argument("--sarif", default=None, metavar="FILE",
+                        help="write the findings as SARIF 2.1.0 to FILE")
     args = parser.parse_args(argv)
 
     added, unreadable, measured = collect_added(args.root, args.base)
     if not measured:
+        # Nothing was scanned, so there is nothing honest to put in a SARIF
+        # file: an empty result set would read as "clean". Exit 3, write none.
         print(json.dumps({"findings": [], "count": 0, "unreadable": []}))
         return 3
 
     findings = scan_added(added)
+    if args.sarif:
+        # The SARIF message is the rule's rationale. ``Finding.text`` is the
+        # redacted placeholder and is deliberately never copied into the file.
+        doc = build_sarif(
+            "mini-ork-security-scan",
+            __version__,
+            {rule[0]: rule[2] for rule in RULES},
+            [
+                {"rule": finding.rule, "path": finding.path, "line": finding.line,
+                 "message": finding.why, "level": "error"}
+                for finding in findings
+            ],
+        )
+        try:
+            write_sarif(args.sarif, doc)
+        except OSError as exc:
+            sys.stderr.write(
+                f"security-scan: cannot write SARIF to {args.sarif}: {exc}\n")
+            return 2
     print(json.dumps({
         "findings": [asdict(finding) for finding in findings],
         "count": len(findings),

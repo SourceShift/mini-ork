@@ -1,0 +1,141 @@
+name: "mini-ork"
+description: >-
+  Run a mini-ork scanner or gate and publish its SARIF findings to GitHub code
+  scanning. Supports fallbacks, security-scan, certify and eval-report.
+author: "SourceShift"
+
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  command:
+    description: >-
+      What to run: `fallbacks` (silent-fallback scan), `security-scan`
+      (credentials and dangerous API use on added lines), `certify` (behavioural
+      proof of a claimed fix) or `eval-report` (release-readiness gate). See
+      docs/operator/github-action.md.
+    required: true
+  args:
+    description: >-
+      Extra arguments for the command, split shell-style by Python. The value is
+      passed as an environment variable, never interpolated into a shell
+      command, so a pull-request title or branch name cannot inject shell.
+    required: false
+    default: ""
+  sarif-file:
+    description: >-
+      Where `fallbacks` and `security-scan` write their SARIF 2.1.0 file,
+      relative to the workspace.
+    required: false
+    default: "mini-ork.sarif"
+  python-version:
+    description: "Python interpreter version for the action."
+    required: false
+    default: "3.12"
+  upload-sarif:
+    description: >-
+      Upload the SARIF file to GitHub code scanning when the command produced
+      one. Requires `permissions: security-events: write` in the workflow.
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    # Only the documented commands. Anything else (`run`, `recover`, …) would
+    # let a workflow input start a paid run through this Action. The allowlist
+    # lives in the expression, not in a shell script.
+    - name: Check command
+      if: ${{ !contains(fromJSON('["fallbacks","security-scan","certify","eval-report"]'), inputs.command) }}
+      shell: bash
+      env:
+        MO_COMMAND: ${{ inputs.command }}
+      run: |
+        echo "unsupported command for this Action: '$MO_COMMAND' (see the command input)" >&2
+        exit 2
+
+    - name: Install mini-ork
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    # One dispatcher for every command. ``args`` arrives only through
+    # ``env: MO_ARGS`` and is split with shlex in Python, then exec'd as an
+    # argv list — no shell parses it, so the args expression must never appear
+    # inside a run script.
+    - name: Run ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        MO_COMMAND: ${{ inputs.command }}
+        MO_ARGS: ${{ inputs.args }}
+        MO_SARIF_FILE: ${{ inputs.sarif-file }}
+        # The action checkout carries recipes/, config/ and schemas/; the
+        # installed wheel does not, so point the engine root at it.
+        MINI_ORK_ROOT: ${{ github.action_path }}
+      run: |
+        python - "$MO_COMMAND" <<'PY'
+        import os
+        import shlex
+        import subprocess
+        import sys
+
+        command = sys.argv[1]
+        args = shlex.split(os.environ["MO_ARGS"])
+        sarif_file = os.environ.get("MO_SARIF_FILE", "mini-ork.sarif")
+
+        if command == "fallbacks":
+            argv = [sys.executable, "-m", "mini_ork.cli.main",
+                    "fallbacks", *args, "--sarif", sarif_file]
+        elif command == "security-scan":
+            # security-scan is not a registry subcommand; the module's main()
+            # owns the flag set and the 0/1/3 exit codes.
+            argv = [sys.executable, "-m", "mini_ork.verify.security_scan",
+                    *args, "--sarif", sarif_file]
+        else:
+            # Every other command runs through the registered dispatcher as
+            # given; its exit code is the job's verdict.
+            argv = [sys.executable, "-m", "mini_ork.cli.main", command, *args]
+
+        sys.exit(subprocess.run(argv).returncode)
+        PY
+
+    - name: Detect SARIF file
+      id: sarif
+      if: always()
+      shell: bash
+      env:
+        MO_SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        if [ -s "$MO_SARIF_FILE" ]; then
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # always(): a failing gate should still publish the findings that made it
+    # fail, otherwise the Security tab stays empty exactly when it matters.
+    - name: Upload SARIF
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.sarif.outputs.exists == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+
+    - name: Summary
+      if: always()
+      shell: bash
+      env:
+        MO_COMMAND: ${{ inputs.command }}
+        MO_SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        {
+          echo "### mini-ork: \`$MO_COMMAND\`"
+          echo ""
+          echo "- SARIF file: \`$MO_SARIF_FILE\`"
+          echo "- A pass means no known pattern matched; it is not proof the code is safe."
+        } >> "$GITHUB_STEP_SUMMARY"
