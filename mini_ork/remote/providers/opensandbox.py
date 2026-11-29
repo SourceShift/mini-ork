@@ -26,13 +26,14 @@ OpenSandbox specifics:
 Ported from deer-flow's ``community/opensandbox/`` (MIT, commit
 ``8e5a1202c32c960d29c47df92198f6ceacc6f8f8``); see ``THIRD_PARTY.md``.
 ``OPEN_SANDBOX_DOMAIN``, ``OPEN_SANDBOX_PROTOCOL`` and
-``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE`` may be set inline as ``provider_options``
-``domain`` / ``protocol`` / ``allow_insecure_remote`` (the simple tier), and are
-read through the vault chain by every verb as the environment fallback (the
-reattach/teardown verbs run in separate processes that only see the
+``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE`` are the connection tier and are read
+through the vault chain by every verb. They are environment-only — there are no
+inline ``provider_options`` for them — because ``create``, ``attach``,
+``release`` and ``reap`` run in separate processes that only see the
 environment, so a provider_option alone would silently apply to ``create`` and
-leave those verbs reaching the wrong server). Both tiers fail closed; the API
-key is optional (a local ``OPENSANDBOX_INSECURE_SERVER=YES`` server needs none).
+leave the other verbs reaching the wrong server. Both tiers fail closed; the
+API key is optional (a local ``OPENSANDBOX_INSECURE_SERVER=YES`` server needs
+none).
 """
 from __future__ import annotations
 
@@ -71,37 +72,47 @@ _READY_TIMEOUT_S = 120
 _DEAD_STATES = ("terminated", "failed", "deleted", "stopped")
 
 
+# The connection knobs that used to be accepted inline as ``provider_options``.
+# They are environment-only now; naming one fails closed pointing at the env var.
+_REMOVED_INLINE_OPTIONS = {
+    "domain": "OPEN_SANDBOX_DOMAIN",
+    "protocol": "OPEN_SANDBOX_PROTOCOL",
+    "allow_insecure_remote": "OPEN_SANDBOX_ALLOW_INSECURE_REMOTE",
+}
+
+
 @dataclass(frozen=True)
 class OpenSandboxOptions:
     """``provider_options`` keys (all optional): ``image``, ``ttl_s``,
-    ``ready_timeout_s``, ``python``, ``bootstrap``, plus the connection knobs
-    ``domain``, ``protocol`` and ``allow_insecure_remote``.
+    ``ready_timeout_s``, ``python`` and ``bootstrap``.
 
-    The connection knobs are the simple tier: they are accepted inline in
-    ``provider_options`` and take precedence over the environment. The
-    environment (``OPEN_SANDBOX_DOMAIN``, ``OPEN_SANDBOX_PROTOCOL``,
-    ``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE``) remains the fallback every verb can
-    resolve, because ``create``, ``attach``, ``release`` and ``reap`` run in
-    separate processes that only see the environment — an inline value would
-    otherwise silently apply to ``create`` alone and leave the reattach/teardown
-    paths reaching the wrong server, or worse, a non-loopback server over
-    cleartext. See :func:`_connection`."""
+    The connection is environment-only (``OPEN_SANDBOX_DOMAIN``,
+    ``OPEN_SANDBOX_PROTOCOL``, ``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE``), because
+    ``create``, ``attach``, ``release`` and ``reap`` run in separate processes
+    that only see the environment — an inline value would otherwise silently
+    apply to ``create`` alone and leave the reattach/teardown paths reaching the
+    wrong server, or worse, a non-loopback server over cleartext. Naming a
+    connection knob in ``provider_options`` fails closed naming the environment
+    variable to set instead. See :func:`_connection`."""
 
     image: str = ""
     ttl_s: int = 0
     env: Mapping[str, str] = field(default_factory=dict)
     resource: Mapping[str, str] = field(default_factory=dict)
     boot: BootOptions = field(default_factory=BootOptions)
-    domain: str = ""
-    protocol: str = ""
-    allow_insecure_remote: bool | None = None
 
-    _KNOWN = frozenset({"image", "ttl_s", "ready_timeout_s", "python", "bootstrap",
-                        "domain", "protocol", "allow_insecure_remote"})
+    _KNOWN = frozenset({"image", "ttl_s", "ready_timeout_s", "python", "bootstrap"})
 
     @classmethod
     def resolve(cls, profile: Any, env: Mapping[str, str]) -> "OpenSandboxOptions":
         opts = dict(getattr(profile, "provider_options", None) or {})
+        removed = sorted(set(opts) & set(_REMOVED_INLINE_OPTIONS))
+        if removed:
+            raise ProviderUnavailableError(
+                "opensandbox: " + "; ".join(
+                    f"provider_options.{key!r} is not supported — set "
+                    f"{_REMOVED_INLINE_OPTIONS[key]} in the environment instead"
+                    for key in removed))
         unknown = sorted(set(opts) - cls._KNOWN)
         if unknown:
             raise ProviderUnavailableError(
@@ -127,9 +138,6 @@ class OpenSandboxOptions:
             env={str(k): str(v) for k, v in (getattr(profile, "env", None) or {}).items()},
             resource=resource,
             boot=BootOptions.from_profile(profile, opts),
-            domain=str(opts.get("domain") or "").strip(),
-            protocol=str(opts.get("protocol") or "").strip(),
-            allow_insecure_remote=_as_bool(opts.get("allow_insecure_remote")),
         )
 
 
@@ -203,15 +211,6 @@ def _allow_insecure_remote(env: Mapping[str, str]) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-def _as_bool(value: Any) -> bool | None:
-    """A ``provider_options`` boolean: ``None`` means "not set, fall back to env"."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
 def _guard_cleartext(protocol: str, domain: str, allow_insecure: bool) -> None:
     if protocol == "http" and not allow_insecure and not _is_loopback_host(_host(domain)):
         raise ProviderUnavailableError(
@@ -220,27 +219,18 @@ def _guard_cleartext(protocol: str, domain: str, allow_insecure: bool) -> None:
             "OPEN_SANDBOX_ALLOW_INSECURE_REMOTE=true to disable this check — unsafe)")
 
 
-def _connection(env: Mapping[str, str], opts: OpenSandboxOptions | None = None) -> Any:
+def _connection(env: Mapping[str, str]) -> Any:
     """The connection config for every verb (create, list, connect, kill).
 
-    ``opts`` (the ``provider_options`` resolution of the ``create`` path) supplies
-    the inline connection knobs when present; they win over the environment. The
-    cleartext guard runs here, before the first SDK import, so the lookup and
-    reattach paths — which have only ``env`` — fail closed exactly like
-    ``create`` does."""
+    The connection is environment-only: ``create``, ``attach``, ``release`` and
+    ``reap`` run in separate processes that only see ``env``, so the domain,
+    protocol and insecure-remote allowance are resolved here from the environment
+    alone (through the vault chain). The cleartext guard runs before the first
+    SDK import, so every verb fails closed exactly alike."""
     os.environ.setdefault("OPENSANDBOX_DISABLE_METRICS", "1")
-    if opts is not None and opts.domain:
-        domain = opts.domain
-    else:
-        domain = resolve_provider_secret("OPEN_SANDBOX_DOMAIN", env, provider=NAME)
-    if opts is not None and opts.protocol:
-        protocol = _protocol_from({"OPEN_SANDBOX_PROTOCOL": opts.protocol})
-    else:
-        protocol = _protocol_from(env)
-    if opts is not None and opts.allow_insecure_remote is not None:
-        allow_insecure = opts.allow_insecure_remote
-    else:
-        allow_insecure = _allow_insecure_remote(env)
+    domain = resolve_provider_secret("OPEN_SANDBOX_DOMAIN", env, provider=NAME)
+    protocol = _protocol_from(env)
+    allow_insecure = _allow_insecure_remote(env)
     _guard_cleartext(protocol, domain, allow_insecure)
     return _sdk().ConnectionConfigSync(
         domain=domain,
@@ -281,11 +271,13 @@ def _as_texts(messages: Any) -> str:
 class _OpenSandbox:
     """An OpenSandbox sandbox as :class:`~.sandbox_node.SandboxHandle`."""
 
-    def __init__(self, sandbox: Any, protocol: str = "http") -> None:
+    def __init__(self, sandbox: Any, protocol: str = "http",
+                 allow_insecure_remote: bool = False) -> None:
         self._sandbox = sandbox
         self.id = str(sandbox.id)
         self.name = self.id
         self._protocol = protocol
+        self._allow_insecure = allow_insecure_remote
         self._home = ""
 
     @property
@@ -357,6 +349,12 @@ class _OpenSandbox:
                 f"opensandbox: sandbox {self.id} endpoint {text!r} has no proxy path — "
                 "the OpenSandbox server runs network_mode=host; mini-ork needs "
                 "network_mode=bridge or a Kubernetes runtime")
+        if (self._protocol == "http" and not self._allow_insecure
+                and not _is_loopback_host(_host(text))):
+            raise ProviderUnavailableError(
+                "opensandbox: the node-agent bearer token would cross the network in "
+                f"cleartext to {_host(text)!r}; use https or a loopback server (or set "
+                "OPEN_SANDBOX_ALLOW_INSECURE_REMOTE=true to disable this check — unsafe)")
         return f"{self._protocol}://{text}", headers
 
     def delete(self, *, wait: bool) -> None:
@@ -389,14 +387,15 @@ class OpenSandboxProvider(SandboxNodeProvider):
             "env": dict(opts.env),
             "metadata": run_labels(NAME, run_id, node_id),
             "resource": dict(opts.resource),
-            "connection_config": _connection(env, opts=opts),
+            "connection_config": _connection(env),
         }
         try:
             sandbox = _sdk().SandboxSync.create(**kwargs)
         except Exception as exc:  # noqa: BLE001
             raise _unavailable("sandbox create", exc) from exc
         return _OpenSandbox(
-            sandbox, protocol=opts.protocol or _protocol_from(env))
+            sandbox, protocol=_protocol_from(env),
+            allow_insecure_remote=_allow_insecure_remote(env))
 
     def _list(self, env: Mapping[str, str],
               metadata: dict[str, str]) -> list[Any]:
@@ -448,7 +447,8 @@ class OpenSandboxProvider(SandboxNodeProvider):
             if _is_gone(exc):
                 return None
             raise _unavailable(f"sandbox connect {handle}", exc) from exc
-        return _OpenSandbox(sandbox, protocol=_protocol_from(env))
+        return _OpenSandbox(sandbox, protocol=_protocol_from(env),
+                            allow_insecure_remote=_allow_insecure_remote(env))
 
     def list_sandboxes(self, env: Mapping[str, str]) -> Iterable[_OpenSandboxListed]:
         query = {LABEL_SANDBOX: "1", LABEL_PROVIDER: NAME}

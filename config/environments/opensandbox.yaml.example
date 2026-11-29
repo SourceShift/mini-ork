@@ -17,7 +17,8 @@
 # $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
 # config/vault.yaml). They are NOT provider_options: create, attach, release and
 # reap run in separate processes that only see the environment, so a
-# provider_option would apply to create alone. A missing domain fails the run
+# provider_option would apply to create alone — naming one fails closed naming
+# the environment variable to set instead. A missing domain fails the run
 # before any API call. The API key (OPEN_SANDBOX_API_KEY) is optional: a local
 # insecure server needs none.
 #

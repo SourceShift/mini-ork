@@ -295,7 +295,8 @@ def test_opensandbox_create_boots_against_the_real_sdk(monkeypatch, tmp_path):
     # create() runs find_run_sandbox first (SandboxManagerSync.create + list),
     # so SandboxSync.create is not the first recorded call — only that it ran.
     assert calls[0] == "SandboxManagerSync.create"
-    assert "SandboxSync.create" in calls
+    assert any(c == "SandboxSync.create" or c.startswith("SandboxSync.create(")
+               for c in calls)
     assert any("files.write_file" in c for c in calls)
     assert any("commands.run" in c for c in calls)
     assert "sandbox.get_endpoint" in calls

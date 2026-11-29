@@ -83,8 +83,11 @@ binds `127.0.0.1`, so the bearer never leaves the sandbox except through the
 token-checking proxy. The adapter refuses a host-mode endpoint
 (`network_mode = host` returns the bare `<host>:<port>`) and refuses `http` to a
 non-loopback server unless `OPEN_SANDBOX_ALLOW_INSECURE_REMOTE=true` is set
-explicitly. Credentials flow only through the vault chain; the API key is
-optional for a local insecure server.
+explicitly. The same cleartext guard also inspects the host `get_endpoint()`
+reports (the server's configured public host), so an SSH tunnel whose connection
+domain is loopback but whose server reports a non-loopback endpoint host is
+refused rather than handed an off-box `http://` node URL. Credentials flow only
+through the vault chain; the API key is optional for a local insecure server.
 
 ## Verified
 

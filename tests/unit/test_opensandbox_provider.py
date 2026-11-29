@@ -268,6 +268,45 @@ def test_host_mode_endpoint_raises_and_kills(monkeypatch):
     assert rec["kills"] == ["sb-1"]
 
 
+def test_endpoint_host_cleartext_guard_and_exemptions(monkeypatch):
+    rec = new_rec()
+    mod = install_opensandbox(monkeypatch, rec)
+    monkeypatch.setattr(sn, "engine_archive", lambda root: ("sha1234", b"tar"))
+    monkeypatch.setattr(sn, "http_ok", lambda url, headers, timeout=10.0: True)
+    provider = mod.OpenSandboxProvider()
+
+    # A loopback connection domain whose server reports a non-loopback public
+    # host (an SSH tunnel): the endpoint's own host must be refused and the
+    # sandbox killed, not left to its TTL.
+    rec["endpoint_text"] = "sandbox.example.com:8080/proxy/7091"
+    with pytest.raises(ProviderUnavailableError) as caught:
+        provider.create(run_id="run-ep", profile=ProfileStub(),
+                        env={"OPEN_SANDBOX_DOMAIN": "localhost:8080"},
+                        engine_root=".")
+    assert "sandbox.example.com" in str(caught.value)
+    assert "cleartext" in str(caught.value)
+    assert rec["kills"] == ["sb-1"]
+
+    # Allowed explicitly: the same non-loopback endpoint host boots over http.
+    rec["kills"] = []
+    node = provider.create(
+        run_id="run-ep-ok", profile=ProfileStub(),
+        env={"OPEN_SANDBOX_DOMAIN": "localhost:8080",
+             "OPEN_SANDBOX_ALLOW_INSECURE_REMOTE": "true"},
+        engine_root=".")
+    assert node.url == "http://sandbox.example.com:8080/proxy/7091"
+    assert rec["kills"] == []
+
+    # https skips the endpoint guard entirely.
+    node = provider.create(
+        run_id="run-ep-tls", profile=ProfileStub(),
+        env={"OPEN_SANDBOX_DOMAIN": "sandbox.example.com:8443",
+             "OPEN_SANDBOX_PROTOCOL": "https"},
+        engine_root=".")
+    assert node.url.startswith("https://")
+    assert "sandbox.example.com" in node.url
+
+
 def test_cleartext_guard_and_exemptions(monkeypatch):
     rec = new_rec()
     mod = install_opensandbox(monkeypatch, rec)
@@ -463,6 +502,24 @@ def test_unknown_option_and_allowlist_fail_closed(monkeypatch):
         provider.spawn_sandbox(run_id="run-net", profile=ProfileStub(network="allowlist"),
                                env={"OPEN_SANDBOX_DOMAIN": "localhost:8080"})
     assert "not wired for opensandbox yet" in str(caught.value)
+    assert rec["creates"] == []
+
+
+def test_inline_connection_options_rejected_naming_env_var(monkeypatch):
+    rec = new_rec()
+    mod = install_opensandbox(monkeypatch, rec)
+    provider = mod.OpenSandboxProvider()
+    for option, env_var in [
+        ("domain", "OPEN_SANDBOX_DOMAIN"),
+        ("protocol", "OPEN_SANDBOX_PROTOCOL"),
+        ("allow_insecure_remote", "OPEN_SANDBOX_ALLOW_INSECURE_REMOTE"),
+    ]:
+        with pytest.raises(ProviderUnavailableError) as caught:
+            provider.spawn_sandbox(
+                run_id="run-inline",
+                profile=ProfileStub(provider_options={option: "x"}),
+                env={"OPEN_SANDBOX_DOMAIN": "localhost:8080"})
+        assert env_var in str(caught.value)
     assert rec["creates"] == []
 
 
