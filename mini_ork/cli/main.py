@@ -2739,6 +2739,7 @@ def _build_default_registry() -> dict:
     registry["apikeys"] = _native_module_handler("mini_ork.cli.apikeys_cmd")
     # "sandbox-gc" — same dash-not-importable case; sweeps leaked sandboxes.
     registry["sandbox-gc"] = _native_module_handler("mini_ork.cli.sandbox_gc")
+    registry["eval-report"] = _native_module_handler("mini_ork.cli.eval_report_cmd")
     registry["execute"] = _execute_inprocess
     for sub, module in _NATIVE_MODULE_SUBS.items():
         registry[sub] = _native_module_handler(module)

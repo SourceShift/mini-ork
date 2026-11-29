@@ -1,0 +1,16 @@
+# Tier selection for `mini-ork eval-report`.
+#
+# Copy to <home>/config/eval-report.yaml (usually .mini-ork/config/).
+# A missing file means `simple`, so a laptop install works with no config.
+tier: simple
+
+# simple — the laptop tier. No secrets, no server. The report carries the
+# absolute state.db path and is meant for the operator on this machine.
+#
+# secure — the shareable tier. Every string value is redacted (the home path
+# becomes <home>, your user home becomes ~, db becomes <home>/state.db) and the
+# report carries an HMAC-SHA256 signature so a recipient can prove it was not
+# edited. The signing key is MO_REPORT_SIGNING_KEY, resolved through the vault
+# (mini_ork.dispatch.vault.vault_environment). It fails closed: a missing key, or
+# a secret chain that offers no at-rest protection (env/file only), is a clear
+# error and no report is written.

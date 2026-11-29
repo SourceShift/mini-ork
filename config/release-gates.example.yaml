@@ -1,0 +1,24 @@
+# Release gates for `mini-ork eval-report`.
+#
+# Copy to <home>/config/release-gates.yaml (usually .mini-ork/config/) or pass
+# with --gates FILE. Every key is optional; a gate set to `null` is not applied.
+# An unknown key is a hard error — a typo'd gate must not silently do nothing.
+
+# Minimum number of considered runs (published/failed/rolled_back) before a
+# verdict other than INSUFFICIENT_DATA is possible.
+min_runs: 5
+
+# Minimum published / considered. The delivery floor for a release.
+min_delivery_rate: 0.8
+
+# Maximum fraction of considered runs that produced any vacuous evidence.
+max_vacuous_rate: 0.05
+
+# Minimum pass / (pass + fail) across verifier_results. null disables it.
+min_verifier_pass_rate: null
+
+# Maximum per-run nearest-rank p95 cost in USD. null disables it.
+max_p95_cost_usd: null
+
+# Maximum per-run nearest-rank p95 duration in seconds. null disables it.
+max_p95_duration_s: null
