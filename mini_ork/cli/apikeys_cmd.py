@@ -51,6 +51,12 @@ def _build_parser() -> argparse.ArgumentParser:
     create.add_argument(
         "--expires-days", type=int, default=None, metavar="N", help="days until expiry"
     )
+    create.add_argument(
+        "--role",
+        default=None,
+        metavar="ROLE",
+        help="team role: viewer, operator or admin (validated by the store)",
+    )
     create.add_argument("--json", dest="as_json", action="store_true", help="emit JSON")
 
     listing = sub.add_parser("list", help="list keys")
@@ -58,6 +64,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     revoke = sub.add_parser("revoke", help="revoke a key by id")
     revoke.add_argument("key_id", metavar="KEY_ID")
+
+    role_cmd = sub.add_parser("set-role", help="set or clear a key's team role")
+    role_cmd.add_argument("key_id", metavar="KEY_ID")
+    role_cmd.add_argument(
+        "role",
+        metavar="ROLE",
+        help="viewer, operator, admin, or 'none' to clear",
+    )
 
     sub.add_parser("tier", help="show the configured tier and whether it is ready")
     return parser
@@ -69,6 +83,7 @@ def _cmd_create(ns: argparse.Namespace) -> int:
         label=ns.label,
         scopes=list(ns.scopes),
         expires_days=ns.expires_days,
+        role=ns.role,
     )
     if ns.as_json:
         sys.stdout.write(json.dumps({"token": token, "key": record}) + "\n")
@@ -84,11 +99,12 @@ def _cmd_list(ns: argparse.Namespace) -> int:
     if ns.as_json:
         sys.stdout.write(json.dumps(records) + "\n")
         return 0
-    headers = ("KEY_ID", "LABEL", "SCOPES", "STATUS", "EXPIRES")
+    headers = ("KEY_ID", "LABEL", "ROLE", "SCOPES", "STATUS", "EXPIRES")
     rows = [
         (
             record["key_id"],
             str(record.get("label") or ""),
+            str(record.get("role") or "-"),
             ",".join(record.get("scopes") or []),
             record.get("status") or "",
             record.get("expires_at") or "-",
@@ -115,6 +131,15 @@ def _cmd_revoke(ns: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_set_role(ns: argparse.Namespace) -> int:
+    role = None if ns.role == "none" else ns.role
+    if apikeys.set_role(_home(), ns.key_id, role):
+        sys.stdout.write(f"{ns.key_id}: role={'none' if role is None else role}\n")
+        return 0
+    sys.stderr.write(f"no key with id {ns.key_id}\n")
+    return 1
+
+
 def _cmd_tier(_ns: argparse.Namespace) -> int:
     tier, ready, detail = apikeys.tier_status(_home())
     sys.stdout.write(f"tier: {tier}\n")
@@ -127,6 +152,7 @@ _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
     "revoke": _cmd_revoke,
+    "set-role": _cmd_set_role,
     "tier": _cmd_tier,
 }
 

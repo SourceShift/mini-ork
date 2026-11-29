@@ -31,6 +31,8 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request, status
 
+from .rbac import role_at_least
+
 
 def _token_file_path() -> Path:
     home = os.environ.get("MINI_ORK_HOME") or os.path.join(os.getcwd(), ".mini-ork")
@@ -65,6 +67,17 @@ def require_token(request: Request) -> str:
     detail (no information leak about whether the token was missing
     versus wrong).
     """
+    # Team mode: the RBAC middleware already authenticated this request against
+    # the API key store and recorded the principal. An operator-or-above
+    # principal stands in for the single-operator token file, so a team needs no
+    # plaintext auth-tokens.txt at all. Team mode off sets no principal, so this
+    # branch never runs and the behaviour below is unchanged.
+    # ``getattr`` on a stub request (the token unit tests pass a bare object
+    # with only ``headers``) must not raise — fall back to "no principal".
+    principal = getattr(getattr(request, "state", None), "mo_principal", None)
+    if isinstance(principal, dict) and role_at_least(principal.get("role"), "operator"):
+        return str(principal.get("label") or "<unlabeled>")
+
     auth_header = request.headers.get("authorization") or ""
     if not auth_header.lower().startswith("bearer "):
         raise HTTPException(

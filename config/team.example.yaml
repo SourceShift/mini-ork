@@ -1,0 +1,33 @@
+# mini-ork team mode — role-based access for `mini-ork serve`.
+#
+# Copy to <home>/config/team.yaml to switch it on. With no file here (or with
+# `enabled: false`) the server behaves exactly as before: one operator, write
+# endpoints guarded by auth-tokens.txt.
+#
+# Roles live on the scoped API keys (`mini-ork apikeys create --role ...`):
+#   viewer   < operator < admin
+# A key may carry a recipe scope, a role, or both. A key with no role can never
+# authenticate a team-mode request.
+#
+# Unknown keys and unknown tiers are configuration errors: the server answers
+# every request with 503 rather than falling back to no auth.
+
+enabled: false
+
+# tier: simple
+#   The laptop tier. Enforcement works with keys from any API-key store. Good
+#   for trying team mode on one machine.
+#
+# tier: secure
+#   The shared-deployment tier. In addition to the role enforcement above, the
+#   API-key store must itself be `secure` (see config/apikeys.example.yaml and
+#   `mini-ork apikeys tier`); otherwise every request gets 503
+#   "team secure tier needs secure-tier API keys". Use this for anything that
+#   binds beyond 127.0.0.1.
+tier: simple
+
+# Append one JSON line per non-GET/HEAD request (including denied ones) to
+# <home>/audit/team-access.jsonl (mode 0600). The line records at / key_id /
+# label / role / method / path / status — never a token, a query string or a
+# request body. Defaults to true.
+audit: true

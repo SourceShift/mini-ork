@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .deps import get_db, get_home, set_home_override
+from .rbac import TeamRBACMiddleware
 from .routes import (
     a2a as a2a_routes,
     agent_server,
@@ -55,6 +56,14 @@ def create_app(home: Path | None = None, dev_cors: bool = True) -> FastAPI:
         version="0.1.0",
         description="Read-only HTTP surface over .mini-ork/state.db + runs/",
     )
+
+    # Team mode: role-based access on scoped API keys. A no-op unless
+    # <home>/config/team.yaml enables it. Registered *before* CORS so CORS is
+    # added last and therefore wraps it from outside (Starlette wraps
+    # last-added first): a 401/403/503 from RBAC still carries the CORS
+    # headers a cross-origin browser needs to read the denial. RBAC exempts
+    # OPTIONS itself, so preflight is unaffected either way.
+    app.add_middleware(TeamRBACMiddleware)
 
     if dev_cors:
         app.add_middleware(

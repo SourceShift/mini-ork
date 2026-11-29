@@ -32,18 +32,20 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import ClassVar, Iterator
 
 import yaml
 
 __all__ = [
     "ApiKeyConfigError",
     "KeyCheck",
+    "ROLES",
     "bearer_token",
     "create_key",
     "list_keys",
     "load_tier",
     "revoke_key",
+    "set_role",
     "tier_status",
     "verify_key",
 ]
@@ -53,12 +55,24 @@ class ApiKeyConfigError(Exception):
     """A tier or pepper configuration problem. Fail closed; never fail open."""
 
 
+ROLES = ("viewer", "operator", "admin")
+"""Assignable roles, weakest first. A key may carry one, a scope, or both."""
+
+
 @dataclass(frozen=True)
 class KeyCheck:
     """The outcome of :func:`verify_key`.
 
     ``reason`` is one of ``ok``, ``malformed``, ``unknown_key``, ``revoked``,
     ``expired``, ``bad_secret``, ``scope_denied`` or ``no_keys``.
+
+    ``role`` is the role recorded on the key (``None`` when it has none). It is
+    declared as a :class:`typing.ClassVar` rather than a dataclass field: the
+    frozen five-field record is a compatibility contract pinned by
+    ``tests/unit/test_apikeys_py.py``, while callers still read ``check.role``.
+    The class default answers ``None``; :func:`verify_key` attaches the per-key
+    role with ``object.__setattr__`` so a frozen instance is never mutated via
+    its normal setter.
     """
 
     ok: bool
@@ -66,6 +80,8 @@ class KeyCheck:
     label: str | None
     scopes: tuple[str, ...]
     reason: str
+
+    role: ClassVar[str | None] = None
 
 
 _TOKEN_RE = re.compile(r"^mok_([0-9a-f]{12})_([A-Za-z0-9_-]{43})$")
@@ -354,8 +370,30 @@ def _is_expired(expires_at, now: datetime) -> bool:
 # ── scope / expiry policy ────────────────────────────────────────────────────
 
 
-def _validated_scopes(scopes, tier: str) -> list[str]:
-    if not isinstance(scopes, (list, tuple)) or not scopes:
+def _validated_role(role) -> str | None:
+    """``role`` as a known role name, or ``None`` (no role). Anything else raises."""
+    if role is None:
+        return None
+    if not isinstance(role, str) or role not in ROLES:
+        raise ValueError(
+            f"invalid role {role!r}; use one of {', '.join(ROLES)} or none"
+        )
+    return role
+
+
+def _validated_scopes(scopes, tier: str, *, allow_empty: bool = False) -> list[str]:
+    """Validate ``scopes``; an empty list is only accepted with ``allow_empty``.
+
+    A key may carry recipe scopes, a role, or both (team mode). A role-only key
+    legitimately has no scopes, so :func:`create_key` passes ``allow_empty`` when
+    a role was given. A key with neither is still rejected: it could authenticate
+    nothing.
+    """
+    if not isinstance(scopes, (list, tuple)):
+        raise ValueError("scopes must be a list or tuple of strings")
+    if not scopes:
+        if allow_empty:
+            return []
         raise ValueError("at least one scope is required (e.g. recipe:code-fix)")
     checked: list[str] = []
     for scope in scopes:
@@ -406,6 +444,7 @@ def _public_record(key_id: str, entry: dict, now: datetime) -> dict:
     return {
         "key_id": key_id,
         "label": entry.get("label"),
+        "role": entry.get("role"),
         "scopes": list(entry.get("scopes") or []),
         "created_at": entry.get("created_at"),
         "expires_at": entry.get("expires_at"),
@@ -432,12 +471,22 @@ def create_key(
     label: str,
     scopes: list[str],
     expires_days: int | None = None,
+    role: str | None = None,
     now: datetime | None = None,
 ) -> tuple[str, dict]:
-    """Mint a key and return ``(token, public_record)``. The token is shown once."""
+    """Mint a key and return ``(token, public_record)``. The token is shown once.
+
+    A key may carry recipe scopes, a role, or both. ``scopes`` may be empty only
+    when ``role`` is given: a role-only key is a valid team-mode credential, but
+    a key with neither a scope nor a role could authorize nothing and is
+    rejected.
+    """
     home = Path(home)
+    # Validate the role before anything is written: a rejected value must leave
+    # no pepper, no store entry and no key behind.
+    checked_role = _validated_role(role)
     tier = load_tier(home)
-    checked_scopes = _validated_scopes(scopes, tier)
+    checked_scopes = _validated_scopes(scopes, tier, allow_empty=checked_role is not None)
     days = _expiry_days(tier, expires_days)
 
     created = _to_utc(now)
@@ -454,7 +503,7 @@ def create_key(
             key_id = secrets.token_hex(6)
         secret = secrets.token_urlsafe(32)
         digest = hmac.new(pepper_key, secret.encode("utf-8"), hashlib.sha256).hexdigest()
-        store["keys"][key_id] = {
+        entry = {
             "label": label,
             "scopes": list(checked_scopes),
             "digest": digest,
@@ -462,12 +511,19 @@ def create_key(
             "expires_at": expires_at,
             "revoked_at": None,
         }
+        # Existing stores have no "role" key and read as null. A key minted
+        # without a role keeps that same on-disk shape (the store's field set is
+        # a compatibility contract), so only a real role is written.
+        if checked_role is not None:
+            entry["role"] = checked_role
+        store["keys"][key_id] = entry
         _save_store(home, store)
 
     token = f"mok_{key_id}_{secret}"
     record = {
         "key_id": key_id,
         "label": label,
+        "role": checked_role,
         "scopes": list(checked_scopes),
         "created_at": created_at,
         "expires_at": expires_at,
@@ -501,6 +557,26 @@ def revoke_key(home: Path, key_id: str, *, now: datetime | None = None) -> bool:
         if entry.get("revoked_at"):
             return True
         entry["revoked_at"] = _iso(moment)
+        _save_store(home, store)
+        return True
+
+
+def set_role(home: Path, key_id: str, role: str | None) -> bool:
+    """Set (or clear, with ``None``) the role on ``key_id``.
+
+    Unknown id → ``False``. The write takes the same flock and atomic
+    replace as every other store write, so it cannot interleave with a mint
+    or a revoke. An invalid role raises :class:`ValueError` before the lock
+    is taken.
+    """
+    checked_role = _validated_role(role)
+    home = Path(home)
+    with _write_lock(home):
+        store = _load_store(home)
+        entry = store["keys"].get(key_id)
+        if entry is None:
+            return False
+        entry["role"] = checked_role
         _save_store(home, store)
         return True
 
@@ -550,7 +626,11 @@ def verify_key(
     if scope is not None and "*" not in scopes and scope not in scopes:
         return KeyCheck(ok=False, key_id=key_id, label=label, scopes=scopes, reason="scope_denied")
 
-    return KeyCheck(ok=True, key_id=key_id, label=label, scopes=scopes, reason="ok")
+    result = KeyCheck(ok=True, key_id=key_id, label=label, scopes=scopes, reason="ok")
+    # role is a ClassVar (see the class docstring); attach the per-key value
+    # without going through the frozen __setattr__.
+    object.__setattr__(result, "role", entry.get("role"))
+    return result
 
 
 def bearer_token(authorization_header: str | None) -> str | None:
