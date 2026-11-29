@@ -2,9 +2,11 @@
 
 A workflow node of `type: a2a` sends **one** message to an agent that speaks the
 [Agent2Agent (A2A) protocol](https://a2a-protocol.org), polls the resulting task
-until it finishes, and passes or fails the node from that outcome. Use it when a
-step belongs to another agent platform — a Nexent knowledge agent, a Google ADK
-agent, a remote partner — rather than to a mini-ork model.
+until it finishes, and passes or fails the node from that outcome. An agent may
+instead answer the message directly, without a task; that reply is the result
+and the node finishes immediately (see [Replies](#replies--a-task-or-a-direct-message)).
+Use it when a step belongs to another agent platform — a Nexent knowledge agent,
+a Google ADK agent, a remote partner — rather than to a mini-ork model.
 
 The reverse direction (other platforms calling mini-ork) is covered in
 [`a2a.md`](a2a.md); this page is the outbound client.
@@ -46,6 +48,13 @@ nodes:
 Exactly one of `message` / `message_file` is required. The schema rejects both,
 neither, an unknown field, or a `credential` that is not an uppercase secret name
 (`^[A-Z][A-Z0-9_]{1,63}$`) — a literal token must never be committed to a recipe.
+The schema also requires the whole `a2a:` block on every `type: a2a` node, so a
+missing block fails at compile time rather than mid-run.
+
+A relative `{kickoff}` in `message` resolves against the run directory first,
+then against `MO_TARGET_CWD` (the tree the run edits, falling back to the
+current directory) — the same target `subgraph` nodes use, never the engine
+root.
 
 ## Discovery and the URL policy
 
@@ -105,20 +114,64 @@ value: `credential <NAME> has a control character … cannot be sent in an HTTP
 header`. This matters because `http.client` refuses such a header with a
 `ValueError` that quotes the header value. Fix the secrets file's line endings.
 
+## Replies — a Task or a direct Message
+
+The A2A spec lets an agent answer `SendMessage` in two ways, and the client
+normalises both so a caller never has to guess which arrived:
+
+- **`{"kind": "task", "task": <Task>}`** — the usual case. The node polls
+  `GetTask` until the task reaches a terminal state (below).
+- **`{"kind": "message", "message": <Message>}`** — a direct answer. There is no
+  task to poll: the node records `final_state: "completed"`, `reply: "message"`,
+  `task_id: null` and `polls: 0`, writes the message's text parts to
+  `a2a-<node>.md`, and returns `(0, "done")`.
+
+Both the v1.0 wrapped form (`{"task": …}` / `{"message": …}`) and a bare object
+are accepted (a Task with `id` and `status`, or a Message with `kind: "message"`
+— or `parts` and `role` and no `status`). A Task without a non-empty `id`, or a
+reply that is neither, fails the node before any poll with a reason such as
+`agent returned a task without an id`.
+
 ## Outputs
 
 The handler writes two files into the run directory:
 
-- **`a2a-<node>.json`** — `agent_url`, `endpoint`, `skill`, `task_id`,
-  `final_state`, `polls`, `duration_s`, `artifacts`, `status_message`. No token.
-- **`a2a-<node>.md`** — the concatenated text of every artifact plus the status
-  message, so a downstream node can consume the answer as plain markdown.
+- **`a2a-<node>.json`** — `agent_url`, `endpoint`, `skill`, `task_id`, `reply`
+  (`"task"` or `"message"`), `final_state`, `polls`, `duration_s`, `artifacts`,
+  `status_message`. `task_id` is `null` for a direct Message reply. No token.
+- **`a2a-<node>.md`** — the concatenated text of every artifact (or the direct
+  message's parts) plus the status message, so a downstream node can consume
+  the answer as plain markdown.
 
 It also prints one status line in the `subgraph` style:
 
 ```
   [a2a] gather -> https://knowledge.example.com/a2a completed (task 8f3c…)
 ```
+
+## Declared outputs
+
+When the node declares `outputs:` in `workflow.yaml`, the `a2a-<node>.md`
+markdown is published into the **first** declared port through the same
+artifact-ledger mechanism every other node uses (`ArtifactLedger.output_path`
+plus the run-local `workspace/manifests/<node>.outputs.json` record a downstream
+`inputs:` consumer reads). No separate file-name convention is introduced.
+
+```yaml
+  - name: gather
+    type: a2a
+    dispatch_mode: serial
+    a2a:
+      agent_url: https://knowledge.example.com
+      message: "Summarise the release notes in: {kickoff}"
+    outputs:
+      - name: notes
+        path: gather-notes.md
+```
+
+With no `outputs:` declared, behaviour is as above: the answer lives in
+`a2a-<node>.md`. A declaration the ledger cannot satisfy fails the node rather
+than silently leaving a consumer with nothing.
 
 ## Task states and the node result
 

@@ -103,6 +103,12 @@
       "additionalProperties": false,
       "if": { "properties": { "type": { "const": "subgraph" } }, "required": ["type"] },
       "then": { "required": ["recipe"] },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "a2a" } }, "required": ["type"] },
+          "then": { "required": ["a2a"] }
+        }
+      ],
       "properties": {
         "name": {
           "type": "string",

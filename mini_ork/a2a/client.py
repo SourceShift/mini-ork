@@ -2,8 +2,9 @@
 
 This is the outbound counterpart to :mod:`mini_ork.web.routes.a2a`. A recipe
 step names an Agent Card (or a base URL whose well-known card it can fetch),
-sends one ``SendMessage``, then polls ``GetTask`` until the task reaches a
-terminal state.
+sends one ``SendMessage``, and then polls ``GetTask`` until the task reaches a
+terminal state — unless the agent answered with a direct Message, which
+:func:`send` reports as such so the caller can skip polling entirely.
 
 Only ``urllib`` and ``json`` from the standard library are used; there is no
 ``a2a-sdk``, ``httpx`` or ``requests`` dependency. Two security properties are
@@ -412,6 +413,25 @@ def _rpc_call(
     raise A2AClientError(f"{method} returned no result")
 
 
+def _normalise_reply(reply: dict) -> dict:
+    """Classify one ``SendMessage`` result as a Task or a Message envelope.
+
+    A2A lets an agent answer with either, so the caller never has to guess which
+    arrived. ``_rpc_call`` has already unwrapped a v1 ``{"task": ...}`` result;
+    this sees a bare Task, a Message, or a v1 ``{"message": ...}`` wrapper.
+    """
+    wrapped = reply.get("message")
+    if isinstance(wrapped, dict):
+        return {"kind": "message", "message": wrapped}
+    if "status" in reply:
+        if not str(reply.get("id") or "").strip():
+            raise A2AClientError("agent returned a task without an id")
+        return {"kind": "task", "task": reply}
+    if reply.get("kind") == "message" or ("parts" in reply and "role" in reply):
+        return {"kind": "message", "message": reply}
+    raise A2AClientError("agent returned neither a Task nor a Message")
+
+
 def send(
     endpoint: str,
     text: str,
@@ -421,7 +441,19 @@ def send(
     timeout_s: float,
     fetch=None,
 ) -> dict:
-    """Send one user message; return the Task the agent replies with."""
+    """Send one user message; return the reply as a tagged envelope.
+
+    The reply is normalized to one of::
+
+        {"kind": "task", "task": <Task>}        # poll it for the outcome
+        {"kind": "message", "message": <Message>}  # the answer itself
+
+    Both the v1.0 wrapped form (``{"task": ...}`` / ``{"message": ...}``) and a
+    bare object are accepted (a Task with ``id`` and ``status``, or a Message
+    with ``kind: "message"`` — or ``parts`` and ``role`` and no ``status``).
+    Anything else, and a Task without a non-empty ``id``, raises
+    :class:`A2AClientError`.
+    """
     message: dict = {
         "role": "ROLE_USER",
         "parts": [{"text": str(text)}],
@@ -430,10 +462,11 @@ def send(
     params: dict = {"message": message}
     if skill:
         params["metadata"] = {"skill": skill}
-    return _rpc_call(
+    reply = _rpc_call(
         endpoint, "SendMessage", params,
         token=token, timeout_s=timeout_s, fetch=fetch,
     )
+    return _normalise_reply(reply)
 
 
 def get(

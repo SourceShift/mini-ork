@@ -388,9 +388,11 @@ def test_send_get_accept_both_shapes(serve, call, shape):
     serve.on_json(lambda i: i["url"].endswith("/a2a"), _envelope(result))
     if call == "send":
         got = client.send(ENDPOINT, "hello", skill="s", token=None, timeout_s=5)
+        # send normalizes the reply to a tagged envelope; get returns the Task.
+        assert got == {"kind": "task", "task": task}
     else:
         got = client.get(ENDPOINT, "t-1", token=None, timeout_s=5)
-    assert got == task
+        assert got == task
 
 
 def test_send_message_shape_and_headers(serve):

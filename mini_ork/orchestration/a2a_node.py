@@ -21,6 +21,7 @@ Two properties are load-bearing:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -91,23 +92,28 @@ def _run_kickoff(run_dir: Path, ctx) -> str | None:
     ``<run_dir>/kickoff.md`` wins when present. Otherwise resolve the run's
     recorded kickoff the way :mod:`mini_ork.orchestration.subgraph` does —
     ``task_runs.kickoff_path`` — so a run whose kickoff lives under
-    ``.mini-ork/kickoffs/`` still hands the external agent the real text.
+    ``.mini-ork/kickoffs/`` still hands the external agent the real text. The
+    target is ``MO_TARGET_CWD`` (falling back to the current directory), not the
+    engine root: a relative kickoff belongs to the tree the run edits, exactly
+    as :func:`mini_ork.orchestration.subgraph.handle` resolves it.
     """
     path = run_dir / "kickoff.md"
     try:
         return path.read_text(encoding="utf-8")
     except OSError:
         pass
+    from mini_ork.context import context_env_snapshot
     from mini_ork.orchestration.subgraph import _resolve_kickoff
 
     db = str(getattr(ctx, "db", "") or "")
     run_id = str(getattr(ctx, "run_id", "") or "")
     if not db or not run_id:
         return None
+    target = context_env_snapshot().get("MO_TARGET_CWD") or os.getcwd()
     resolved = _resolve_kickoff(
         str(getattr(ctx, "kickoff", "") or ""),
         run_dir=str(run_dir),
-        target=str(getattr(ctx, "root", "") or ""),
+        target=target,
         db=db,
         run_id=run_id,
     )
@@ -171,8 +177,11 @@ def _scrub_token(text: object, token: str | None) -> str:
     return text
 
 
-def _write_records(run_dir: Path, node_id: str, record: dict) -> None:
-    """Write ``a2a-<node>.json`` and ``a2a-<node>.md`` (never a token)."""
+def _write_records(run_dir: Path, node_id: str, record: dict) -> str:
+    """Write ``a2a-<node>.json`` and ``a2a-<node>.md`` (never a token).
+
+    Returns the markdown so a declared output can carry exactly that content.
+    """
     (run_dir / f"a2a-{node_id}.json").write_text(
         json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     lines = []
@@ -186,11 +195,56 @@ def _write_records(run_dir: Path, node_id: str, record: dict) -> None:
             lines.append("")
         lines.append("## Status message\n")
         lines.append(str(status_message))
-    (run_dir / f"a2a-{node_id}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    markdown = "\n".join(lines) + "\n"
+    (run_dir / f"a2a-{node_id}.md").write_text(markdown, encoding="utf-8")
+    return markdown
 
 
-def _announce(node_id: str, endpoint: str, state: str, task_id: str) -> None:
-    print(f"  [a2a] {node_id} -> {endpoint} {state} (task {task_id})")
+def _publish_declared_output(ctx, markdown: str) -> tuple[bool, str]:
+    """Route the a2a markdown into the node's first declared output, if any.
+
+    Reuses the artifact-ledger mechanism existing handlers publish through
+    (``ArtifactLedger.output_path`` + ``NodeDispatch.publish_declared_outputs``,
+    the pair ``_handle_transform`` relies on); it does not add a second one. A
+    context without a ledger — a bare executor, a unit-test ``SimpleNamespace``
+    — declares nothing, so this is a no-op. The first declared port receives the
+    same markdown ``a2a-<node>.md`` carries, and publishing records the
+    run-local output manifest a downstream node consumes.
+    """
+    ledger = getattr(ctx, "artifact_ledger", None)
+    workflow = getattr(ctx, "compiled_workflow", None)
+    if ledger is None or workflow is None:
+        return True, ""
+    node_id = str(getattr(ctx, "node_id", "") or "")
+    try:
+        outputs = workflow.nodes[node_id].outputs
+    except (AttributeError, KeyError, TypeError):
+        return True, ""
+    if not outputs:
+        return True, ""
+    try:
+        target = ledger.output_path(workflow, node_id, next(iter(outputs)))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(markdown, encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 — an unresolvable port fails the node
+        return False, f"could not publish the declared output for {node_id}: {exc}"
+    publish = getattr(ctx, "publish_declared_outputs", None)
+    try:
+        if callable(publish):
+            published = publish()
+        else:
+            ledger.publish_node_outputs(workflow, node_id)
+            published = True
+    except Exception as exc:  # noqa: BLE001 — the contract is not met
+        return False, f"could not publish the declared output for {node_id}: {exc}"
+    if not published:
+        return False, f"declared outputs for {node_id} were not published"
+    return True, ""
+
+
+def _announce(node_id: str, endpoint: str, state: str, task_id: str,
+              *, kind: str = "task") -> None:
+    print(f"  [a2a] {node_id} -> {endpoint} {state} ({kind} {task_id})")
 
 
 def handle(ctx) -> tuple[int, str]:
@@ -267,7 +321,7 @@ def handle(ctx) -> tuple[int, str]:
     try:
         endpoint = client.resolve_endpoint(agent_url, timeout_s=timeout_s)
         record["endpoint"] = endpoint
-        task = client.send(endpoint, text, skill=skill, token=token, timeout_s=timeout_s)
+        reply = client.send(endpoint, text, skill=skill, token=token, timeout_s=timeout_s)
     except client.A2AClientError as exc:
         reason = _scrub_token(str(exc), token)
         record["final_state"] = "error"
@@ -277,6 +331,35 @@ def handle(ctx) -> tuple[int, str]:
         _announce(node_id, record["endpoint"], "error", "")
         return 1, reason
 
+    if reply.get("kind") == "message":
+        # A direct Message is the answer: there is no task to poll.
+        message = reply.get("message")
+        if not isinstance(message, dict):
+            message = {}
+        message_text = _scrub_token(_parts_text(message.get("parts")), token)
+        record.update(
+            endpoint=endpoint,
+            task_id=None,
+            final_state="completed",
+            polls=0,
+            reply="message",
+            duration_s=round(_monotonic() - started, 3),
+            artifacts=[message_text] if message_text.strip() else [],
+            status_message="",
+        )
+        markdown = _write_records(run_dir, node_id, record)
+        _announce(node_id, endpoint, "completed",
+                  str(message.get("messageId") or ""), kind="message")
+        published, why = _publish_declared_output(ctx, markdown)
+        if not published:
+            print(f"  [a2a] {node_id} failed: {why}", file=sys.stderr)
+            return 1, why
+        return 0, "done"
+
+    task = reply.get("task")
+    if not isinstance(task, dict):
+        task = {}
+    record["reply"] = "task"
     task_id = str(task.get("id") or "")
     record["task_id"] = _scrub_token(task_id, token)
     polls = 0
@@ -317,9 +400,13 @@ def handle(ctx) -> tuple[int, str]:
         print(f"  [a2a] {node_id} failed: {reason}", file=sys.stderr)
         return 1, reason
 
-    _write_records(run_dir, node_id, record)
+    markdown = _write_records(run_dir, node_id, record)
     _announce(node_id, endpoint, state, _scrub_token(task_id, token))
     if state == "completed":
+        published, why = _publish_declared_output(ctx, markdown)
+        if not published:
+            print(f"  [a2a] {node_id} failed: {why}", file=sys.stderr)
+            return 1, why
         return 0, "done"
     if state in client.ATTENTION_STATES or state in client.TERMINAL_STATES:
         return 1, state
