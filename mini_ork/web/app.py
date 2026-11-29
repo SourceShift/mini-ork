@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .deps import get_db, get_home, set_home_override
 from .routes import (
+    a2a as a2a_routes,
     agent_server,
     artifacts as artifacts_routes,
     chat as chat_routes,
@@ -142,6 +143,7 @@ def create_app(home: Path | None = None, dev_cors: bool = True) -> FastAPI:
     # `tier: secure`, guarded by the platform's own signature. "/api/" is
     # already in _NON_SPA_PREFIXES, so the SPA fallback never shadows them.
     app.include_router(chat_routes.router)
+    app.include_router(a2a_routes.router)
 
     @app.get("/api")
     def api_index() -> JSONResponse:
@@ -193,6 +195,8 @@ def create_app(home: Path | None = None, dev_cors: bool = True) -> FastAPI:
         # opaquely, and the failure looks like "no data" rather than "not
         # implemented". Same refusal-of-silent-empty posture as the CORS note.
         _NON_SPA_PREFIXES = (
+            ".well-known/",
+            "a2a",
             "api/",
             "ide/",
             "server_info",

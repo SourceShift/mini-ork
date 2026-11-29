@@ -1,0 +1,26 @@
+# A2A (Agent2Agent) server config.
+#
+# Copy this file to <home>/config/a2a.yaml to enable the A2A surface at
+#   GET /.well-known/agent-card.json
+#   POST /a2a
+# The file is read on every request, so edits take effect without a restart.
+#
+# Fail-closed: a missing file, or `enabled` not true, makes every A2A path
+# answer 404 {"error": "a2a not enabled"}. A malformed setting answers 503.
+enabled: true
+
+# simple | secure
+#   simple — only loopback callers; the card's URL comes from the request.
+#   secure — remote callers allowed; public_url is required and must be https,
+#            and the API-key store must also be on the secure tier.
+tier: simple
+
+# Recipe ids exposed as A2A skills. Each must resolve through
+# mini_ork.recipes_catalog.find_recipe(id, home) or the config is rejected.
+skills: [code-fix]
+
+# Secure tier only: the https:// base URL the Agent Card advertises.
+public_url: null
+
+# The largest joined kickoff (in UTF-8 bytes) a SendMessage may carry.
+max_kickoff_bytes: 65536
