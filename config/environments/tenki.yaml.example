@@ -4,6 +4,10 @@
 #   cp config/environments/tenki.yaml.example "$MINI_ORK_HOME/config/environments/tenki.yaml"
 #   mini-ork run code-fix <kickoff> --placement remote --env tenki
 #
+# The connection is environment-only, never under provider_options, because
+# create, attach, release and reap run in separate processes that see only the
+# environment. Set the base URL (LUXOR_BASE_URL, else TENKI_BASE_URL) and the
+# workspace (LUXOR_WORKSPACE_ID, else TENKI_WORKSPACE_ID) in the process env.
 # Credentials are read through the vault chain (env, then
 # $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
 # config/vault.yaml). LUXOR_API_KEY / LUXOR_AUTH_TOKEN take precedence over the
@@ -17,9 +21,6 @@ provider: tenki
 provider_options:
   # Ubuntu 24.04 by default.
   image: ""
-  # workspace_id: ""
-  # base_url: ""          # override the API endpoint; set TENKI_BASE_URL instead
-  #                       # so release/reap (which see only the env) reach it too
   # max_duration_s: 21600  # sandbox is paused (not deleted) at this cap
   # disk_gb: 20            # 5 GiB default is ~56 % used fresh; keep 20
   # ready_timeout_s: 180

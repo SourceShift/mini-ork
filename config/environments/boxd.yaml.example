@@ -4,9 +4,13 @@
 #   cp config/environments/boxd.yaml.example "$MINI_ORK_HOME/config/environments/boxd.yaml"
 #   mini-ork run code-fix <kickoff> --placement remote --env boxd
 #
-# BOXD_API_KEY (a bxd_… API key) is read through the vault chain (env, then
-# $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
-# config/vault.yaml). A missing key fails the run before any API call.
+# The connection is environment-only, never under provider_options, because
+# create, attach, release and reap run in separate processes that see only the
+# environment. Set BOXD_REGION (fra | nyc), BOXD_ORG and BOXD_BASE_URL in the
+# process env. BOXD_API_KEY (a bxd_… credential) is read through the vault
+# chain (env, then $MINI_ORK_HOME/config/secrets.local.sh, or a
+# sops/pass/op/OpenBao backend in config/vault.yaml); a missing key fails the
+# run before any API call.
 #
 # Guide: docs/operator/cloud-sandboxes-boxd.md
 
@@ -16,11 +20,6 @@ provider_options:
   # Ubuntu 24.04 by default. Name an image or a snapshot instead.
   image: ""
   # snapshot: ""
-  # region: fra        # fra | nyc; set BOXD_REGION instead so release/reap
-  #                    # (which see only the env) reach the same region
-  # org: ""
-  # base_url: ""       # override the API endpoint; set BOXD_BASE_URL instead
-  #                    # so release/reap (which see only the env) reach it too
   # ttl_s: 21600       # server-side delete timer (seconds); default 6 h
   # ready_timeout_s: 180
 

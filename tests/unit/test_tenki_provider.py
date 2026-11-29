@@ -50,9 +50,13 @@ class FakeFS:
         self._rec = rec
 
     def write_bytes(self, path, data):
+        if self._rec.get("write_raises") is not None:
+            raise self._rec["write_raises"]
         self._rec["writes"].append((path, bytes(data)))
 
     def read_bytes(self, path):
+        if self._rec.get("read_raises") is not None:
+            raise self._rec["read_raises"]
         self._rec["reads"].append(path)
         return self._rec.get("fs_store", {}).get(path, b"")
 
@@ -78,6 +82,8 @@ class FakeSandbox:
 
     def exec(self, *argv, cwd=None, env=None, timeout=None, input=None):
         self._rec["execs"].append({"id": self.id, "argv": argv, "timeout": timeout})
+        if self._rec.get("exec_raises") is not None:
+            raise self._rec["exec_raises"]
         text = " ".join(str(a) for a in argv)
         if 'printf %s "$HOME"' in text:
             return CommandResult(0, b"/home/tenki", b"", False)
@@ -86,6 +92,8 @@ class FakeSandbox:
         return CommandResult(0, b"", b"", False)
 
     def expose_port(self, port):
+        if self._rec.get("expose_raises") is not None:
+            raise self._rec["expose_raises"]
         self._rec["exposed"].append((self.id, port))
         return ExposedPort(self._rec.get("port_url") or f"https://sb-{port}.gen.tenki.sh")
 
@@ -98,7 +106,7 @@ class FakeSandbox:
 def new_rec():
     return {"clients": [], "creates": [], "sandboxes": [], "wait_ready": [],
             "execs": [], "exposed": [], "closes": [], "lists": [],
-            "writes": [], "reads": []}
+            "list_workspaces": [], "writes": [], "reads": []}
 
 
 def make_tenki_fake(rec):
@@ -128,8 +136,9 @@ def make_tenki_fake(rec):
                     return sandbox
             raise SessionNotFoundError(sandbox_id)
 
-        def list(self, *, tags=None, include_terminated=False):
+        def list(self, *, tags=None, include_terminated=False, workspace_id=None):
             rec["lists"].append(list(tags or []))
+            rec["list_workspaces"].append(workspace_id)
             source = rec["list_result"] if "list_result" in rec else rec["sandboxes"]
             return list(source)
 
@@ -343,6 +352,84 @@ def test_base_url_env_fallback_reaches_lookups(monkeypatch):
     provider.get_sandbox("sb-1", env=env)
     assert rec["clients"] and all(c["base_url"] == "https://api.example.com"
                                   for c in rec["clients"])
+
+
+def test_workspace_env_reaches_create_and_list(monkeypatch):
+    rec = new_rec()
+    install_tenki(monkeypatch, rec)
+    provider = tenki_mod().TenkiProvider()
+    env = {"TENKI_API_KEY": "tk-ws", "LUXOR_WORKSPACE_ID": "ws_1"}
+    provider.spawn_sandbox(run_id="run-ws", profile=ProfileStub(), env=env)
+    assert rec["creates"][0]["workspace_id"] == "ws_1"
+    provider.find_run_sandbox(run_id="run-ws", env=env)
+    provider.list_sandboxes(env)
+    assert rec["list_workspaces"] == ["ws_1", "ws_1"]
+
+
+def test_luxor_base_url_and_workspace_take_precedence(monkeypatch):
+    rec = new_rec()
+    install_tenki(monkeypatch, rec)
+    provider = tenki_mod().TenkiProvider()
+    env = {"TENKI_API_KEY": "tk-pre",
+           "LUXOR_BASE_URL": "https://lux.example.com",
+           "TENKI_BASE_URL": "https://ten.example.com",
+           "LUXOR_WORKSPACE_ID": "ws_lux", "TENKI_WORKSPACE_ID": "ws_ten"}
+    provider.spawn_sandbox(run_id="run-pre", profile=ProfileStub(), env=env)
+    assert rec["clients"][0]["base_url"] == "https://lux.example.com"
+    assert rec["creates"][0]["workspace_id"] == "ws_lux"
+    fb = {"TENKI_API_KEY": "tk-fb", "TENKI_BASE_URL": "https://ten.example.com",
+          "TENKI_WORKSPACE_ID": "ws_fb"}
+    provider.spawn_sandbox(run_id="run-fb", profile=ProfileStub(), env=fb)
+    assert rec["clients"][1]["base_url"] == "https://ten.example.com"
+    assert rec["creates"][1]["workspace_id"] == "ws_fb"
+
+
+@pytest.mark.parametrize("option,var_names", [
+    ("workspace_id", ("LUXOR_WORKSPACE_ID", "TENKI_WORKSPACE_ID")),
+    ("base_url", ("LUXOR_BASE_URL", "TENKI_BASE_URL")),
+])
+def test_inline_connection_options_rejected_naming_env_var(monkeypatch, option, var_names):
+    rec = new_rec()
+    install_tenki(monkeypatch, rec)
+    provider = tenki_mod().TenkiProvider()
+    with pytest.raises(ProviderUnavailableError) as excinfo:
+        provider.spawn_sandbox(run_id="run-inline",
+                               profile=ProfileStub(provider_options={option: "x"}),
+                               env={"TENKI_API_KEY": "tk-inline"})
+    assert any(name in str(excinfo.value) for name in var_names)
+    assert rec["creates"] == []
+
+
+def test_handle_wraps_sdk_errors(monkeypatch):
+    rec = new_rec()
+    install_tenki(monkeypatch, rec)
+    provider = tenki_mod().TenkiProvider()
+    handle = provider.spawn_sandbox(run_id="run-wrap", profile=ProfileStub(),
+                                    env={"TENKI_API_KEY": "tk-wrap"})
+    rec["exec_raises"] = RuntimeError("boom exec")
+    with pytest.raises(ProviderUnavailableError):
+        handle.run("true", timeout=5)
+    with pytest.raises(ProviderUnavailableError):
+        handle.home()
+    with pytest.raises(ProviderUnavailableError):
+        handle.start_background("true")
+    rec["write_raises"] = RuntimeError("boom write")
+    with pytest.raises(ProviderUnavailableError):
+        handle.upload(b"z", "/f")
+    rec["expose_raises"] = RuntimeError("boom expose")
+    with pytest.raises(ProviderUnavailableError):
+        handle.endpoint(7091)
+
+
+def test_download_stays_raw(monkeypatch):
+    rec = new_rec()
+    install_tenki(monkeypatch, rec)
+    provider = tenki_mod().TenkiProvider()
+    handle = provider.spawn_sandbox(run_id="run-raw", profile=ProfileStub(),
+                                    env={"TENKI_API_KEY": "tk-raw"})
+    rec["read_raises"] = RuntimeError("boom read")
+    with pytest.raises(RuntimeError):
+        handle.download("/f")
 
 
 def test_start_background_uses_setsid_nohup_redirects(monkeypatch):

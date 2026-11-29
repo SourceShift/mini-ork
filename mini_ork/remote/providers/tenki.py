@@ -20,6 +20,10 @@ Tenki specifics:
   lists and deletes it.
 * ``LUXOR_API_KEY`` / ``LUXOR_AUTH_TOKEN`` take precedence over the legacy
   ``TENKI_API_KEY`` / ``TENKI_AUTH_TOKEN``.
+* the connection is environment-only: base URL from ``LUXOR_BASE_URL`` (else
+  ``TENKI_BASE_URL``) and workspace from ``LUXOR_WORKSPACE_ID`` (else
+  ``TENKI_WORKSPACE_ID``), because ``create``, ``attach``, ``release`` and
+  ``reap`` run in separate processes that only see the environment.
 * exec returns ``timed_out`` as a flag (output kept), and background processes
   hang unless stdin/stdout/stderr are all redirected.
 
@@ -60,16 +64,27 @@ _CREDENTIALS = (
     ("TENKI_AUTH_TOKEN", "auth_token"),
 )
 
+# The connection knobs that used to be accepted inline as ``provider_options``.
+# They are environment-only now; naming one fails closed naming the env vars.
+_REMOVED_INLINE_OPTIONS = {
+    "workspace_id": ("LUXOR_WORKSPACE_ID", "TENKI_WORKSPACE_ID"),
+    "base_url": ("LUXOR_BASE_URL", "TENKI_BASE_URL"),
+}
+
 
 @dataclass(frozen=True)
 class TenkiOptions:
-    """``provider_options`` keys (all optional): ``image``, ``workspace_id``,
-    ``base_url``, ``max_duration_s``, ``disk_gb``, ``python``, ``bootstrap``,
-    ``ready_timeout_s``."""
+    """``provider_options`` keys (all optional): ``image``, ``max_duration_s``,
+    ``disk_gb``, ``python``, ``bootstrap``, ``ready_timeout_s``.
+
+    The connection is environment-only (base URL from ``LUXOR_BASE_URL`` else
+    ``TENKI_BASE_URL``; workspace from ``LUXOR_WORKSPACE_ID`` else
+    ``TENKI_WORKSPACE_ID``) — see :func:`_client` — because ``create``,
+    ``attach``, ``release`` and ``reap`` run in separate processes that only
+    see the environment. Naming a connection knob in ``provider_options``
+    fails closed naming the environment variables to set instead."""
 
     image: str = ""
-    workspace_id: str = ""
-    base_url: str = ""
     max_duration_s: int = 0
     disk_gb: int = _DEFAULT_DISK_GB
     cpu_cores: int | None = None
@@ -78,12 +93,20 @@ class TenkiOptions:
     allow_domains: list[str] = field(default_factory=list)
     boot: BootOptions = field(default_factory=BootOptions)
 
-    _KNOWN = frozenset({"image", "workspace_id", "base_url", "max_duration_s",
-                        "disk_gb", "python", "bootstrap", "ready_timeout_s"})
+    _KNOWN = frozenset({"image", "max_duration_s", "disk_gb", "python",
+                        "bootstrap", "ready_timeout_s"})
 
     @classmethod
     def resolve(cls, profile: Any, env: Mapping[str, str]) -> "TenkiOptions":
         opts = dict(getattr(profile, "provider_options", None) or {})
+        removed = sorted(set(opts) & set(_REMOVED_INLINE_OPTIONS))
+        if removed:
+            raise ProviderUnavailableError(
+                "tenki: " + "; ".join(
+                    f"provider_options.{key!r} is not supported — set "
+                    f"{' or '.join(_REMOVED_INLINE_OPTIONS[key])} in the "
+                    f"environment instead"
+                    for key in removed))
         unknown = sorted(set(opts) - cls._KNOWN)
         if unknown:
             raise ProviderUnavailableError(
@@ -111,8 +134,6 @@ class TenkiOptions:
                 "block the LLM APIs and pip)")
         return cls(
             image=str(opts.get("image") or getattr(profile, "image", "") or ""),
-            workspace_id=str(opts.get("workspace_id") or ""),
-            base_url=str(opts.get("base_url") or ""),
             max_duration_s=int(opts.get("max_duration_s") or ttl_minutes_default(env) * 60),
             disk_gb=disk_gb,
             cpu_cores=cpu_cores,
@@ -150,15 +171,25 @@ def _credential(env: Mapping[str, str]) -> tuple[str, str]:
         "config/vault.yaml (check with: mini-ork vault which TENKI_API_KEY)")
 
 
-def _client(env: Mapping[str, str], opts: TenkiOptions | None = None) -> Any:
+def _base_url(env: Mapping[str, str]) -> str:
+    """The env-only API endpoint: ``LUXOR_BASE_URL``, else ``TENKI_BASE_URL``."""
+    return str(env.get("LUXOR_BASE_URL") or env.get("TENKI_BASE_URL") or "").strip()
+
+
+def _workspace(env: Mapping[str, str]) -> str:
+    """The env-only workspace: ``LUXOR_WORKSPACE_ID``, else ``TENKI_WORKSPACE_ID``."""
+    return str(env.get("LUXOR_WORKSPACE_ID")
+               or env.get("TENKI_WORKSPACE_ID") or "").strip()
+
+
+def _client(env: Mapping[str, str]) -> Any:
     param, value = _credential(env)
-    # ``base_url`` must reach the lookups too: get_sandbox / find_run_sandbox /
-    # list_sandboxes build a client with no options, so the profile's
-    # ``provider_options.base_url`` is invisible there. ``TENKI_BASE_URL`` is the
-    # env-var fallback every call site sees, exactly like daytona's
-    # ``DAYTONA_API_URL``. Without it, release() would 404 the sandbox as gone
-    # and reap() would never list it while it keeps billing.
-    base_url = (opts.base_url if opts else "") or (env.get("TENKI_BASE_URL") or "").strip()
+    # The base URL must reach every verb: get_sandbox / find_run_sandbox /
+    # list_sandboxes build their own client from the environment alone, so
+    # ``LUXOR_BASE_URL`` / ``TENKI_BASE_URL`` are the only place the endpoint can
+    # live. Without it, release() would 404 the sandbox as gone and reap()
+    # would never list it while it keeps billing.
+    base_url = _base_url(env)
     kwargs: dict[str, Any] = {"base_url": base_url or None}
     kwargs[param] = value
     return _sdk().Client(**kwargs)
@@ -220,13 +251,21 @@ class _TenkiSandbox:
         return self._home
 
     def upload(self, data: bytes, path: str) -> None:
-        self._sandbox.fs.write_bytes(path, data)
+        try:
+            self._sandbox.fs.write_bytes(path, data)
+        except Exception as exc:  # noqa: BLE001
+            raise _unavailable(f"upload {path}", exc) from exc
 
     def download(self, path: str) -> bytes:
+        # Deliberately raw: the SandboxHandle contract treats any exception here
+        # as "the sandbox is not there", so it must not be wrapped.
         return bytes(self._sandbox.fs.read_bytes(path))
 
     def run(self, command: str, *, timeout: int) -> tuple[int, str]:
-        result = self._sandbox.exec("bash", "-lc", command, timeout=timeout)
+        try:
+            result = self._sandbox.exec("bash", "-lc", command, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            raise _unavailable("exec", exc) from exc
         rc = 124 if getattr(result, "timed_out", False) else int(result.exit_code)
         return rc, f"{_as_text(result.stdout)}{_as_text(result.stderr)}"
 
@@ -234,10 +273,16 @@ class _TenkiSandbox:
         # An exec of a background process hangs unless all three streams are
         # redirected away from the exec's pipes.
         script = f"setsid nohup bash -lc {shlex.quote(command)} </dev/null >/dev/null 2>&1 &"
-        self._sandbox.exec("bash", "-lc", script, timeout=60)
+        try:
+            self._sandbox.exec("bash", "-lc", script, timeout=60)
+        except Exception as exc:  # noqa: BLE001
+            raise _unavailable("node-agent start", exc) from exc
 
     def endpoint(self, port: int) -> tuple[str, dict[str, str]]:
-        return str(self._sandbox.expose_port(port).url), {}
+        try:
+            return str(self._sandbox.expose_port(port).url), {}
+        except Exception as exc:  # noqa: BLE001
+            raise _unavailable("expose port", exc) from exc
 
     def delete(self, *, wait: bool) -> None:
         del wait  # close is idempotent on one handle
@@ -262,7 +307,8 @@ class TenkiProvider(SandboxNodeProvider):
     def spawn_sandbox(self, *, run_id: str, profile: Any,
                       env: Mapping[str, str], node_id: str = "") -> _TenkiSandbox:
         opts = TenkiOptions.resolve(profile, env)
-        client = _client(env, opts)
+        client = _client(env)
+        workspace = _workspace(env)
         kwargs: dict[str, Any] = {
             "wait": False,
             "name": sandbox_name(run_id, node_id),
@@ -276,8 +322,8 @@ class TenkiProvider(SandboxNodeProvider):
         }
         if opts.image:
             kwargs["image"] = opts.image
-        if opts.workspace_id:
-            kwargs["workspace_id"] = opts.workspace_id
+        if workspace:
+            kwargs["workspace_id"] = workspace
         if opts.cpu_cores is not None:
             kwargs["cpu_cores"] = opts.cpu_cores
         if opts.memory_mb is not None:
@@ -303,8 +349,12 @@ class TenkiProvider(SandboxNodeProvider):
     def find_run_sandbox(self, *, run_id: str, env: Mapping[str, str],
                          node_id: str = "") -> _TenkiSandbox | None:
         client = _client(env)
+        workspace = _workspace(env)
+        list_kwargs: dict[str, Any] = {"tags": _tags(run_id, node_id)}
+        if workspace:
+            list_kwargs["workspace_id"] = workspace
         try:
-            sandboxes = client.list(tags=_tags(run_id, node_id))
+            sandboxes = client.list(**list_kwargs)
         except Exception as exc:  # noqa: BLE001
             raise _unavailable("sandbox list", exc) from exc
         for sandbox in sandboxes:
@@ -331,10 +381,13 @@ class TenkiProvider(SandboxNodeProvider):
 
     def list_sandboxes(self, env: Mapping[str, str]) -> Iterable[_TenkiSandbox]:
         client = _client(env)
+        workspace = _workspace(env)
         # Paused sandboxes are included: at max_duration Tenki pauses (not
         # terminates), and a paused sandbox still bills storage and must be swept.
-        return [_TenkiSandbox(sb)
-                for sb in client.list(tags=["mo.sandbox", "mo.provider:tenki"])]
+        list_kwargs: dict[str, Any] = {"tags": ["mo.sandbox", "mo.provider:tenki"]}
+        if workspace:
+            list_kwargs["workspace_id"] = workspace
+        return [_TenkiSandbox(sb) for sb in client.list(**list_kwargs)]
 
     def _reap_preflight(self, env: Mapping[str, str]) -> bool:
         # The four-key chain means the generic ``credential_keys`` preflight

@@ -53,8 +53,9 @@ class Machine:
 
 def new_rec():
     return {"machines": [], "creates": [], "order": [], "wait_ready": [],
-            "lists": [], "deletes": [], "execs": [], "egress": [], "clients": [],
-            "proxy_creates": [], "file_uploads": [], "file_downloads": []}
+            "lists": [], "list_orgs": [], "get_orgs": [], "deletes": [],
+            "execs": [], "egress": [], "clients": [], "proxy_creates": [],
+            "file_uploads": [], "file_downloads": []}
 
 
 def make_boxd_fake(rec):
@@ -90,10 +91,12 @@ def make_boxd_fake(rec):
 
         def list(self, labels=None, org=None, region=None):
             rec["lists"].append(dict(labels or {}))
+            rec["list_orgs"].append(org)
             source = rec["list_result"] if "list_result" in rec else rec["machines"]
             return list(source)
 
-        def get(self, id_or_name):
+        def get(self, id_or_name, org=None):
+            rec["get_orgs"].append(org)
             for machine in rec["machines"]:
                 if machine.id == id_or_name or machine.name == id_or_name:
                     return machine
@@ -272,6 +275,31 @@ def test_base_url_and_region_env_fallback_reach_lookups(monkeypatch):
                                   and c["region"] == "nyc" for c in rec["clients"])
 
 
+def test_invalid_region_env_fails_closed_before_any_client(monkeypatch):
+    rec = new_rec()
+    install_boxd(monkeypatch, rec)
+    provider = boxd_mod().BoxdProvider()
+    env = {"BOXD_API_KEY": "bxd-ams", "BOXD_REGION": "ams"}
+    with pytest.raises(ProviderUnavailableError) as excinfo:
+        provider.spawn_sandbox(run_id="run-ams", profile=ProfileStub(), env=env)
+    assert "BOXD_REGION" in str(excinfo.value)
+    assert rec["clients"] == [] and rec["creates"] == []
+
+
+def test_org_env_reaches_create_list_and_get(monkeypatch):
+    rec = new_rec()
+    install_boxd(monkeypatch, rec)
+    provider = boxd_mod().BoxdProvider()
+    env = {"BOXD_API_KEY": "bxd-org", "BOXD_ORG": "acme"}
+    handle = provider.spawn_sandbox(run_id="run-org", profile=ProfileStub(), env=env)
+    assert rec["creates"][0]["kwargs"]["org"] == "acme"
+    provider.find_run_sandbox(run_id="run-org", env=env)
+    provider.list_sandboxes(env)
+    assert rec["list_orgs"] == ["acme", "acme"]
+    assert provider.get_sandbox(handle.id, env=env) is not None
+    assert rec["get_orgs"] == ["acme"]
+
+
 def test_sdk_missing_names_the_pip_extra(monkeypatch):
     monkeypatch.setitem(sys.modules, "boxd", None)
     provider = boxd_mod().BoxdProvider()
@@ -353,8 +381,10 @@ def test_reap_deletes_only_expired_machines(monkeypatch):
 
 
 @pytest.mark.parametrize("stub_kwargs,needles", [
-    ({"provider_options": {"bogus": 1}}, ["region", "ttl_s"]),
-    ({"provider_options": {"region": "tokyo"}}, ["fra", "nyc"]),
+    ({"provider_options": {"bogus": 1}}, ["image", "ttl_s"]),
+    ({"provider_options": {"region": "tokyo"}}, ["BOXD_REGION"]),
+    ({"provider_options": {"org": "acme"}}, ["BOXD_ORG"]),
+    ({"provider_options": {"base_url": "https://x"}}, ["BOXD_BASE_URL"]),
     ({"resources": {"cpus": 3}}, ["1", "2", "4", "8"]),
     ({"resources": {"cpus": 2, "memory": "16g"}}, None),
     ({"network": "allowlist", "allow_domains": []}, ["allow_domains"]),

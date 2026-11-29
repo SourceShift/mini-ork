@@ -25,15 +25,15 @@ OpenSandbox specifics:
 
 Ported from deer-flow's ``community/opensandbox/`` (MIT, commit
 ``8e5a1202c32c960d29c47df92198f6ceacc6f8f8``); see ``THIRD_PARTY.md``.
-``OPEN_SANDBOX_DOMAIN``, ``OPEN_SANDBOX_PROTOCOL`` and
-``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE`` are the connection tier and are read
-through the vault chain by every verb. They are environment-only — there are no
-inline ``provider_options`` for them — because ``create``, ``attach``,
-``release`` and ``reap`` run in separate processes that only see the
-environment, so a provider_option alone would silently apply to ``create`` and
-leave the other verbs reaching the wrong server. Both tiers fail closed; the
-API key is optional (a local ``OPENSANDBOX_INSECURE_SERVER=YES`` server needs
-none).
+``OPEN_SANDBOX_DOMAIN`` and ``OPEN_SANDBOX_API_KEY`` resolve through the vault
+chain, while ``OPEN_SANDBOX_PROTOCOL`` and
+``OPEN_SANDBOX_ALLOW_INSECURE_REMOTE`` are plain environment variables. The
+connection is environment-only — there are no inline ``provider_options`` for
+it — because ``create``, ``attach``, ``release`` and ``reap`` run in separate
+processes that only see the environment, so a provider_option alone would
+silently apply to ``create`` and leave the other verbs reaching the wrong
+server. Both tiers fail closed; the API key is optional (a local
+``OPENSANDBOX_INSECURE_SERVER=YES`` server needs none).
 """
 from __future__ import annotations
 

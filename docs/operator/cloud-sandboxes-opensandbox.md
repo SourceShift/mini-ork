@@ -31,6 +31,11 @@ mini-ork run code-fix <kickoff> --placement remote --env opensandbox
 
 ## Two tiers
 
+The connection is environment-only. `OPEN_SANDBOX_DOMAIN` and
+`OPEN_SANDBOX_API_KEY` resolve through the vault chain, while
+`OPEN_SANDBOX_PROTOCOL` and `OPEN_SANDBOX_ALLOW_INSECURE_REMOTE` are plain
+environment variables.
+
 ### Simple (laptop, local server)
 
 - `opensandbox-server` on your own Docker, `network_mode = "bridge"`, started

@@ -19,6 +19,28 @@ PYTHONPATH=. python3 scripts/smoke_sandbox_node.py --provider boxd   # one micro
 mini-ork run code-fix <kickoff> --placement remote --env boxd
 ```
 
+## Connection
+
+The connection is configured with environment variables, never under
+`provider_options`, because `create`, `attach`, `release` and `reap` run in
+separate processes that only see the environment — an inline value would apply
+to `create` alone and leave the other verbs reaching the wrong region or
+server.
+
+- `BOXD_REGION` — the boxd region: `fra` or `nyc` (default: the SDK's default).
+- `BOXD_ORG` — the boxd organization; passed to `create`/`list`/`get` when set.
+- `BOXD_BASE_URL` — override the API endpoint.
+- `BOXD_API_KEY` — the API key (a `bxd_…` credential), read through the vault
+  chain (`$MINI_ORK_HOME/config/secrets.local.sh`, or a sops/pass/op/OpenBao
+  backend in `config/vault.yaml`).
+
+```bash
+export BOXD_API_KEY='bxd_…'   # or the vault chain
+export BOXD_REGION=nyc
+# export BOXD_ORG=acme
+# export BOXD_BASE_URL=https://api.example.com
+```
+
 ## What differs from Daytona
 
 | | boxd | Daytona |

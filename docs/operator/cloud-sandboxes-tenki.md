@@ -19,6 +19,28 @@ PYTHONPATH=. python3 scripts/smoke_sandbox_node.py --provider tenki   # one micr
 mini-ork run code-fix <kickoff> --placement remote --env tenki
 ```
 
+## Connection
+
+The connection is configured with environment variables, never under
+`provider_options`, because `create`, `attach`, `release` and `reap` run in
+separate processes that only see the environment — an inline value would apply
+to `create` alone and leave the other verbs reaching the wrong server or
+workspace.
+
+- `LUXOR_BASE_URL` (else `TENKI_BASE_URL`) — the API endpoint.
+- `LUXOR_WORKSPACE_ID` (else `TENKI_WORKSPACE_ID`) — the workspace; passed to
+  `create`/`list` when set.
+- `LUXOR_API_KEY` / `LUXOR_AUTH_TOKEN` (else `TENKI_API_KEY` /
+  `TENKI_AUTH_TOKEN`) — the credential, read through the vault chain
+  (`$MINI_ORK_HOME/config/secrets.local.sh`, or a sops/pass/op/OpenBao backend
+  in `config/vault.yaml`).
+
+```bash
+export LUXOR_API_KEY='lx_…'   # or the vault chain
+# export LUXOR_BASE_URL=https://api.example.com
+# export LUXOR_WORKSPACE_ID=ws_…
+```
+
 ## What differs from Daytona
 
 | | Tenki | Daytona |

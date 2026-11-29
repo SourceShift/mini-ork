@@ -18,7 +18,10 @@ boxd specifics:
   and never doubles as the idempotency key.
 * the SDK exchanges ``BOXD_API_KEY`` for a 1-hour token, rate-limited to 30
   exchanges/min/IP, so one client is cached per process per
-  ``(sha256(api_key), base_url, region)``.
+  ``(sha256(api_key), base_url, region, org)``. The connection is
+  environment-only (``BOXD_REGION``, ``BOXD_ORG``, ``BOXD_BASE_URL``) because
+  ``create``, ``attach``, ``release`` and ``reap`` run in separate processes
+  that only see the environment — see :func:`_connection`.
 * exec timeouts RAISE and drop the partial output, so every command is wrapped
   in coreutils ``timeout``.
 
@@ -62,18 +65,28 @@ _KNOWN_REGIONS = ("fra", "nyc")
 _ALLOWED_VCPUS = (1, 2, 4, 8)
 _NAME_MAX = 56  # + "-" + 6 hex == 63, the platform name cap
 
+# The connection knobs that used to be accepted inline as ``provider_options``.
+# They are environment-only now; naming one fails closed pointing at the env var.
+_REMOVED_INLINE_OPTIONS = {
+    "region": "BOXD_REGION",
+    "org": "BOXD_ORG",
+    "base_url": "BOXD_BASE_URL",
+}
+
 
 @dataclass(frozen=True)
 class BoxdOptions:
     """``provider_options`` keys (all optional): ``image``, ``snapshot``,
-    ``region`` (``fra``/``nyc``), ``org``, ``base_url``, ``ttl_s``, ``python``,
-    ``bootstrap``, ``ready_timeout_s``."""
+    ``ttl_s``, ``python``, ``bootstrap``, ``ready_timeout_s``.
+
+    The connection is environment-only (``BOXD_REGION``, ``BOXD_ORG``,
+    ``BOXD_BASE_URL``) — see :func:`_connection` — because ``create``,
+    ``attach``, ``release`` and ``reap`` run in separate processes that only
+    see the environment. Naming a connection knob in ``provider_options``
+    fails closed naming the environment variable to set instead."""
 
     image: str = ""
     snapshot: str = ""
-    region: str = ""
-    org: str = ""
-    base_url: str = ""
     ttl_s: int = 0
     vcpu: int | None = None
     disk: Any = None
@@ -81,21 +94,23 @@ class BoxdOptions:
     allow_domains: list[str] = field(default_factory=list)
     boot: BootOptions = field(default_factory=BootOptions)
 
-    _KNOWN = frozenset({"image", "snapshot", "region", "org", "base_url",
-                        "ttl_s", "python", "bootstrap", "ready_timeout_s"})
+    _KNOWN = frozenset({"image", "snapshot", "ttl_s", "python", "bootstrap",
+                        "ready_timeout_s"})
 
     @classmethod
     def resolve(cls, profile: Any, env: Mapping[str, str]) -> "BoxdOptions":
         opts = dict(getattr(profile, "provider_options", None) or {})
+        removed = sorted(set(opts) & set(_REMOVED_INLINE_OPTIONS))
+        if removed:
+            raise ProviderUnavailableError(
+                "boxd: " + "; ".join(
+                    f"provider_options.{key!r} is not supported — set "
+                    f"{_REMOVED_INLINE_OPTIONS[key]} in the environment instead"
+                    for key in removed))
         unknown = sorted(set(opts) - cls._KNOWN)
         if unknown:
             raise ProviderUnavailableError(
                 f"boxd: unknown provider_options {unknown}; known: {sorted(cls._KNOWN)}")
-        region = str(opts.get("region") or "").strip()
-        if region and region not in _KNOWN_REGIONS:
-            raise ProviderUnavailableError(
-                f"boxd: region {region!r} is not a boxd region; known: "
-                f"{', '.join(_KNOWN_REGIONS)}")
         resources = dict(getattr(profile, "resources", None) or {})
         cpus = resources.get("cpus")
         if cpus in (None, ""):
@@ -120,9 +135,6 @@ class BoxdOptions:
         return cls(
             image=str(opts.get("image") or getattr(profile, "image", "") or ""),
             snapshot=str(opts.get("snapshot") or ""),
-            region=region,
-            org=str(opts.get("org") or ""),
-            base_url=str(opts.get("base_url") or ""),
             ttl_s=int(opts.get("ttl_s") or ttl_minutes_default(env) * 60),
             vcpu=vcpu,
             disk=resources.get("disk"),
@@ -144,28 +156,41 @@ def _sdk() -> Any:
     return boxd
 
 
-def _client(env: Mapping[str, str], opts: BoxdOptions | None = None) -> Any:
-    """One client per process per (key hash, base_url, region): the SDK's
+def _connection(env: Mapping[str, str]) -> tuple[str, str, str]:
+    """The env-only connection settings (region, org, base_url) every verb uses.
+
+    ``create``, ``attach``, ``release`` and ``reap`` run in separate processes
+    that only see ``env``, so the region, org and base URL come from the
+    environment alone — never a ``provider_options`` value, which would apply to
+    ``create`` alone and leave the other verbs reaching the wrong region or
+    server. The region is validated fail-closed; the client carries the region
+    and base URL, and ``org`` is passed to ``create``/``list``/``get``.
+    """
+    region = str(env.get("BOXD_REGION") or "").strip()
+    if region and region not in _KNOWN_REGIONS:
+        raise ProviderUnavailableError(
+            f"boxd: BOXD_REGION {region!r} is not a boxd region; known: "
+            f"{', '.join(_KNOWN_REGIONS)}")
+    org = str(env.get("BOXD_ORG") or "").strip()
+    base_url = str(env.get("BOXD_BASE_URL") or "").strip()
+    return region, org, base_url
+
+
+def _client(env: Mapping[str, str]) -> Any:
+    """One client per process per (key hash, base_url, region, org): the SDK's
     token exchange is rate-limited (30/min/IP), so a per-call client can 429 a
     whole run's node spawns."""
+    region, org, base_url = _connection(env)
     key = resolve_provider_secret("BOXD_API_KEY", env, provider=NAME)
-    # ``base_url``/``region`` must reach the lookups too: get_sandbox /
-    # find_run_sandbox / list_sandboxes build a client with no options, so the
-    # profile's ``provider_options`` are invisible there. ``BOXD_BASE_URL`` /
-    # ``BOXD_REGION`` are the env-var fallbacks every call site sees, exactly
-    # like daytona's ``DAYTONA_API_URL``/``DAYTONA_TARGET``. Without them,
-    # release() would 404 the machine as gone and reap() would never list it
-    # while it keeps billing.
-    base_url = (opts.base_url if opts else "") or (env.get("BOXD_BASE_URL") or "").strip()
-    region = (opts.region if opts else "") or (env.get("BOXD_REGION") or "").strip()
-    cache_key = (hashlib.sha256(key.encode("utf-8")).hexdigest(), base_url, region)
+    cache_key = (hashlib.sha256(key.encode("utf-8")).hexdigest(), base_url,
+                 region, org)
     if cache_key not in _clients:
         _clients[cache_key] = _sdk().Boxd(api_key=key, base_url=base_url or None,
                                           region=region or None)
     return _clients[cache_key]
 
 
-_clients: dict[tuple[str, str, str], Any] = {}
+_clients: dict[tuple[str, str, str, str], Any] = {}
 
 
 def _is(exc: BaseException, *names: str) -> bool:
@@ -297,16 +322,17 @@ class BoxdProvider(SandboxNodeProvider):
     def spawn_sandbox(self, *, run_id: str, profile: Any,
                       env: Mapping[str, str], node_id: str = "") -> _BoxdMachine:
         opts = BoxdOptions.resolve(profile, env)
-        client = _client(env, opts)
+        client = _client(env)
+        _, org, _ = _connection(env)
         kwargs: dict[str, Any] = {
             "name": _boxd_name(run_id, node_id),
             "isolated": True,
             "labels": _to_boxd(run_labels(NAME, run_id, node_id)),
             "delete_after": opts.ttl_s,
             "env": dict(opts.env),
-            "org": opts.org or None,
-            "region": opts.region or None,
         }
+        if org:
+            kwargs["org"] = org
         if opts.image:
             kwargs["image"] = opts.image
         elif opts.snapshot:
@@ -335,11 +361,15 @@ class BoxdProvider(SandboxNodeProvider):
     def find_run_sandbox(self, *, run_id: str, env: Mapping[str, str],
                          node_id: str = "") -> _BoxdMachine | None:
         client = _client(env)
+        _, org, _ = _connection(env)
         query = {LABEL_PROVIDER: NAME, LABEL_RUN: run_id[:63]}
         if node_id:
             query[LABEL_NODE] = node_label(node_id)
+        list_kwargs: dict[str, Any] = {"labels": _to_boxd(query)}
+        if org:
+            list_kwargs["org"] = org
         try:
-            machines = client.machines.list(labels=_to_boxd(query))
+            machines = client.machines.list(**list_kwargs)
         except Exception as exc:  # noqa: BLE001
             raise _unavailable("machine list", exc) from exc
         for machine in machines:
@@ -349,8 +379,12 @@ class BoxdProvider(SandboxNodeProvider):
 
     def get_sandbox(self, handle: str, env: Mapping[str, str]) -> _BoxdMachine | None:
         client = _client(env)
+        _, org, _ = _connection(env)
         try:
-            machine = client.machines.get(handle)
+            if org:
+                machine = client.machines.get(handle, org=org)
+            else:
+                machine = client.machines.get(handle)
         except Exception as exc:  # noqa: BLE001
             if _is(exc, "NotFoundError"):
                 return None
@@ -359,8 +393,12 @@ class BoxdProvider(SandboxNodeProvider):
 
     def list_sandboxes(self, env: Mapping[str, str]) -> Iterable[_BoxdMachine]:
         client = _client(env)
+        _, org, _ = _connection(env)
         query = _to_boxd({LABEL_SANDBOX: "1", LABEL_PROVIDER: NAME})
-        return [_BoxdMachine(client, m) for m in client.machines.list(labels=query)]
+        list_kwargs: dict[str, Any] = {"labels": query}
+        if org:
+            list_kwargs["org"] = org
+        return [_BoxdMachine(client, m) for m in client.machines.list(**list_kwargs)]
 
 
 register_node_provider(NAME, BoxdProvider)
