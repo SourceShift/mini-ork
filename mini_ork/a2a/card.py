@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mini_ork import recipes_catalog
+from mini_ork.version import __version__
 
 from .config import A2AConfig, A2AConfigError
 
@@ -75,7 +76,7 @@ def build_agent_card(
                 "protocolVersion": "1.0",
             }
         ],
-        "version": "1.0",
+        "version": __version__,
         "capabilities": {"streaming": False, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["application/json", "text/plain"],

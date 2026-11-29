@@ -231,6 +231,11 @@ def test_card_has_required_v1_fields(a2a):
         "capabilities", "defaultInputModes", "defaultOutputModes", "skills",
     ):
         assert field in card
+    # The card's `version` is the agent's version (mini-ork's), not the
+    # protocol's — that one lives on each supportedInterfaces entry.
+    from mini_ork.version import __version__
+
+    assert card["version"] == __version__
 
 
 def test_card_skill_is_catalog_recipe(a2a, home):
