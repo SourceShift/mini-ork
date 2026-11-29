@@ -2736,6 +2736,7 @@ def _build_default_registry() -> dict:
     # "reviewer-eval" — same dash-not-importable case; scores the framework-edit
     # reviewer against incidents + clean changes.
     registry["reviewer-eval"] = _native_module_handler("mini_ork.cli.reviewer_eval_cmd")
+    registry["apikeys"] = _native_module_handler("mini_ork.cli.apikeys_cmd")
     # "sandbox-gc" — same dash-not-importable case; sweeps leaked sandboxes.
     registry["sandbox-gc"] = _native_module_handler("mini_ork.cli.sandbox_gc")
     registry["execute"] = _execute_inprocess
