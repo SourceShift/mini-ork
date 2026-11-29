@@ -72,6 +72,9 @@ daytona = ["daytona>=0.224,<1"]
 e2b = ["e2b>=2.56,<3"]
 # Modal Sandboxes (gVisor) as remote nodes (mini_ork/remote/providers/modal_sandbox.py).
 modal = ["modal>=1.6,<2"]
+# BoxLite daemonless micro-VMs as a workspace backend (mini_ork/runtime/backends/boxlite.py).
+# Imported only when MO_SANDBOX_BACKEND=boxlite is selected. Attribution: THIRD_PARTY.md
+boxlite = ["boxlite>=0.15,<1"]
 # ACP (Agent Client Protocol) stdio agent — `mini-ork acp`. Bounded to the
 # 0.12 line because the ACP wire schema shifts between minor releases.
 acp = ["agent-client-protocol>=0.12,<0.13"]

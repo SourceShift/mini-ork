@@ -7,8 +7,9 @@ liveness: TTL keeps the reaper decoupled from ``state.db`` and the run
 lifecycle, so it can never mistakenly kill work a *different* live run started.
 
 It only ever touches instances carrying mini-ork's own markers — Docker
-containers labeled ``mo.sandbox=1`` (see ``backends/docker.py``) and microVMs
-named ``mo-mvm-<hex>`` (``backends/microvm.py``) — never a broad ``docker rm``.
+containers labeled ``mo.sandbox=1`` (see ``backends/docker.py``), microVMs
+named ``mo-mvm-<hex>`` (``backends/microvm.py``) and BoxLite boxes named
+``mo-bl-<hex>`` (``backends/boxlite.py``) — never a broad ``docker rm``.
 
 No new pip dependency: the Docker path shells out to the ``docker`` CLI via a
 single ``_run`` indirection (so tests fake it without a daemon); the microVM
@@ -20,7 +21,7 @@ call — it only defines pure functions and fills two registries (dict inserts).
 new backend or cloud node provider is swept without editing a teardown module:
 
   * :func:`register_sandbox_reaper` — a TTL sweep, keyed by backend name. The
-    built-ins ``docker`` / ``microvm`` register themselves below.
+    built-ins ``docker`` / ``microvm`` / ``boxlite`` register themselves below.
   * :func:`register_marker_reaper` — the immediate reap of a *specific* run's
     session, keyed by the ``backend`` field of ``<run_dir>/.workspace-session.json``.
     A backend whose module is heavy or optional declares itself in
@@ -48,6 +49,7 @@ __all__ = [
     "register_marker_reaper",
     "register_sandbox_reaper",
     "reap_by_marker",
+    "reap_boxlite",
     "reap_docker",
     "reap_microvm",
     "reap_sandboxes",
@@ -246,6 +248,31 @@ def reap_microvm(
     return []
 
 
+def reap_boxlite(
+    *,
+    max_age_s: int | None = None,
+    dry_run: bool = False,
+    now: float | None = None,
+) -> list[str]:
+    """Reap leaked ``mo-bl-<hex>`` BoxLite boxes older than ``max_age_s``.
+
+    The BoxLite backend module and SDK are imported lazily INSIDE this function,
+    so importing this module pulls in neither the backend nor the SDK (the
+    fresh-interpreter laziness contract). Any missing SDK or backend error yields
+    ``[]`` and raises nothing — exactly like :func:`reap_docker` on a host with
+    no Docker.
+    """
+    max_age = _resolve_max_age(max_age_s)
+    try:
+        from mini_ork.runtime.backends import boxlite
+    except Exception:  # noqa: BLE001 — an unloadable backend has nothing to reap
+        return []
+    try:
+        return boxlite.sweep_boxes(max_age_s=max_age, dry_run=dry_run, now=now)
+    except Exception:  # noqa: BLE001 — fail-open, the SDK may be absent or broken
+        return []
+
+
 def _provider_sweep_names(backend: str) -> list[str]:
     """Which node providers ``backend`` asks :func:`reap_node_providers` to sweep.
 
@@ -349,6 +376,33 @@ def _reap_docker_marker(
     return [cid] if result.returncode == 0 else []
 
 
+def _reap_boxlite_marker(
+    info: dict[str, Any],
+    run_dir: Path,
+    *,
+    dry_run: bool = False,
+) -> list[str]:
+    """Immediate reap of the BoxLite box a marker records.
+
+    Reads the same ``session_id`` key :func:`_reap_docker_marker` reads (the box
+    name), and delegates to the backend's prefix-gated :func:`reap_box`. The
+    backend module is imported lazily inside the body, so registering this hook
+    eagerly costs no backend import at reaper-import time.
+    """
+    del run_dir  # the box name is all the boxlite path needs
+    name = str(info.get("session_id") or "").strip()
+    if not name:
+        return []
+    try:
+        from mini_ork.runtime.backends import boxlite
+    except Exception:  # noqa: BLE001 — an unloadable backend has nothing to reap
+        return []
+    try:
+        return boxlite.reap_box(name, dry_run=dry_run)
+    except Exception:  # noqa: BLE001 — teardown never raises; TTL is the net
+        return []
+
+
 def _resolve_marker_reaper(backend: str) -> MarkerReaper | None:
     """The hook registered for ``backend``, importing a lazy backend on demand.
 
@@ -423,4 +477,6 @@ def reap_by_marker(
 # Dict inserts only: no I/O, no subprocess, no SDK import at module load.
 register_sandbox_reaper("docker", reap_docker)
 register_sandbox_reaper("microvm", reap_microvm)
+register_sandbox_reaper("boxlite", reap_boxlite)
 register_marker_reaper("docker", _reap_docker_marker)
+register_marker_reaper("boxlite", _reap_boxlite_marker)

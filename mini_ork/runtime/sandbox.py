@@ -180,6 +180,7 @@ _WORKSPACE_BACKENDS: dict[str, WorkspaceFactory] = {}
 _LAZY_WORKSPACE_BACKENDS: dict[str, str] = {
     "docker": "mini_ork.runtime.backends.docker",
     "microvm": "mini_ork.runtime.backends.microvm",
+    "boxlite": "mini_ork.runtime.backends.boxlite",
     "remote": "mini_ork.runtime.backends.remote",
 }
 

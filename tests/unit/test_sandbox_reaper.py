@@ -8,6 +8,7 @@ calls it did (or, for dry-run, did not) issue.
 from __future__ import annotations
 
 import subprocess
+import sys
 from datetime import datetime, timezone
 
 import pytest
@@ -137,11 +138,15 @@ def test_reap_sandboxes_all_has_both_keys(install, monkeypatch):
     # test_sandbox_teardown_registry.py. Isolating them also keeps a unit test
     # from ever reaching a real cloud API when a provider key is present.
     monkeypatch.setattr(sandbox_reaper, "_provider_sweep_names", lambda backend: [])
+    # Isolate boxlite too: on a host with the real SDK installed, the sweep
+    # would list (and force-remove) real mo-bl- boxes. ``None`` blocks the import.
+    monkeypatch.setitem(sys.modules, "boxlite", None)
     install(FakeDocker({"old111": 946_684_800.0}))
     out = sandbox_reaper.reap_sandboxes(backend="all", max_age_s=3600)
-    assert set(out) == {"docker", "microvm"}
+    assert set(out) == {"docker", "microvm", "boxlite"}
     assert out["docker"] == ["old111"]
     assert out["microvm"] == []
+    assert out["boxlite"] == []  # SDK absent → fail-open, key still present
 
 
 def test_reap_sandboxes_unknown_backend_raises():
@@ -174,19 +179,23 @@ def test_default_max_age_is_generous():
 
 
 def test_builtin_sweeps_register_themselves_at_import():
-    """The two built-ins are reachable through the registry, which is what
+    """The three built-ins are reachable through the registry, which is what
     ``reap_sandboxes`` and the ``sandbox-gc`` CLI's ``--backend`` choices read."""
-    assert {"docker", "microvm"} <= set(sandbox_reaper.known_sandbox_reapers())
+    assert {"docker", "microvm", "boxlite"} <= set(sandbox_reaper.known_sandbox_reapers())
     assert sandbox_reaper._SWEEP_REAPERS["docker"] is sandbox_reaper.reap_docker
     assert sandbox_reaper._SWEEP_REAPERS["microvm"] is sandbox_reaper.reap_microvm
+    assert sandbox_reaper._SWEEP_REAPERS["boxlite"] is sandbox_reaper.reap_boxlite
 
 
 def test_reap_sandboxes_all_without_registrations_keeps_the_builtin_shape(install, monkeypatch):
     """No extra reaper registered → the local part of ``all`` is still exactly
-    docker + microvm, in that order, with a key per backend even when nothing was
-    reaped (the CLI prints one line per key, so both the set and the order are
-    the CLI's format). Node providers follow; they are isolated here."""
+    docker + microvm + boxlite, in that order, with a key per backend even when
+    nothing was reaped (the CLI prints one line per key, so both the set and the
+    order are the CLI's format). Node providers follow; they are isolated here."""
     monkeypatch.setattr(sandbox_reaper, "_provider_sweep_names", lambda backend: [])
+    # Isolate boxlite so a host with the real SDK installed cannot list/remove
+    # real mo-bl- boxes from this "SDK absent" shape assertion.
+    monkeypatch.setitem(sys.modules, "boxlite", None)
     install(FakeDocker({"old111": 946_684_800.0}))
     out = sandbox_reaper.reap_sandboxes(backend="all", max_age_s=3600)
-    assert out == {"docker": ["old111"], "microvm": []}
+    assert out == {"docker": ["old111"], "microvm": [], "boxlite": []}

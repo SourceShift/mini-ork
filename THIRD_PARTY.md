@@ -113,3 +113,59 @@ SOFTWARE.
   evolves a **multi-component candidate** — `{planner, implementer, reviewer}` — for an
   orchestrated delivery loop, scored on **real downstream execution outcomes**. Different
   optimization target, different fitness signal.
+
+---
+
+## BoxLite (boxlite-ai) — Apache-2.0
+
+- **Upstream:** https://github.com/boxlite-ai/boxlite
+- **License:** Apache-2.0
+- **Version:** `boxlite>=0.15,<1` — the `boxlite` **optional** extra
+  (`pip install 'mini-ork[boxlite]'`); imported only when `MO_SANDBOX_BACKEND=boxlite`
+  is selected, so mini-ork stays zero-dependency by default.
+- **Used by:** `mini_ork/runtime/backends/boxlite.py` (the `boxlite` workspace backend).
+  This is the **only** import site; nothing else in mini-ork may import `boxlite`.
+- **What we use it for:** an embeddable, daemonless micro-VM runtime — each agent runs
+  in a hardware-isolated box (Hypervisor.framework on macOS, KVM on Linux) running any
+  OCI image, with no root and no background service. It adds two things mini-ork's
+  existing `microvm` and `docker` workspace backends lack: a **list API** (so leaked
+  boxes can actually be reaped by age) and **per-box egress control** (`allow_net`).
+
+---
+
+## deer-flow (ByteDance) — MIT
+
+- **Upstream:** https://github.com/bytedance/deer-flow (vendor
+  `backend/packages/harness/deerflow/community/boxlite/`)
+- **License:** MIT
+- **Used by:** the BoxLite backend's event-loop bridge (`_LoopThread` in
+  `mini_ork/runtime/backends/boxlite.py`) is adapted from deer-flow's
+  `community/boxlite/provider.py` at commit
+  `8e5a1202c32c960d29c47df92198f6ceacc6f8f8`: one private asyncio loop on a daemon
+  thread with `asyncio.run_coroutine_threadsafe(...).result(timeout)`, so the async SDK
+  is driven from mini-ork's sync `Workspace` seam without the thread-affine greenlet
+  `Sync*` API.
+
+```
+MIT License
+
+Copyright (c) 2025 Bytedance Ltd. and/or its affiliates
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
