@@ -179,3 +179,30 @@ def test_verifier_abstains_outside_git(tmp_path):
     payload = _run_verifier(repo, run)
     assert payload["status"] == "unverified"
     assert payload["checks"][0]["gating"] is False
+
+
+def test_changed_python_files_skips_an_unstaged_delete(tmp_path):
+    """A plain ``rm`` (porcelain ``" D"``) is not a change surface.
+
+    Regression: the filter tested only ``status[:1] == "D"``, so a deleted
+    tracked file stayed in the scan set, ``scan_file`` raised
+    ``FileNotFoundError``, and ``mini-ork fallbacks`` reported a phantom
+    "cannot be read" finding and exited 1 on the ordinary act of deleting a file.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "gone.py").write_text("x = 1\n")
+    (repo / "keep.py").write_text("x = 1\n")
+    _git_repo(repo)
+
+    (repo / "gone.py").unlink()
+    (repo / "keep.py").write_text("x = 2\n")  # a real, scannable change
+
+    assert subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo,
+        capture_output=True, text=True,
+    ).stdout.splitlines() == [" D gone.py", " M keep.py"]
+
+    targets = [p.name for p in fg.changed_python_files(repo)]
+    assert targets == ["keep.py"]
+    assert fg.findings_for_paths(fg.changed_python_files(repo)) == []

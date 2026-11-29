@@ -25,6 +25,7 @@ from mini_ork.context import context_env
 
 from mini_ork.gates import gate_registry
 from mini_ork.runtime.contract import run_check  # routing helper (kickoff §2)
+from mini_ork.verify.levels import ABSTAIN_RC, abstain_kind
 
 _USAGE = """Usage: mini-ork verify <artifact-path> [--plan <plan.json>] [--task-class <name>] [--dry-run]
 
@@ -411,10 +412,51 @@ def _declared_unmeasured(evidence) -> str:
             continue
         if not isinstance(env, dict):
             continue
-        if env.get("verdict") == "vacuous" or ("pass" in env and env["pass"] is None):
-            return str(env.get("note") or env.get("detail") or "verifier declared vacuous")
+        # The canonical abstain contract (docs/architecture/verification-stack.md;
+        # ``execute.py``'s node-level reader): the ENVELOPE decides, not the exit
+        # code and not the ``pass`` bit. A verifier that says ``status:
+        # unverified|abstain``, ``verdict: abstain|vacuous``, or declares an
+        # ABSTAINING_KINDS ``failure_kind`` never judged the code — code-fix's
+        # ``security.py`` emits exactly ``{"pass": false, "verdict": "abstain",
+        # "status": "unverified", "failure_kind": "toolchain"}`` and exits 0.
+        # Reading only ``verdict == "vacuous"`` and ``pass is None`` counted that
+        # abstention as a pass, so a scanner that never installed greened the run.
+        declared = str(env.get("status") or "").strip().lower()
+        verdict = str(env.get("verdict") or "").strip().lower()
+        if (verdict in ("vacuous", "abstain", "unverified")
+                or declared in ("unverified", "abstain")
+                or ("pass" in env and env["pass"] is None)
+                or abstain_kind(env)):
+            return str(env.get("note") or env.get("detail") or env.get("reason")
+                       or f"verifier declared {verdict or declared or 'vacuous'}")
         return ""
     return ""
+
+
+def _envelope_outcome(payload) -> str:
+    """``"pass"`` / ``"fail"`` / ``"abstain"`` for one verifier payload dict.
+
+    The same rule :func:`_declared_unmeasured` applies to raw evidence, used by
+    the DAG-reuse branch so a cached result and a fresh run cannot disagree
+    about the identical envelope. ``abstain`` covers every shape the canonical
+    contract names (``status``/``verdict`` abstention, an ABSTAINING_KINDS
+    ``failure_kind``, or an explicit ``pass: null``); any remaining non-True
+    ``pass`` value — including a non-boolean such as the string "false" — is a
+    refutation, because treating it as neither would fail open.
+    """
+    if not isinstance(payload, dict):
+        return "fail"
+    status = str(payload.get("status") or "").strip().lower()
+    verdict = str(payload.get("verdict") or "").strip().lower()
+    if (status in ("unverified", "abstain")
+            or verdict in ("vacuous", "abstain", "unverified")
+            or abstain_kind(payload)):
+        return "abstain"
+    if payload.get("pass") is True:
+        return "pass"
+    if "pass" in payload and payload["pass"] is None:
+        return "abstain"
+    return "fail"
 
 
 def _unadmitted_verifier(script: str | None, root: str, name: str) -> str:
@@ -754,6 +796,10 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
 
     results: list[str] = []
     pass_count = fail_count = 0
+    # Rows that abstained (declared they measured nothing). Tracked apart from
+    # both counters so "every declared verifier declined to judge" is
+    # distinguishable from "no verifier was configured at all" at the exit code.
+    abstained = 0
 
     for name in verifier_names:
         if not name:
@@ -799,20 +845,23 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
             if dag is not None:
                 sys.stderr.write(
                     f"[verify] {name}: reused DAG result (MO_VERIFY_RERUN=1 to re-run)\n")
-                if dag.get("pass") is True:
+                # The SAME three-way rule as a fresh run: the envelope decides,
+                # not the ``pass`` bit. An abstention envelope (``status:
+                # unverified`` / ``failure_kind: toolchain``, shipped with ``pass:
+                # false``) used to fall into the ``pass is not None`` branch and
+                # count as a refutation here while the fresh branch counted the
+                # identical envelope as a pass — the verdict depended on whether
+                # a cached verifier_<stem>.json existed, and the fail direction
+                # rolled the tree back for a check nothing ran.
+                outcome = _envelope_outcome(dag)
+                if outcome == "pass":
                     pass_count += 1
-                elif dag.get("pass") is not None:
-                    # Kickoff: "True -> pass; anything else -> fail". Only an
-                    # explicit ``pass: null`` abstains; any other value (a
-                    # non-boolean, e.g. the string "false") counts one fail.
-                    # Testing ``is False`` here would fail open: a payload whose
-                    # ``pass`` is neither True nor None would be counted as
-                    # neither, and with a declared non-empty output artifact that
-                    # abstention resolves the whole run to 'pass'.
+                elif outcome == "fail":
+                    # A non-boolean ``pass`` (e.g. the string "false") is still a
+                    # refutation: testing ``is False`` would fail open.
                     fail_count += 1
-                # pass: null (an abstain / unmeasured envelope) counts neither,
-                # mirroring a fresh verifier that declared it measured nothing.
-                #
+                else:
+                    abstained += 1
                 # Fixed-shape row: never splice the payload's own keys into the
                 # results. A real verifier payload carries a ``verdict`` key
                 # (``{"verdict": "pass", ...}``, see the framework-edit
@@ -822,9 +871,13 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
                 # ``pass``. Only the fields the verdict computation and the run
                 # log need are copied; the payload's ``error_summary`` rides along
                 # as ``detail``, the key fresh failure rows use.
-                row = {"verifier": name, "pass": dag.get("pass"),
+                row = {"verifier": name,
+                       "pass": None if outcome == "abstain" else dag.get("pass"),
                        "evidence_path": dag.get("evidence_path"), "reused": "dag"}
-                if dag.get("error_summary"):
+                if outcome == "abstain":
+                    row["detail"] = "unmeasured: " + _declared_unmeasured(
+                        json.dumps(dag).encode("utf-8"))
+                elif dag.get("error_summary"):
                     row["detail"] = dag["error_summary"]
                 results.append(json.dumps(row, separators=(",", ":")))
                 continue
@@ -887,6 +940,7 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
         if unmeasured_note:
             # Neither pass nor fail: recorded so "did not run" stays visible,
             # and kept out of both counts so it cannot lift the verdict.
+            abstained += 1
             results.append(json.dumps({"verifier": name, "pass": None,
                                        "detail": f"unmeasured: {unmeasured_note}",
                                        "evidence_path": ev}))
@@ -906,6 +960,12 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
     # Hoisted so the verification manifest can report the contract even when the
     # plan never reached the assertion block below.
     ac_req: dict = {}
+    # Paths the plan block below already asserted, and the set rollback reverted.
+    # Both are consulted by the CLI-artifact check so one path never gets two
+    # ``__artifact__`` rows, and a rollback deletion is never reported as a
+    # path the caller typed wrong.
+    asserted: set[str] = set()
+    rolled_back = _rolled_back_paths(context_env("MINI_ORK_RUN_DIR", ""))
     if dry_run == 0 and plan_path and os.path.isfile(plan_path):
         try:
             ac_req = json.load(open(plan_path, encoding="utf-8")).get("artifact_contract", {})
@@ -913,7 +973,7 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
             ac_req = {}
         if isinstance(ac_req, dict):
             seen: set[str] = set()
-            rolled_back = _rolled_back_paths(context_env("MINI_ORK_RUN_DIR", ""))
+            asserted = seen
             for key in ("required_artifacts", "outputs"):
                 for raw in ac_req.get(key, []) or []:
                     p = os.path.expandvars(str(raw))
@@ -952,6 +1012,36 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
                     "evidence_path": "artifact_contract:defer",
                 }, separators=(",", ":")))
 
+    # The artifact named on the CLI was never touched: ``artifact_path`` was only
+    # forwarded as ``$ARTIFACT_PATH`` and echoed back, so ``mini-ork verify
+    # /tmp/does-not-exist.json`` got a green light from any verifier that does
+    # not read it. Enforced for ABSOLUTE paths only — the same exemption the
+    # plan's declared-artifact assertion makes — because a relative artifact is a
+    # publish target resolved against the target repo, not the caller's cwd.
+    if dry_run == 0 and artifact_path:
+        cli_artifact = os.path.expandvars(artifact_path)
+        # Skip when the plan's contract already asserted this exact path: the
+        # evidence row (pass, missing, or rolled_back) is already recorded.
+        if os.path.isabs(cli_artifact) and cli_artifact not in asserted:
+            present = os.path.exists(cli_artifact)
+            empty_file = (present and os.path.isfile(cli_artifact)
+                          and os.path.getsize(cli_artifact) == 0)
+            if not present or empty_file:
+                if os.path.realpath(cli_artifact) in rolled_back:
+                    detail = "rolled_back"
+                    sys.stderr.write(
+                        f"  [fail] artifact reverted by rollback: {cli_artifact}\n")
+                else:
+                    detail = ("artifact path is empty" if empty_file
+                              else "artifact path does not exist")
+                    sys.stderr.write(f"  [fail] {detail}: {cli_artifact}\n")
+                results.append(json.dumps({
+                    "verifier": "__artifact__", "pass": False,
+                    "detail": detail, "evidence_path": cli_artifact,
+                }, separators=(",", ":")))
+                fail_count += 1
+                artifact_fail = True
+
     gate_verdict = "pass"
     # Gates are evaluated exclusively through the native registry. Recipe
     # verifiers can still be external commands, but framework gates do not
@@ -982,10 +1072,14 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
             failed_gates = sorted(g.get("gate_id", "") for g in summary.get("gates", [])
                                   if g.get("verdict") == "fail")
         except Exception:
-            # A broken registry must not red every run; the gates defer rather
-            # than inventing a verdict either way.
+            # A broken registry must not red every run — but it must not read as
+            # a pass either. The gates did not run, so the verdict degrades to
+            # "unmeasured" (→ partial, never a clean pass) and the manifest gets
+            # a skip marker. Otherwise a run whose gates could not be evaluated
+            # at all is indistinguishable from one whose gates ran and held.
             gate_failed = False
-            unmeasured = []
+            gate_verdict = "unmeasured"
+            unmeasured = ["registry_error"]
             failed_gates = []
         if gate_failed:
             gate_verdict = "fail"; fail_count += 1
@@ -1000,6 +1094,10 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
                 }, separators=(",", ":")))
             else:
                 results.append('{"verifier":"__gates__","pass":false,"evidence_path":"gate_registry"}')
+        elif gate_verdict == "unmeasured":
+            # Neither pass nor fail: the registry raised, so no gate was
+            # evaluated at all. A null result is the honest record.
+            results.append('{"verifier":"__gates__","pass":null,"evidence_path":"gate_registry"}')
         else:
             results.append('{"verifier":"__gates__","pass":true,"evidence_path":"gate_registry"}')
         if unmeasured:
@@ -1097,6 +1195,17 @@ def main(argv: list[str] | None = None, *, db: str | None = None, root: str | No
             run_dir=run_dir or "",
             db=db,
         )
+    if verdict == "vacuous" and abstained:
+        # Every declared verifier declined to judge the artifact. "nothing was
+        # measured" is not "nothing is wrong": exiting 0 here made the CLI's
+        # process contract contradict its own verdict (docs/architecture/
+        # verification-stack.md: the path ends vacuous/fail, never pass), and
+        # ``mini-ork run`` copies this code straight into the run's exit.
+        # ABSTAIN_RC (3) mirrors the node-level abstain code so a caller can tell
+        # "could not measure" from "refuted" (1). A recipe that declares NO
+        # verifiers keeps its historical exit — that empty-contract hole is a
+        # separate follow-up, not conflated into this one.
+        return ABSTAIN_RC
     return 1 if verdict == "fail" else 0
 
 

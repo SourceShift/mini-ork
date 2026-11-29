@@ -248,7 +248,26 @@ def load_retry_policies(workflow_path: str | Path) -> dict[str, RetryPolicy]:
         if not node_id:
             continue
         try:
-            out[node_id] = parse_retry_policy(raw_node.get("retry"), node_id=node_id)
+            raw_retry = raw_node.get("retry")
+            if raw_retry is None and "retries" in raw_node:
+                # The schema's short form: ``retries: N`` is "how many times to
+                # retry this node on failure" (default 1), so attempts = N + 1.
+                # It was never read, so every node silently got the 3-attempt
+                # infra default whether the recipe said 0 or 5.
+                retries = raw_node.get("retries")
+                if isinstance(retries, bool) or not isinstance(retries, int):
+                    raise ValueError(
+                        f"node {node_id} retries must be an integer "
+                        f"(got {type(retries).__name__})"
+                    )
+                if not 0 <= retries <= 5:
+                    raise ValueError(
+                        f"node {node_id} retries must be within 0..5 "
+                        f"(got {retries})"
+                    )
+                out[node_id] = RetryPolicy(max_attempts=retries + 1)
+            else:
+                out[node_id] = parse_retry_policy(raw_retry, node_id=node_id)
         except ValueError:
             # Re-raise with context. A YAML that parses fine but a
             # retry block that is malformed must not be silently swallowed.

@@ -464,3 +464,35 @@ def test_step_rules_evaluate_passes_run_dir_from_context(tmp_path):
         "",
         str(root),
     ) == "pass"
+
+
+def test_a_raising_gate_registry_is_unmeasured_not_a_pass(
+        tmp_path, template_db, monkeypatch, capsys):
+    """A registry that raises must not read as "the gates held".
+
+    Regression: the ``except Exception`` arm reset ``unmeasured=[]`` and left
+    ``gate_verdict="pass"``, so the run emitted ``__gates__ pass:true`` with no
+    unmeasured marker — a run whose gates never ran was indistinguishable from
+    one whose gates ran and passed.
+    """
+    setup = _Setup(tmp_path, template_db, _verifier_scripts(["vpass.py"]),
+                   ("published", "APPROVE"))
+
+    def boom(db_path, task_class, ctx_json, mini_ork_root=None):
+        raise RuntimeError("registry exploded")
+
+    monkeypatch.setattr(verify_cli.gate_registry, "gate_run_all", boom)
+    monkeypatch.setenv("MINI_ORK_HOME", str(setup.home))
+    monkeypatch.setenv("MINI_ORK_RUN_DIR", str(setup.rd))
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "run-k11")
+    rc = verify_cli.main(["--plan", str(setup.plan), "--task-class", "k11"],
+                         db=setup.db, root=str(setup.root))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+
+    rows = _result_rows(out)
+    gates = [r for r in rows if r.get("verifier") == "__gates__"]
+    assert gates and gates[0]["pass"] is None, gates
+    skipped = [r for r in rows if r.get("verifier") == "__gates_unmeasured__"]
+    assert skipped and "registry_error" in skipped[0]["detail"]
+    assert out["verdict"] != "pass", "gates that never ran are not a pass"

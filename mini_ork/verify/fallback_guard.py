@@ -216,7 +216,12 @@ def changed_python_files(cwd: Path | str) -> list[Path]:
         if "R" in status or "C" in status:
             if i < len(fields):
                 i += 1
-        if status == "!!" or status[:1] == "D" or not rel.endswith(".py"):
+        # A deletion can sit in either porcelain column: ``D `` is staged,
+        # `` D`` is an unstaged ``rm`` (the ordinary transient state while
+        # cleaning up). Both mean the path is gone, so neither belongs in a
+        # scan set — the file cannot be read and must not produce a phantom
+        # "cannot be read" finding.
+        if status == "!!" or status[0] == "D" or status[1] == "D" or not rel.endswith(".py"):
             continue
         out.append(root / rel)
     return sorted(out)

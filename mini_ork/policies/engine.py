@@ -83,7 +83,13 @@ def evaluate_policies(
     """
     session_state = session_state or {}
 
-    for name, callable_, task_filter, config in _REGISTRY:
+    # Operator-registered policies run BEFORE the shipped builtins, so a
+    # callsite-specific rule wins over the generic one (module docstring, and
+    # the reason ``register_policy`` keeps registration order). The builtins are
+    # appended here, not registered at import: this registry used to be empty
+    # for every run, so the three policies this module advertises never
+    # evaluated and intake admission always returned the default ALLOW.
+    for name, callable_, task_filter, config in [*_REGISTRY, *_BUILTINS]:
         if task_filter is not None and task_class is not None:
             if task_filter != task_class:
                 continue
@@ -104,11 +110,11 @@ def evaluate_policies(
                     "reason": f"policy {name} raised: {exc!r}",
                     "policy_name": name,
                 })
-            response = {
+            response = cast(PolicyResponse, {
                 "result": "LOG_ONLY",
                 "reason": f"policy {name} raised: {exc!r}",
                 "policy_name": name,
-            }
+            })
         if response is None:
             continue
         # Stamp the name in case the policy did not set it itself.
@@ -223,3 +229,17 @@ def verifier_failure_escalation(
             "policy_name": "verifier_failure_escalation",
         }
     return None
+
+
+#: The shipped builtins, evaluated AFTER ``_REGISTRY`` so an operator policy
+#: written for a callsite wins over the generic one (see ``register_policy``).
+#: They are appended here rather than self-registered at import so
+#: ``clear_registry()`` stays a true reset for tests, while production still
+#: consults them on every evaluation.
+_BUILTINS: list[
+    tuple[str, Callable[..., PolicyResponse | None], str | None, dict[str, Any]]
+] = [
+    ("cost_threshold_pause", cost_threshold_pause, None, {}),
+    ("network_egress_check", network_egress_check, None, {}),
+    ("verifier_failure_escalation", verifier_failure_escalation, None, {}),
+]

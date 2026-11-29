@@ -3036,8 +3036,16 @@ def _run_verifier_ref(script, evidence_path, *, plan_path="", artifact_path="", 
     # (falling back to the exec'd ``output`` string when the pull missed).
     argv = _verifier_argv(script)
     started_at = time.time()
+    # Bound the child. A verifier that blocks — a held lock, stdin, a network
+    # mount, a wedged descendant — otherwise holds the whole run forever: the
+    # stale-heartbeat watchdog and ``--deadline`` are checked only *between*
+    # stages, so neither can interrupt an in-flight child. The operator's node
+    # bound (``MO_NODE_TIMEOUT_S``, default 1500s) is the same budget every
+    # other node type already gets.
+    from mini_ork.cli.execute_handlers import _pinned_node_timeout  # noqa: PLC0415
     rc, _ = run_check(argv, cwd=cwd, env=verifier_env,
-                      evidence_path=evidence_path)
+                      evidence_path=evidence_path,
+                      timeout=_pinned_node_timeout())
     ended_at = time.time()
     # Best-effort command recording (kickoff ide-node-commands §1). Inlined
     # to keep the module surface flat — no top-level name beyond

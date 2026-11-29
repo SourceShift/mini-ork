@@ -686,8 +686,18 @@ def check_liveness_breaker(
         trip = True
         independent_floor_trip = True
 
-    # State transition.
-    if prev_state == "HALF_OPEN":
+    # State transition. An OPEN scope that is still inside its cooldown stays
+    # OPEN even when THIS evaluation does not trip: the cooldown is the
+    # breaker's whole contract, and a run whose signals happen to be quiet
+    # (e.g. the stuck lane paused, so artifact/verdict/cost signals fall below
+    # threshold) must not clear it early. ``opened_at`` and ``trip_count`` are
+    # preserved — rewriting ``opened_at`` would restart the cooldown.
+    hold_in_cooldown = (
+        prev_state == "OPEN" and cooldown_remaining > 0 and not trip
+    )
+    if hold_in_cooldown:
+        new_state = "OPEN"
+    elif prev_state == "HALF_OPEN":
         new_state = "OPEN" if trip else "CLOSED"
         if new_state == "OPEN":
             opened_at = now
@@ -719,7 +729,14 @@ def check_liveness_breaker(
         ) if f
     ]
 
-    if verdict == "LIVENESS_TRIP":
+    if hold_in_cooldown:
+        top_rationale = (
+            f"scope already OPEN — holding for {cooldown_remaining}s more "
+            f"(this evaluation: {fired_count}/{signal_count} signals fired "
+            f"under policy={policy})"
+        )
+        last_reason_tokens = ["cooldown_hold"] + list(fired_names)
+    elif verdict == "LIVENESS_TRIP":
         if independent_collapse_trip:
             # Collapse-driven trips rewrite fired_names to the single
             # token so the audit row reads cleanly. fired_count from

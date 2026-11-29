@@ -107,9 +107,11 @@ def _budget_from_env() -> float:
 
 
 def _budget_from_profile(run_dir: str | os.PathLike | None) -> float | None:
-    """``run_profile.json`` → ``budget_usd``, when the profile carries one.
+    """``run_profile.json`` → the declared ceiling, when the profile carries one.
 
-    Same strictness as the env path: a present-but-unusable value raises.
+    Accepts either spelling: ``budget_usd`` (the operator/override key) or
+    ``budget_cap_usd`` (the task_class key the kickoff writes). Same strictness
+    as the env path: a present-but-unusable value raises.
     """
     if not run_dir:
         return None
@@ -128,23 +130,33 @@ def _budget_from_profile(run_dir: str | os.PathLike | None) -> float | None:
         raise ValueError(f"{path} is unreadable: {exc}") from None
     if not isinstance(profile, dict):
         raise ValueError(f"{path} is not a JSON object")
-    if "budget_usd" not in profile:
+    # Two spellings exist in the wild: ``budget_usd`` (what this reader always
+    # looked for) and ``budget_cap_usd`` (the task_class key the run kickoff
+    # writes into run_profile.json — `cli/main.py` copies it verbatim). Reading
+    # only the first silently discarded every declared per-run ceiling.
+    key = "budget_usd" if "budget_usd" in profile else (
+        "budget_cap_usd" if "budget_cap_usd" in profile else ""
+    )
+    if not key:
         return None
-    raw = profile["budget_usd"]
+    raw = profile[key]
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return None
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        raise ValueError(f"run_profile.json budget_usd={raw!r} is not a number") from None
+        raise ValueError(f"run_profile.json {key}={raw!r} is not a number") from None
     # ``nan`` and ``inf`` parse as floats and pass every ``<=`` comparison as
     # False, so ``spent >= budget`` would never fire: a profile carrying
     # ``Infinity`` would be a ceiling that silently never applies. Same
     # strictness as the env path, or the fail-closed rule is only half true.
     if not (value == value) or value in (float("inf"), float("-inf")):
-        raise ValueError(f"run_profile.json budget_usd={raw!r} is not a finite number")
+        raise ValueError(f"run_profile.json {key}={raw!r} is not a finite number")
+    if value == 0 and key == "budget_cap_usd":
+        # schemas/task_class.schema.json: "0 = inherit global default".
+        return None
     if value <= 0:
-        raise ValueError(f"run_profile.json budget_usd={raw!r} must be > 0")
+        raise ValueError(f"run_profile.json {key}={raw!r} must be > 0")
     return value
 
 

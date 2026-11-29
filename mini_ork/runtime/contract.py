@@ -410,14 +410,31 @@ def run_check(
     # ``evidence_path`` argument, when given, ALSO receives the same
     # merged bytes — the two writes never disagree, and the vacuous-pass
     # size check downstream keeps working.
-    proc = subprocess.run(  # noqa: S603
-        argv,
-        cwd=cwd or None,
-        env=merged_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    out_bytes = proc.stdout or b""
+    # ``timeout`` is honoured on the local path too. A check that overruns its
+    # budget is a FAILED check, not a hang: without this, a verifier that blocks
+    # on a lock / stdin / a wedged child holds the whole run forever, because
+    # every deadline check sits *between* stages and none can interrupt an
+    # in-flight child. ``timeout=None`` (the default 0) keeps the legacy shape
+    # and its byte-for-byte parity tests intact.
+    timeout_s = float(timeout or 0)
+    try:
+        proc = subprocess.run(  # noqa: S603
+            argv,
+            cwd=cwd or None,
+            env=merged_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout_s if timeout_s > 0 else None,
+        )
+        rc = proc.returncode
+        out_bytes = proc.stdout or b""
+    except subprocess.TimeoutExpired as exc:
+        # 124 is the shell's timeout convention, so callers that already map
+        # non-zero rc to a failed node need no special case.
+        rc = 124
+        out_bytes = exc.stdout or b""
+        note = f"\n[check timed out after {timeout_s:g}s]\n".encode()
+        out_bytes += note
     if evidence_path:
         try:
             from pathlib import Path
@@ -426,4 +443,4 @@ def run_check(
             ep.write_bytes(out_bytes)
         except Exception:
             pass
-    return (proc.returncode, out_bytes)
+    return (rc, out_bytes)

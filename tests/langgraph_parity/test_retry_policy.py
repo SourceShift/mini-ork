@@ -214,6 +214,55 @@ edges: []
     assert policies["c"].jitter is False
 
 
+def test_load_retry_policies_honours_the_node_retries_integer(tmp_path: Path):
+    """The schema's ``retries: N`` short form is "N retries" → N+1 attempts.
+
+    Regression: the loader read only the ``retry:`` block, so a node declaring
+    ``retries: 0`` still got the 3-attempt infra default — the declared
+    no-retry contract (and the spend it saves) never applied.
+    """
+    wf = _write_workflow(tmp_path / "wf.yaml", """
+version: "1.0.0"
+task_class: t
+nodes:
+  - name: no-retry
+    type: implementer
+    dispatch_mode: serial
+    retries: 0
+  - name: one-retry
+    type: implementer
+    dispatch_mode: serial
+    retries: 1
+  - name: block-wins
+    type: implementer
+    dispatch_mode: serial
+    retries: 5
+    retry:
+      max_attempts: 2
+edges: []
+""")
+    policies = load_retry_policies(wf)
+    assert policies["no-retry"].max_attempts == 1
+    assert policies["one-retry"].max_attempts == 2
+    # An explicit retry: block is more specific and keeps winning.
+    assert policies["block-wins"].max_attempts == 2
+
+
+def test_load_retry_policies_rejects_a_bad_retries_value(tmp_path: Path):
+    wf = _write_workflow(tmp_path / "wf.yaml", """
+version: "1.0.0"
+task_class: t
+nodes:
+  - name: bad
+    type: implementer
+    dispatch_mode: serial
+    retries: 9
+edges: []
+""")
+    with pytest.raises(ValueError, match="retries must be within 0..5"):
+        load_retry_policies(wf)
+
+
 def test_load_retry_policies_missing_file(tmp_path: Path):
     """Absent workflow file → empty dict (caller uses defaults)."""
     out = load_retry_policies(tmp_path / "missing.yaml")

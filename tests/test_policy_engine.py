@@ -24,6 +24,7 @@ from mini_ork.policies import (
     register_policy,
 )
 from mini_ork.policies.engine import (
+    _BUILTINS,
     clear_registry,
     cost_threshold_pause,
     network_egress_check,
@@ -211,3 +212,61 @@ def test_builtin_verifier_failure_escalation(fresh_registry):
         {"type": "verifier_result", "data": {"consecutive_failures": 3}}
     )
     assert response["result"] == "REQUIRE_APPROVAL"
+
+
+def test_the_shipped_builtins_evaluate_without_being_registered(fresh_registry):
+    """Regression: the three advertised builtins were never consulted.
+
+    ``cost_threshold_pause``, ``network_egress_check`` and
+    ``verifier_failure_escalation`` were defined here, but nothing appended them
+    to ``_REGISTRY``, so every evaluation walked an empty list and returned the
+    default ALLOW — intake admission always passed and the module's own
+    docstring described behaviour the engine did not have.
+    """
+    assert [name for name, *_ in _BUILTINS] == [
+        "cost_threshold_pause",
+        "network_egress_check",
+        "verifier_failure_escalation",
+    ]
+    assert evaluate_policies({"type": "tool_call", "data": {}})["result"] == "ALLOW"
+
+    over = evaluate_policies(
+        {"type": "cost_threshold", "data": {"spent_usd": 30.0}}
+    )
+    assert over["result"] == "REQUIRE_APPROVAL"
+    assert over["policy_name"] == "cost_threshold_pause"
+    under = evaluate_policies(
+        {"type": "cost_threshold", "data": {"spent_usd": 5.0}}
+    )
+    assert under["result"] == "ALLOW"
+
+    escalated = evaluate_policies(
+        {"type": "verifier_result", "data": {"consecutive_failures": 4}}
+    )
+    assert escalated["result"] == "REQUIRE_APPROVAL"
+    assert escalated["policy_name"] == "verifier_failure_escalation"
+
+    # The builtin egress check ships with no allowlist, so it abstains: a
+    # default-deny with an empty list would block every network call the moment
+    # the policy became active.
+    egress = evaluate_policies(
+        {"type": "network_request", "data": {"host": "example.com"}}
+    )
+    assert egress["result"] == "ALLOW"
+    assert egress["policy_name"] == "<default>"
+
+
+def test_an_operator_policy_still_outranks_the_builtins(fresh_registry):
+    """Builtins are appended after ``_REGISTRY``, not before it."""
+
+    def operator_override(event: PolicyEvent, config=None) -> PolicyResponse | None:
+        if event.get("type") == "cost_threshold":
+            return {"result": "LOG_ONLY", "reason": "operator raised the ceiling"}
+        return None
+
+    register_policy("operator_override", operator_override)
+    response = evaluate_policies(
+        {"type": "cost_threshold", "data": {"spent_usd": 999.0}}
+    )
+    assert response["result"] == "LOG_ONLY"
+    assert response["policy_name"] == "operator_override"

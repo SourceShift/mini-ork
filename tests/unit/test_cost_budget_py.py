@@ -107,6 +107,36 @@ def test_the_run_profile_carries_the_ceiling_and_the_env_overrides_it(tmp_path, 
     assert (v.budget, v.exhausted) == (50.0, False)
 
 
+def test_the_task_class_spelling_of_the_ceiling_is_read(tmp_path, monkeypatch):
+    """``budget_cap_usd`` (the kickoff's key) must bound the run too.
+
+    Regression: ``cli/main.py`` copies the task_class key ``budget_cap_usd``
+    into ``run_profile.json`` while this reader looked only for ``budget_usd``,
+    so every recipe that declared a per-run ceiling ($400, $100, $25, $20 …)
+    ran with no ceiling at all.
+    """
+    monkeypatch.delenv("MO_RUN_BUDGET_USD", raising=False)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_profile.json").write_text(json.dumps({"budget_cap_usd": 5}))
+    db = _db(tmp_path)
+    v = _cost_budget().verdict(db, "r1", run_dir)
+    assert v.budget == 5.0
+    assert v.exhausted is True
+
+
+def test_a_zero_task_class_cap_means_inherit_not_refuse(tmp_path, monkeypatch):
+    """schemas/task_class.schema.json: ``0 = inherit global default``."""
+    monkeypatch.delenv("MO_RUN_BUDGET_USD", raising=False)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_profile.json").write_text(json.dumps({"budget_cap_usd": 0}))
+    db = _db(tmp_path)
+    v = _cost_budget().verdict(db, "r1", run_dir)
+    assert v.budget is None
+    assert v.exhausted is False
+
+
 def test_a_broken_profile_ceiling_refuses(tmp_path, monkeypatch):
     monkeypatch.delenv("MO_RUN_BUDGET_USD", raising=False)
     run_dir = tmp_path / "run"

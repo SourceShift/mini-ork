@@ -250,6 +250,56 @@ def test_cooldown_probe_proceeds(db):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# (c2) Mid-cooldown non-trip → stays OPEN; the cooldown is NOT erased
+# ──────────────────────────────────────────────────────────────────────────────
+def test_mid_cooldown_quiet_run_holds_open(db):
+    """A quiet evaluation must not close a breaker that is still cooling down.
+
+    Regression: the state-transition block used to fall through to
+    ``else: new_state = "CLOSED"; opened_at = None`` for any non-trip, so one
+    run with below-threshold signals cleared an OPEN breaker mid-cooldown and
+    erased the persisted ``opened_at``.
+    """
+    now = _now()
+    _seed_task_runs(db, [
+        {"id": "run-q1", "task_class": "code_fix", "recipe": "code-fix",
+         "artifact_hash": "aaaa" * 4, "cost_usd": 0.2, "created_at": now - 3},
+        {"id": "run-q2", "task_class": "code_fix", "recipe": "code-fix",
+         "artifact_hash": "bbbb" * 4, "cost_usd": 0.2, "created_at": now - 2},
+        {"id": "run-quiet", "task_class": "code_fix", "recipe": "code-fix",
+         "artifact_hash": "cccc" * 4, "cost_usd": 0.2, "created_at": now - 1},
+    ])
+    for j in range(3):
+        _seed_execution_traces(db, [{
+            "trace_id": f"tr-{j}-run-quiet",
+            "reviewer_verdict": "APPROVE",
+            "files_written": '[{"path":"src/foo.py","hash":"x"}]',
+            "cost_usd": 0.1,
+        }])
+
+    _reset_cb_state(db)
+    opened_at = now - 10
+    _seed_cb_state(db, "code_fix::code-fix", "OPEN",
+                   opened_at=opened_at, trip_count=2)
+    obj, rc = cb.check_liveness_breaker("run-quiet", db=db)
+
+    # Held, not cleared: an OPEN scope gates every run in it until cooldown.
+    assert rc == 1
+    assert obj["verdict"] == "LIVENESS_TRIP"
+    assert obj["state"] == "OPEN"
+    assert obj["previous_state"] == "OPEN"
+    assert obj["fired_count"] == 0
+    assert 0 < obj["cooldown_remaining_s"] <= 1800
+    assert "cooldown_hold" in (obj["rationale"] or "") or "holding" in obj["rationale"]
+
+    row = _read_cb_state_row(db, "code_fix::code-fix")
+    assert row is not None
+    assert row["state"] == "OPEN"
+    assert row["opened_at"] == opened_at, "cooldown start must not be rewritten"
+    assert row["trip_count"] == 2, "a hold is not a trip"
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # (d) Unknown run_id → fail-open PROCEED with simpler JSON shape
 #     The key set is a strict subset: no signals/policy/fired_count/
 #     cooldown_remaining_s/rationale/remediation.

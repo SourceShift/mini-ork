@@ -3029,10 +3029,16 @@ def _handle_verifier(ctx: NodeDispatch):
                 pass
         return _finish(rc)
     module_env = _module_env(ctx.root)
-    rc = subprocess.run([
-        sys.executable, "-m", "mini_ork.cli.verify", "--plan", ctx.plan_path,
-        "--task-class", ctx.task_class, artifact,
-    ], env=module_env).returncode
+    # Same node bound as every other dispatch: an unbounded verifier subprocess
+    # wedges the run, and the deadline is only checked between stages.
+    try:
+        rc = subprocess.run([
+            sys.executable, "-m", "mini_ork.cli.verify", "--plan", ctx.plan_path,
+            "--task-class", ctx.task_class, artifact,
+        ], env=module_env, timeout=_node_timeout_seconds(None)).returncode
+    except subprocess.TimeoutExpired:
+        print("  [fail] verifier node timed out", file=sys.stderr)
+        rc = 124
     return _finish(rc)
 
 
