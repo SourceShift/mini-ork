@@ -327,7 +327,7 @@ class BoxdProvider(SandboxNodeProvider):
             # Any failure after create deletes the machine before re-raising.
             try:
                 client.machines.delete(machine.id)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001  # fallback-guard: allow: best-effort cleanup before re-raising the boot error; the server-side TTL and the sweep are the net
                 pass
             raise _unavailable("machine boot", exc) from exc
         return _BoxdMachine(client, machine)

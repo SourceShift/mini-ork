@@ -16,6 +16,7 @@ module, while a developer with ``boxd``/``tenki`` installed gets the real check.
 from __future__ import annotations
 
 import inspect
+import typing
 from types import SimpleNamespace as NS
 
 import pytest
@@ -201,3 +202,100 @@ def test_tenki_create_boots_against_the_real_sdk(monkeypatch, tmp_path):
     assert node.url.startswith("https://")
     assert "sandbox.fs.write_bytes" in calls
     assert "sandbox.expose_port" in calls
+
+
+def test_opensandbox_create_boots_against_the_real_sdk(monkeypatch, tmp_path):
+    pytest.importorskip("opensandbox")
+    from opensandbox.config.connection_sync import ConnectionConfigSync
+    from opensandbox.models.execd import RunCommandOpts
+    from opensandbox.models.sandboxes import SandboxFilter
+    from opensandbox.sync.manager import SandboxManagerSync
+    from opensandbox.sync.sandbox import SandboxSync
+    from mini_ork.remote.providers import opensandbox as os_mod
+    from mini_ork.remote.providers import sandbox_node
+
+    _patch_boot(monkeypatch, sandbox_node)
+    calls: list[str] = []
+    state: dict = {}
+
+    # ``SandboxSync.files`` / ``.commands`` are properties, so resolving them on
+    # the class yields a ``property`` object, not the service class. Read the
+    # real service classes from the getters' return annotations instead.
+    files_cls = typing.get_type_hints(
+        inspect.getattr_static(SandboxSync, "files").fget)["return"]
+    commands_cls = typing.get_type_hints(
+        inspect.getattr_static(SandboxSync, "commands").fget)["return"]
+
+    def sandbox_spy(meta):
+        return _Spy(SandboxSync, "sandbox", responder, calls, unbound=True,
+                    instance_attrs={"files": files_cls, "commands": commands_cls},
+                    instance_values={"id": "sb-1"})
+
+    def responder(path, a, kw):
+        if path.endswith("sandbox.commands.run"):
+            out = "/root" if '"$HOME"' in a[0] else ""
+            return NS(exit_code=0, logs=NS(stdout=[NS(text=out)] if out else [],
+                                          stderr=[]), error=None)
+        if path.endswith("sandbox.files.write_file"):
+            return None
+        if path.endswith("sandbox.files.read_bytes"):
+            return b""
+        if path.endswith("sandbox.get_endpoint"):
+            return NS(endpoint="localhost:8080/proxy/7091",
+                      headers={"X-EXECD-ACCESS-TOKEN": "t"})
+        if path.endswith("sandbox.get_info"):
+            return NS(status=NS(state="Running"), metadata=state.get("meta", {}))
+        return None
+
+    class FakeSandboxSync:
+        @classmethod
+        def create(cls, **kwargs):
+            inspect.signature(SandboxSync.create).bind(**kwargs)
+            calls.append(f"SandboxSync.create({', '.join(sorted(kwargs))})")
+            state["meta"] = kwargs.get("metadata") or {}
+            return sandbox_spy(state["meta"])
+
+        @classmethod
+        def connect(cls, sandbox_id=None, **kwargs):
+            inspect.signature(SandboxSync.connect).bind(sandbox_id, **kwargs)
+            calls.append(f"SandboxSync.connect({sandbox_id!r})")
+            return sandbox_spy(state.get("meta", {}))
+
+    class _Manager:
+        def list_sandbox_infos(self, *args, **kwargs):
+            calls.append("SandboxManagerSync.list_sandbox_infos")
+            return NS(sandbox_infos=[])
+
+    class FakeSandboxManagerSync:
+        @classmethod
+        def create(cls, *args, **kwargs):
+            inspect.signature(SandboxManagerSync.create).bind(*args, **kwargs)
+            calls.append("SandboxManagerSync.create")
+            return _Manager()
+
+    # The pydantic models are real so their field names are checked for real;
+    # only the classmethods that would hit the network are faked.
+    monkeypatch.setattr(os_mod, "_sdk", lambda: NS(
+        SandboxSync=FakeSandboxSync,
+        SandboxManagerSync=FakeSandboxManagerSync,
+        ConnectionConfigSync=ConnectionConfigSync,
+        RunCommandOpts=RunCommandOpts,
+        SandboxFilter=SandboxFilter,
+    ))
+
+    node = os_mod.OpenSandboxProvider().create(
+        run_id="conformance-opensandbox",
+        profile=_profile("opensandbox"),
+        env={"OPEN_SANDBOX_DOMAIN": "localhost:8080"},
+        engine_root=str(tmp_path))
+
+    assert type(node).__name__ == "NodeEndpoint"
+    assert node.url == "http://localhost:8080/proxy/7091"
+    assert dict(node.headers)["X-EXECD-ACCESS-TOKEN"] == "t"
+    # create() runs find_run_sandbox first (SandboxManagerSync.create + list),
+    # so SandboxSync.create is not the first recorded call — only that it ran.
+    assert calls[0] == "SandboxManagerSync.create"
+    assert "SandboxSync.create" in calls
+    assert any("files.write_file" in c for c in calls)
+    assert any("commands.run" in c for c in calls)
+    assert "sandbox.get_endpoint" in calls

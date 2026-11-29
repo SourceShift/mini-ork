@@ -1,0 +1,48 @@
+# config/environments/opensandbox.yaml.example — run a run's agent nodes in an
+# OpenSandbox sandbox (a container on your own Docker/Kubernetes server; one per
+# run, deleted at run end). This is the only cloud provider with a fully local
+# tier: no account, no cloud bill.
+#
+#   pip install opensandbox-server
+#   opensandbox-server init-config ~/.sandbox.toml --example docker
+#   # then edit ~/.sandbox.toml and set network_mode = "bridge" (mini-ork needs
+#   # the execd proxy; the server's default host mode would share port 7091)
+#   OPENSANDBOX_INSECURE_SERVER=YES opensandbox-server
+#   export OPEN_SANDBOX_DOMAIN=localhost:8080
+#   cp config/environments/opensandbox.yaml.example "$MINI_ORK_HOME/config/environments/opensandbox.yaml"
+#   mini-ork run code-fix <kickoff> --placement remote --env opensandbox
+#
+# OPEN_SANDBOX_DOMAIN, OPEN_SANDBOX_PROTOCOL (http|https) and
+# OPEN_SANDBOX_ALLOW_INSECURE_REMOTE are read through the vault chain (env, then
+# $MINI_ORK_HOME/config/secrets.local.sh, or a sops/pass/op/OpenBao backend in
+# config/vault.yaml). They are NOT provider_options: create, attach, release and
+# reap run in separate processes that only see the environment, so a
+# provider_option would apply to create alone. A missing domain fails the run
+# before any API call. The API key (OPEN_SANDBOX_API_KEY) is optional: a local
+# insecure server needs none.
+#
+# Guide: docs/operator/cloud-sandboxes-opensandbox.md
+
+provider: opensandbox
+
+provider_options:
+  # The sandbox image (defaults to python:3.11-bookworm, matching deer-flow).
+  image: ""
+  # ttl_s: 21600          # server-side lifetime (seconds); default 6 h
+  # ready_timeout_s: 180
+
+# Runs once per sandbox, before the node-agent starts. python:3.11-bookworm has
+# no npm, so install nodejs and npm from apt first (as modal.yaml.example does).
+setup: |
+  apt-get update -qq && apt-get install -y -qq nodejs npm >/dev/null
+  npm install -g --silent @anthropic-ai/claude-code
+  python3 -m pip install --quiet --disable-pip-version-check pytest
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+secrets: [ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
+
+# full only: OpenSandbox egress allowlists are not wired yet (allowlist fails
+# closed — use network: full).
+network: full

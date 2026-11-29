@@ -295,7 +295,7 @@ class TenkiProvider(SandboxNodeProvider):
             # can still be terminated.
             try:
                 sandbox.close()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001  # fallback-guard: allow: best-effort cleanup before re-raising the boot error; the server-side TTL and the sweep are the net
                 pass
             raise _unavailable("sandbox wait_ready", exc) from exc
         return _TenkiSandbox(sandbox)
