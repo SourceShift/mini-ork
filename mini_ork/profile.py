@@ -99,9 +99,19 @@ def required(name: str, root: str) -> tuple[list[tuple[str, str]], list[list[str
         raise ProfileError(
             f"profile {profile_path(name, root)}: required.all must be a mapping or list")
     groups: list[list[str]] = []
-    for group in block.get("any_of") or []:
-        if isinstance(group, (list, tuple)):
-            groups.append([str(name_) for name_ in group])
+    raw_any = block.get("any_of") or []
+    if not isinstance(raw_any, (list, tuple)):
+        raise ProfileError(
+            f"profile {profile_path(name, root)}: required.any_of must be a list of lists")
+    for group in raw_any:
+        # A non-list group used to be dropped, and an empty one reached
+        # ``doctor``'s ``group[0]`` as an IndexError. Either way the tier quietly
+        # stopped enforcing a knob it declared — the opposite of fail-closed.
+        if not isinstance(group, (list, tuple)) or not group:
+            raise ProfileError(
+                f"profile {profile_path(name, root)}: required.any_of entries"
+                f" must be non-empty lists, got {group!r}")
+        groups.append([str(key) for key in group])
     return single, groups
 
 
