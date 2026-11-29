@@ -18,7 +18,7 @@ Public API::
     )
 
     scored = rank("auth bug", ["auth fix in middleware", "unrelated doc"], limit=5)
-    # -> [(0.83, 0)]              # (rounded score, original doc index)
+    # -> [(0.5774, 0)]            # (rounded score, original doc index)
 
 Score rendering uses ``round(s, 4)`` via the ``round_ndigits=4`` default.
 """

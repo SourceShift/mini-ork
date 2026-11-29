@@ -5,15 +5,18 @@ bash→Python migration: the Python port is now the sole implementation, so its
 coverage no longer runs ``lib/similarity.sh`` in a subprocess — it asserts the
 port's behaviour directly. These pin the deterministic contract the ranker
 must keep (tokenisation rules, TF, cosine, the table/column whitelist, and the
-top-k ranking pipeline) independent of any bash oracle.
+top-k ranking pipeline) independent of any bash oracle, plus the worked example
+in the module docstring, which nothing else compiles.
 """
 
 from __future__ import annotations
 
 import math
+import re
 
 import pytest
 
+from mini_ork import similarity
 from mini_ork.similarity import (
     ALLOWED,
     allowed_table_col,
@@ -114,3 +117,28 @@ class TestRank:
     def test_raw_limit_is_optional(self):
         assert len(rank_raw("auth bug", self.DOCS, limit=1)) == 1
         assert len(rank_raw("auth bug", self.DOCS)) == 2
+
+
+class TestModuleDocstringExample:
+    """The worked example in the module docstring must execute as documented.
+
+    A docstring example is a second implementation that nothing compiles, so it
+    drifts silently: the module claimed ``[(0.83, 0)]`` for this call while the
+    code returned ``0.5774``. Parsing the claim out of the docstring and replaying
+    it turns that drift into a test failure instead of a wrong comment.
+    """
+
+    QUERY = "auth bug"
+    CORPUS = ["auth fix in middleware", "unrelated doc"]
+    CLAIM = re.compile(r"#\s*->\s*\[\(([0-9.]+),\s*(\d+)\)\]")
+
+    def test_documented_score_and_index_match_behaviour(self):
+        claimed = self.CLAIM.search(similarity.__doc__ or "")
+        assert claimed, (
+            "mini_ork.similarity's docstring must keep its `# -> [(score, index)]`"
+            " worked example — this test replays it"
+        )
+        score, index = float(claimed.group(1)), int(claimed.group(2))
+        # `rank` already rounds to 4 digits, so the parsed literal is exactly the
+        # float the call returns; an exact compare is the tightest pin available.
+        assert rank(self.QUERY, self.CORPUS, limit=5) == [(score, index)]
