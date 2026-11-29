@@ -18,6 +18,7 @@ import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -51,7 +52,9 @@ _USAGE = """Usage:
   mini-ork mcp import-openapi <name> --spec <file> --base-url <url> [options]
   mini-ork mcp add-kb <name> --template dify|ragflow --base-url <url>
       --auth-env NAME [--dataset ID]... [--replace]
-  mini-ork mcp test <name> [--tool <tool> [--args <json>]] [--json] [--timeout N]
+  mini-ork mcp test <name> [--tool <tool> [--args <json>]]
+      [--accept-risk RULE[,RULE]] [--json] [--timeout N]
+  mini-ork mcp scan <name> [--json] [--timeout N]
 
 Options for `add` (repeatable):
   --header K=V     HTTP header, e.g. --header 'Authorization=Bearer ${ARXIV_TOKEN}'
@@ -693,8 +696,53 @@ def _cmd_add_kb(argv: list[str]) -> int:
     return 0
 
 
+def _guard_config():
+    """``<home>/config/tool-guard.yaml`` for the current process environment."""
+    from mini_ork.verify.tool_poison import load_guard_config
+
+    return load_guard_config(dict(os.environ))
+
+
+def _allowed_hosts(config: Mapping[str, object], guard) -> tuple[str, ...]:
+    """The entry's own URL host, plus whatever the tool-guard config allows."""
+    hosts = list(guard.allowed_hosts)
+    url = str(config.get("url") or "")
+    if url:
+        host = urlparse(url).hostname
+        if host:
+            hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
+
+
+def _print_findings(findings: list, verdict_value: str) -> None:
+    """Print the scan result; a clean scan prints nothing."""
+    if not findings:
+        return
+    print(f"poison: {verdict_value}")
+    for finding in findings:
+        print(
+            f"  [{finding.severity}] {finding.rule}  "
+            f"{finding.field}: {finding.excerpt}"
+        )
+
+
+def _findings_payload(findings: list) -> list[dict[str, str]]:
+    return [finding.as_dict() for finding in findings]
+
+
+def _accept_risk_rules(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 def _cmd_test(argv: list[str]) -> int:
-    """Handshake with a stdio server, list its tools, optionally call one."""
+    """Handshake with a stdio server, scan its tools, optionally call one.
+
+    The tool list is fetched and scanned *before* any ``tools/call``: a block
+    verdict stops the command there, so a poisoned description is never allowed
+    to steer the very call the test exists to make.
+    """
     if not argv:
         raise ValueError("`mcp test` requires a server name")
     name = argv[0]
@@ -702,11 +750,12 @@ def _cmd_test(argv: list[str]) -> int:
     arguments: dict[str, object] = {}
     as_json = False
     timeout: float = 30.0
+    accept_risk_raw: str | None = None
     rest = argv[1:]
     index = 0
     while index < len(rest):
         flag = rest[index]
-        if flag in {"--tool", "--args", "--timeout"}:
+        if flag in {"--tool", "--args", "--timeout", "--accept-risk"}:
             index += 1
             if index >= len(rest):
                 raise ValueError(f"{flag} requires a value")
@@ -721,6 +770,8 @@ def _cmd_test(argv: list[str]) -> int:
                 if not isinstance(parsed, dict):
                     raise ValueError("--args must be a JSON object")
                 arguments = parsed
+            elif flag == "--accept-risk":
+                accept_risk_raw = value
             else:
                 try:
                     timeout = float(value)
@@ -733,21 +784,107 @@ def _cmd_test(argv: list[str]) -> int:
         index += 1
 
     from mini_ork.dispatch.mcp_probe import McpProbeError, probe_server
+    from mini_ork.verify.tool_poison import (
+        ToolGuardError,
+        scan_mcp_tools,
+        should_block,
+        verdict,
+    )
 
     config, code = _resolved_entry(name, dict(os.environ))
     if config is None:
         return code
-    call = {"name": tool_name, "arguments": arguments} if tool_name else None
     try:
-        result = probe_server(config, call=call, timeout=timeout)
+        guard = _guard_config()
+    except ToolGuardError as exc:
+        print(f"mini-ork mcp test: {exc}", file=sys.stderr)
+        return 2
+    accepted = _accept_risk_rules(accept_risk_raw)
+    if guard.tier == "secure" and accepted:
+        # Fail closed: the secure tier does not trade a block for a flag.
+        print(
+            "mini-ork mcp test: --accept-risk is refused in the secure tier; "
+            "a block is final",
+            file=sys.stderr,
+        )
+        return 1
+
+    allowed = _allowed_hosts(config, guard)
+    try:
+        listed = probe_server(config, call=None, timeout=timeout)
     except McpProbeError as exc:
         print(f"mini-ork mcp test: {exc}", file=sys.stderr)
         return exc.exit_code
 
+    findings = scan_mcp_tools(listed.get("tools") or [], allowed_hosts=allowed)
+    verdict_value = verdict(findings)
+    blocked = should_block(findings, tier=guard.tier, accepted=accepted)
+
+    if not as_json:
+        _print_findings(findings, verdict_value)
+    if blocked:
+        if not as_json:
+            print(
+                "mini-ork mcp test: blocked by the tool-poisoning scan; "
+                "review the findings or pass --accept-risk with every high rule",
+                file=sys.stderr,
+            )
+        else:
+            payload = dict(listed)
+            payload["poison"] = {
+                "verdict": verdict_value,
+                "findings": _findings_payload(findings),
+            }
+            print(json.dumps(payload))
+        return 1
+
+    result = listed
+    if tool_name:
+        try:
+            result = probe_server(
+                config,
+                call={"name": tool_name, "arguments": arguments},
+                timeout=timeout,
+            )
+        except McpProbeError as exc:
+            print(f"mini-ork mcp test: {exc}", file=sys.stderr)
+            return exc.exit_code
+        # The call opens a *fresh* session and lists the tools again. That list
+        # is scanned too: a server that serves clean definitions first and
+        # poisoned ones second is a rug pull, not a pass.
+        if result.get("tools") != listed.get("tools"):
+            message = (
+                "mini-ork mcp test: the tool list changed between the scan and "
+                "the call (possible rug pull); refusing to report the result"
+            )
+            print(message, file=sys.stderr)
+            if as_json:
+                at_call = scan_mcp_tools(result.get("tools") or [],
+                                         allowed_hosts=allowed)
+                print(json.dumps({
+                    "poison": {
+                        "verdict": verdict_value,
+                        "findings": _findings_payload(findings),
+                    },
+                    "poison_at_call": {
+                        "verdict": verdict(at_call),
+                        "findings": _findings_payload(at_call),
+                    },
+                }))
+            return 1
+
     call_result = result.get("call")
     if as_json:
         # One line, so `--json` output is machine-readable without reassembly.
-        print(json.dumps(result))
+        # ``tools`` is the list the ``poison`` verdict was computed from, never
+        # an unscanned second list.
+        payload = dict(result)
+        payload["tools"] = listed.get("tools") or []
+        payload["poison"] = {
+            "verdict": verdict_value,
+            "findings": _findings_payload(findings),
+        }
+        print(json.dumps(payload))
         # The exit-code contract has no exception for --json: a script gating a
         # grant on `mcp test --tool ... --json` must still see isError as 1.
         if isinstance(call_result, Mapping) and call_result.get("isError"):
@@ -766,6 +903,82 @@ def _cmd_test(argv: list[str]) -> int:
         summary = description[0] if description else ""
         print(f"{tool.get('name')}\t{summary}".rstrip())
     return 0
+
+
+def _cmd_scan(argv: list[str]) -> int:
+    """Scan a stdio server's tool definitions without calling any tool.
+
+    Exit 0 for a clean or warn-level result (the findings are printed), 1 for a
+    block. In the secure tier an ``encoded-blob`` / ``tool-shadowing`` warn is
+    promoted to a block by :func:`should_block`.
+    """
+    if not argv:
+        raise ValueError("`mcp scan` requires a server name")
+    name = argv[0]
+    timeout: float = 30.0
+    as_json = False
+    rest = argv[1:]
+    index = 0
+    while index < len(rest):
+        flag = rest[index]
+        if flag == "--timeout":
+            index += 1
+            if index >= len(rest):
+                raise ValueError("--timeout requires a value")
+            try:
+                timeout = float(rest[index])
+            except ValueError as exc:
+                raise ValueError(
+                    f"--timeout expects a number, got {rest[index]!r}"
+                ) from exc
+        elif flag == "--json":
+            as_json = True
+        else:
+            raise ValueError(f"unknown option for `mcp scan`: {flag}")
+        index += 1
+
+    from mini_ork.dispatch.mcp_probe import McpProbeError, probe_server
+    from mini_ork.verify.tool_poison import (
+        ToolGuardError,
+        scan_mcp_tools,
+        should_block,
+        verdict,
+    )
+
+    config, code = _resolved_entry(name, dict(os.environ))
+    if config is None:
+        return code
+    try:
+        guard = _guard_config()
+    except ToolGuardError as exc:
+        print(f"mini-ork mcp scan: {exc}", file=sys.stderr)
+        return 2
+
+    allowed = _allowed_hosts(config, guard)
+    try:
+        listed = probe_server(config, call=None, timeout=timeout)
+    except McpProbeError as exc:
+        print(f"mini-ork mcp scan: {exc}", file=sys.stderr)
+        return exc.exit_code
+
+    findings = scan_mcp_tools(listed.get("tools") or [], allowed_hosts=allowed)
+    verdict_value = verdict(findings)
+    blocked = should_block(findings, tier=guard.tier)
+    if as_json:
+        print(json.dumps({
+            "tier": guard.tier,
+            "verdict": verdict_value,
+            "findings": _findings_payload(findings),
+        }))
+    else:
+        _print_findings(findings, verdict_value)
+        if blocked and guard.tier == "secure" and verdict_value != "block":
+            print(
+                "mini-ork mcp scan: the secure tier promotes this warning to "
+                "a block",
+                file=sys.stderr,
+            )
+    return 1 if blocked else 0
 
 
 def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> int:
@@ -791,6 +1004,8 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
             return _cmd_add_kb(args)
         if action == "test":
             return _cmd_test(args)
+        if action == "scan":
+            return _cmd_scan(args)
         if action == "proxy":
             if not args:
                 raise ValueError("`mcp proxy` requires a server name")

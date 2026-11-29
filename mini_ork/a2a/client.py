@@ -27,12 +27,14 @@ import json
 import urllib.error
 import urllib.request
 import uuid
+from contextvars import ContextVar
 from urllib.parse import urlparse
 
 __all__ = [
     "A2AClientError",
     "get",
     "normalise_state",
+    "resolve_card",
     "resolve_endpoint",
     "send",
     "token_is_header_safe",
@@ -321,17 +323,17 @@ def _fetch_card(fetch, card_url: str, *, timeout_s: float | None,
     return _decode_json(body), card_url
 
 
-def resolve_endpoint(agent_url: str, *, fetch=None, timeout_s: float | None = None) -> str:
-    """Resolve ``agent_url`` to the agent's JSON-RPC endpoint.
+#: The card captured by the fetch that just resolved an endpoint. ``resolve_card``
+#: installs a sink while it calls ``resolve_endpoint``; every other caller sees
+#: ``None``. This keeps the capture off the public signatures — and, because
+#: ``resolve_card`` still routes through ``resolve_endpoint``, callers that
+#: instrument or replace the endpoint resolver keep working.
+_CARD_SINK: ContextVar[dict | None] = ContextVar("a2a_card_sink", default=None)
 
-    ``agent_url`` may be an explicit card URL or a base URL. The scheme policy
-    runs *before* any fetch; the resolved endpoint is then required to share the
-    card's host so a card cannot redirect traffic elsewhere.
 
-    ``timeout_s`` bounds each card fetch (``None`` inherits urllib's behaviour);
-    a caller that polls should pass its request timeout so a card host that
-    accepts and then never answers cannot hang the node indefinitely.
-    """
+def _resolve(agent_url: str, *, fetch=None,
+             timeout_s: float | None = None) -> tuple[str, dict]:
+    """Resolve ``agent_url`` to ``(endpoint, card)`` in one fetch."""
     if not isinstance(agent_url, str) or not agent_url.strip():
         raise A2AClientError("agent_url is empty")
     agent_url = agent_url.strip()
@@ -358,7 +360,57 @@ def resolve_endpoint(agent_url: str, *, fetch=None, timeout_s: float | None = No
             f"Agent Card at {card_host} advertises endpoint host "
             f"{endpoint_host}; a card may not redirect traffic to another host"
         )
+    return endpoint, card
+
+
+def resolve_endpoint(
+    agent_url: str, *, fetch=None, timeout_s: float | None = None
+) -> str:
+    """Resolve ``agent_url`` to the agent's JSON-RPC endpoint.
+
+    ``agent_url`` may be an explicit card URL or a base URL. The scheme policy
+    runs *before* any fetch; the resolved endpoint is then required to share the
+    card's host so a card cannot redirect traffic elsewhere.
+
+    ``timeout_s`` bounds each card fetch (``None`` inherits urllib's behaviour);
+    a caller that polls should pass its request timeout so a card host that
+    accepts and then never answers cannot hang the node indefinitely.
+    """
+    endpoint, card = _resolve(agent_url, fetch=fetch, timeout_s=timeout_s)
+    sink = _CARD_SINK.get()
+    if sink is not None:
+        sink.clear()
+        sink.update(card)
     return endpoint
+
+
+def resolve_card(
+    agent_url: str, *, fetch=None, timeout_s: float | None = None
+) -> tuple[str, dict]:
+    """Resolve ``agent_url`` to ``(endpoint, card)`` in a single fetch.
+
+    The a2a node scans the card (tool-definition poisoning) before it sends
+    anything, so it needs both values from the same discovery. ``resolve_endpoint``
+    remains the endpoint-only form.
+    """
+    sink: dict = {}
+    previous = _CARD_SINK.get()
+    _CARD_SINK.set(sink)
+    try:
+        endpoint = resolve_endpoint(agent_url, fetch=fetch, timeout_s=timeout_s)
+    finally:
+        _CARD_SINK.set(previous)
+    if not sink:
+        # A resolvable card always carries its endpoint URL, so an empty sink
+        # means the card never reached the sink — ``resolve_endpoint`` was
+        # replaced by an instrumented wrapper or a test double. Failing closed
+        # is the point: the node scans this card before it sends anything, and
+        # an unscanned card must not let the node proceed.
+        raise A2AClientError(
+            "card resolution returned no card; the Agent Card could not be "
+            "scanned"
+        )
+    return endpoint, dict(sink)
 
 
 # ── JSON-RPC calls ───────────────────────────────────────────────────────────

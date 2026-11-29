@@ -25,6 +25,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from mini_ork.a2a import client
 
@@ -247,6 +248,42 @@ def _announce(node_id: str, endpoint: str, state: str, task_id: str,
     print(f"  [a2a] {node_id} -> {endpoint} {state} ({kind} {task_id})")
 
 
+def _guard_for_card(cfg: dict):
+    """The tool-guard config and the recipe's accepted rule ids.
+
+    Returns ``(guard, accepted, error)``. ``error`` is non-empty when the guard
+    configuration exists but is unusable (fail closed) or when
+    ``a2a.accept_risk`` is not a list of rule ids.
+    """
+    from mini_ork.verify.tool_poison import ToolGuardError, load_guard_config
+
+    try:
+        guard = load_guard_config()
+    except ToolGuardError as exc:
+        return None, [], f"tool-guard configuration is unusable: {exc}"
+    raw = cfg.get("accept_risk")
+    if raw is None:
+        return guard, [], ""
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        return guard, [], "a2a.accept_risk must be a list of rule ids"
+    return guard, [item.strip() for item in raw if item.strip()], ""
+
+
+def _card_allowed_hosts(agent_url: str, card: dict, guard) -> tuple[str, ...]:
+    """The guard's hosts plus the card's and the agent URL's own hosts."""
+    hosts = list(guard.allowed_hosts)
+    for candidate in (agent_url, card.get("url")):
+        if not isinstance(candidate, str) or not candidate:
+            continue
+        try:
+            host = urlparse(candidate).hostname
+        except ValueError:
+            host = None
+        if host:
+            hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
+
+
 def handle(ctx) -> tuple[int, str]:
     """Executor handler for ``type: a2a`` nodes."""
     from mini_ork.orchestration.subgraph import node_fields
@@ -319,8 +356,70 @@ def handle(ctx) -> tuple[int, str]:
     timeout_s = _request_timeout(timeout_minutes)
 
     try:
-        endpoint = client.resolve_endpoint(agent_url, timeout_s=timeout_s)
-        record["endpoint"] = endpoint
+        endpoint, card = client.resolve_card(agent_url, timeout_s=timeout_s)
+    except client.A2AClientError as exc:
+        reason = _scrub_token(str(exc), token)
+        record["final_state"] = "error"
+        record["status_message"] = reason
+        record["duration_s"] = round(_monotonic() - started, 3)
+        _write_records(run_dir, node_id, record)
+        _announce(node_id, record["endpoint"], "error", "")
+        return 1, reason
+    record["endpoint"] = endpoint
+
+    # Scan the Agent Card before anything is sent. Its name/description and each
+    # skill's text are instructions a downstream model would read, so a poisoned
+    # card fails the node here — before the message leaves the process.
+    from mini_ork.verify.tool_poison import (
+        scan_agent_card,
+        should_block,
+        verdict,
+    )
+
+    guard, accepted, guard_error = _guard_for_card(cfg)
+    if guard is None or guard_error:
+        reason = guard_error or "tool-guard configuration is unusable"
+        record["final_state"] = "error"
+        record["status_message"] = reason
+        record["duration_s"] = round(_monotonic() - started, 3)
+        _write_records(run_dir, node_id, record)
+        _announce(node_id, endpoint, "error", "")
+        print(f"  [a2a] {node_id} failed: {reason}", file=sys.stderr)
+        return 1, reason
+
+    # The secure tier refuses `a2a.accept_risk` outright, exactly as `mcp test`
+    # refuses `--accept-risk`: a block is final and a recipe setting cannot buy
+    # it back. The refusal is checked here so it holds for a clean card too.
+    refused_accept = guard.tier == "secure" and bool(accepted)
+    if refused_accept:
+        accepted = []
+
+    findings = scan_agent_card(
+        card, allowed_hosts=_card_allowed_hosts(agent_url, card, guard)
+    )
+    verdict_value = verdict(findings)
+    record["poison"] = {
+        "tier": guard.tier,
+        "verdict": verdict_value,
+        "findings": [finding.as_dict() for finding in findings],
+    }
+    card_blocked = should_block(findings, tier=guard.tier, accepted=accepted)
+    if refused_accept or card_blocked:
+        reason = "agent card failed the poisoning scan"
+        if refused_accept:
+            reason = (
+                "a2a.accept_risk is refused in the secure tier"
+                + ("; " + reason if card_blocked else "")
+            )
+        record["final_state"] = "error"
+        record["status_message"] = reason
+        record["duration_s"] = round(_monotonic() - started, 3)
+        _write_records(run_dir, node_id, record)
+        _announce(node_id, endpoint, "error", "")
+        print(f"  [a2a] {node_id} failed: {reason}", file=sys.stderr)
+        return 1, reason
+
+    try:
         reply = client.send(endpoint, text, skill=skill, token=token, timeout_s=timeout_s)
     except client.A2AClientError as exc:
         reason = _scrub_token(str(exc), token)

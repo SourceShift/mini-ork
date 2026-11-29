@@ -1,0 +1,39 @@
+# Tool-definition poisoning guard for MCP servers and A2A Agent Cards.
+#
+# Copy to $MINI_ORK_HOME/config/tool-guard.yaml. If this file is absent the
+# guard runs in the simple tier with no extra allowed hosts — the zero-setup
+# story, and what `mini-ork mcp test` / `mcp scan` / the `a2a` node use on a
+# laptop. `mini-ork` never needs a server or a network round-trip for this.
+#
+# The file is optional, but it is not forgiving: if it exists and cannot be
+# parsed the command fails with a clear error instead of silently falling back
+# to the permissive defaults. An operator who configured `secure` must never
+# discover it was ignored.
+#
+# Two tiers, one file:
+#
+#   tier: simple   the default. A `block` verdict (any high finding) stops
+#                  `mcp test` / the a2a node unless the high rule is explicitly
+#                  accepted (--accept-risk / a2a.accept_risk). Medium and low
+#                  findings warn but never gate.
+#
+#   tier: secure   for shared or cloud deployments. --accept-risk and
+#                  a2a.accept_risk are refused: a block is final. An
+#                  encoded-blob or tool-shadowing *warning* also blocks.
+#
+# Start simple; switch a deployment to secure by changing one word here — no
+# call site changes.
+tier: simple
+
+# Hosts an external URL in a tool or card description may point at. A URL whose
+# host is not one of these (or a subdomain of one) raises an `external-url`
+# finding. Matching is case-insensitive and exact-or-subdomain, so
+# `data.api.example.com` matches `api.example.com` but `notexample.com` and
+# `api.example.com.evil.net` do not.
+#
+# The server entry's own URL host is always allowed in addition to this list;
+# a stdio server has no host of its own, so list the hosts its descriptions are
+# expected to reference here.
+allowed_hosts:
+  # - api.example.com
+  # - docs.example.com

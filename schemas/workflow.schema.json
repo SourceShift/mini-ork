@@ -201,6 +201,11 @@
               "description": "Seconds between GetTask polls.",
               "minimum": 1,
               "default": 5
+            },
+            "accept_risk": {
+              "type": "array",
+              "description": "Rule ids the recipe explicitly accepts when the Agent Card poisoning scan blocks the node. Refused in the secure tier, where a block is final.",
+              "items": { "type": "string" }
             }
           }
         },
