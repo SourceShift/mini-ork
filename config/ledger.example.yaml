@@ -1,0 +1,23 @@
+# Tier selection for `mini-ork ledger`.
+#
+# Copy to <home>/config/ledger.yaml (usually .mini-ork/config/).
+# A missing file means `simple`, so a laptop install works with no config.
+tier: simple
+
+# simple — the laptop tier. No secrets, no server. Every record still carries
+# the seq/prev_hash/record_hash chain and the proof_ref commitment to its
+# evidence, so editing, deleting or reordering a ledger line is detectable on
+# this machine without any key.
+#
+# secure — the shareable tier. Every record also carries
+# signature = HMAC-SHA256(MO_LEDGER_SIGNING_KEY, record_hash), so a recipient
+# can prove a record was written by a holder of the key. The key is resolved
+# through the vault (mini_ork.dispatch.vault.vault_environment), exactly like
+# eval-report's MO_REPORT_SIGNING_KEY. It fails closed: a missing key, or a
+# secret chain that offers no at-rest protection (env/file only), is a clear
+# error and nothing is appended.
+#
+#   tier: secure
+#   # then, in <home>/config/vault.yaml or the environment:
+#   #   MO_LEDGER_SIGNING_KEY = a long random value
+#   # generate one with:  python3 -c "import secrets; print(secrets.token_hex(32))"
