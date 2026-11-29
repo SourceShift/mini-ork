@@ -250,6 +250,32 @@ def _merge_parameters(
     return list(merged.values())
 
 
+def _malformed_parameters(raw: Any) -> str | None:
+    """Why an operation's ``parameters`` cannot be used, or ``None`` if usable.
+
+    A ``$ref`` entry is accepted unexamined: it resolves through
+    ``#/components/parameters`` in :func:`_merge_parameters`, and a broken
+    pointer there already skips the operation with an ``OpenApiError``. Every
+    other entry must carry the string ``name`` and ``in`` the builder reads.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        return f"parameters must be a list, got {type(raw).__name__}"
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            return f"parameters[{index}] must be an object"
+        if isinstance(entry.get("$ref"), str) and entry["$ref"]:
+            continue
+        name = entry.get("name")
+        where = entry.get("in")
+        if not (isinstance(name, str) and name) or not (
+            isinstance(where, str) and where
+        ):
+            return f"parameters[{index}] needs a string name and in"
+    return None
+
+
 def parse_param_defaults(raw_values: list[str] | None) -> dict[str, str]:
     """``NAME=VALUE`` pairs from repeatable ``--param-default`` flags.
 
@@ -443,6 +469,18 @@ def build_tools(
             if include_set is not None:
                 if name not in include_set and str(operation_id) not in include_set:
                     continue
+            malformed = _malformed_parameters(operation.get("parameters"))
+            if malformed is not None:
+                label = (
+                    str(operation_id)
+                    if isinstance(operation_id, str) and operation_id
+                    else f"{method.upper()} {path}"
+                )
+                print(
+                    f"[openapi-mcp] skipping operation {label}: {malformed}",
+                    file=sys.stderr,
+                )
+                continue
             try:
                 tool = _build_tool(
                     name, method, str(path), operation, path_params, spec, param_defaults
@@ -733,13 +771,22 @@ def call_tool(
         for key, value in request_headers.items():
             request.add_header(key, value)
         response = _OPENER.open(request, timeout=_REQUEST_TIMEOUT)
-        status = int(getattr(response, "status", 0) or 0)
-        body_bytes = response.read(_RESPONSE_CAP)
+        try:
+            status = int(getattr(response, "status", 0) or 0)
+            body_bytes = response.read(_RESPONSE_CAP)
+        finally:
+            # Read the capped body first, then release the socket: a returned
+            # response that is never closed leaks a connection per tool call.
+            response.close()
     except urllib.error.HTTPError as exc:
         # Includes 3xx: with redirects disabled urllib raises, and the body the
         # API sent is still the useful answer.
         status = int(exc.code)
-        body_bytes = exc.read(_RESPONSE_CAP)
+        try:
+            body_bytes = exc.read(_RESPONSE_CAP)
+        finally:
+            # HTTPError doubles as the response; it must be closed too.
+            exc.close()
     except (urllib.error.URLError, TimeoutError, OSError,
             http.client.HTTPException) as exc:
         return _error_result(f"request to {url} failed: {exc}")

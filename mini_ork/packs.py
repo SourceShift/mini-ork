@@ -729,11 +729,14 @@ def _recipe_spec_check_hits(path: Path) -> list[dict]:
 def _risky_report(
     manifest: Manifest, verifier_map: list[tuple[Path, str]]
 ) -> list[tuple[str, list[dict]]]:
-    """Risky hits over verifiers, recipe scripts and recipe spec checks.
+    """Risky hits over verifiers, recipe scripts, spec checks and skills.
 
     ``.md`` prompts are never scanned: they are documentation, not executable
     content. A recipe script is any file under a provided recipe whose name
     ends in ``.py``/``.sh``/``.bash`` or which carries an executable bit.
+    A provided skill is scanned by the same rule for its scripts, plus its
+    ``SKILL.md``: agents act on those instructions, so a pipe-to-shell recipe
+    there is executable content in effect even without an executable bit.
     """
     seen: dict[str, list[dict]] = {}
 
@@ -763,6 +766,23 @@ def _risky_report(
             if path.name == "recipe.spec.json":
                 hits.extend(_recipe_spec_check_hits(path))
             add(display, hits)
+
+    for skill in manifest.skills:
+        for path in manifest.files:
+            if not _within(path, skill):
+                continue
+            if not (
+                path.name.endswith(_SCRIPT_SUFFIXES)
+                or _has_exec_bit(path)
+                or path.name == "SKILL.md"
+            ):
+                continue
+            display = path.relative_to(manifest.root).as_posix()
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            add(display, scan_text_for_risky(text))
 
     report: list[tuple[str, list[dict]]] = []
     for display in sorted(seen):
