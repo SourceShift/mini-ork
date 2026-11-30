@@ -195,8 +195,8 @@ def test_unknown_param_default_is_dropped_from_the_tool_and_logged(capsys):
 
     stderr = capsys.readouterr().err
     assert IGNORE_DEFAULT in stderr, stderr
-    assert "ignoring --param-default bogus_field for retrieveChunks" in stderr, stderr
-    assert "no such parameter or body field" in stderr, stderr
+    assert "ignoring --param-default bogus_field" in stderr, stderr
+    assert "no selected operation accepts it" in stderr, stderr
 
 
 def test_matching_param_default_is_kept_and_reaches_the_request_body(

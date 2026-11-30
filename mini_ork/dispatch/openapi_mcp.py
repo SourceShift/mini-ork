@@ -48,7 +48,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +91,9 @@ class Tool:
     body_required: bool
     body_schema: dict[str, Any] | None = None
     param_defaults: dict[str, Any] = field(default_factory=dict)
+    # Names in ``param_defaults`` that fill a request-body field rather than a
+    # declared parameter; ``call_tool`` injects exactly these into the body.
+    body_default_names: frozenset[str] = frozenset()
     extract: dict[str, str] | None = None
     flatten_body: bool = False
 
@@ -264,7 +267,84 @@ def _resolve_object(node: Any, spec: dict[str, Any], what: str) -> Any:
     return node
 
 
-# ── tool construction ────────────────────────────────────────────────────────
+_OBJECT_BODY_KEYWORDS = ("properties", "allOf", "anyOf", "oneOf", "additionalProperties")
+
+
+def _walk_body_properties(
+    node: Any,
+    spec: dict[str, Any],
+    properties: dict[str, Any],
+    state: dict[str, bool],
+    seen_refs: frozenset[str],
+    seen_nodes: set[int],
+) -> None:
+    """Collect merged body ``properties`` and whether the schema closes itself.
+
+    The body schema reaching ``_build_tool`` is already ``$ref``-resolved, but a
+    surviving local reference is followed here too so the answer stays right
+    for a caller that hands in a raw schema. ``seen_refs`` (a reference already
+    on the walk) and ``seen_nodes`` (a shared subtree already visited) make a
+    recursive schema terminate; a repeated branch contributes nothing new.
+    """
+    if not isinstance(node, dict):
+        return
+    if id(node) in seen_nodes:
+        return
+    seen_nodes.add(id(node))
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and ref not in seen_refs:
+        try:
+            target = _lookup_pointer(spec, ref)
+        except OpenApiError:
+            target = None
+        if target is not None:
+            _walk_body_properties(
+                target, spec, properties, state, seen_refs | {ref}, seen_nodes
+            )
+    # A $ref's siblings still apply (OpenAPI 3.0 ignores them, 3.1 allows them).
+    raw_properties = node.get("properties")
+    if isinstance(raw_properties, dict):
+        for key, value in raw_properties.items():
+            properties.setdefault(str(key), value)
+    if node.get("additionalProperties") is False:
+        state["closed"] = True
+    for combiner in ("allOf", "anyOf", "oneOf"):
+        branches = node.get(combiner)
+        if isinstance(branches, list):
+            for branch in branches:
+                _walk_body_properties(
+                    branch, spec, properties, state, seen_refs, seen_nodes
+                )
+
+
+def _body_shape(
+    schema: Any, spec: dict[str, Any]
+) -> tuple[dict[str, Any], bool] | None:
+    """Merged ``(properties, accepts_extra)`` for an object body, else ``None``.
+
+    ``None`` means the body schema is not an object (an array, a string, …) and
+    therefore accepts no defaults at all. For an object, ``properties`` is the
+    union of the root's properties and every ``allOf``/``anyOf``/``oneOf``
+    branch's, and ``accepts_extra`` is true unless some branch declares
+    ``additionalProperties: false`` — the merged schema is open by default, so
+    a body that takes arbitrary keys keeps a default naming none of them.
+    """
+    if not isinstance(schema, dict):
+        return None
+    declared_type = schema.get("type")
+    if isinstance(declared_type, list):
+        if "object" not in declared_type:
+            return None
+    elif isinstance(declared_type, str):
+        if declared_type != "object":
+            return None
+    elif not any(key in schema for key in _OBJECT_BODY_KEYWORDS):
+        # No type and no object keyword: not a schema we can call an object.
+        return None
+    properties: dict[str, Any] = {}
+    state = {"closed": False}
+    _walk_body_properties(schema, spec, properties, state, frozenset(), set())
+    return properties, not state["closed"]
 
 
 def _sanitize_name(raw: str) -> str:
@@ -380,7 +460,14 @@ def _build_tool(
     path_params: Any,
     spec: dict[str, Any],
     param_defaults: dict[str, str] | None = None,
-) -> Tool:
+) -> tuple[Tool, frozenset[str]]:
+    """Build one tool and report the field names this operation itself claims.
+
+    The second element (declared parameter names plus merged body property
+    names) lets ``_build_tools`` decide, once every operation is known, whether
+    a default only an *open* body accepts really belongs to this operation or
+    names another selected operation's field.
+    """
     defaults = dict(param_defaults or {})
     properties: dict[str, Any] = {}
     required: list[str] = []
@@ -413,32 +500,41 @@ def _build_tool(
                 body_required = bool(request_body.get("required"))
 
     extract = _extract_directive(operation)
-    body_properties = body_schema.get("properties") if isinstance(body_schema, dict) else None
-    if not isinstance(body_properties, dict):
-        body_properties = {}
+    declared_names = {str(param["name"]) for param in parameters}
+    shape = _body_shape(body_schema, spec) if body_schema is not None else None
+    body_properties: dict[str, Any] = shape[0] if shape is not None else {}
+    body_open = shape[1] if shape is not None else False
 
     # A default must name something the operation actually accepts: a declared
-    # path/query/header parameter or a top-level body property. A typo would
-    # otherwise be silently sent — on a flattened-body tool it lands in the
-    # JSON body and changes the call — so drop it and record why exactly once.
-    known_fields = {str(param["name"]) for param in parameters} | set(body_properties)
-    for default_name in list(defaults):
-        if default_name not in known_fields:
-            print(
-                f"[openapi-mcp] ignoring --param-default {default_name} for "
-                f"{name}: no such parameter or body field",
-                file=sys.stderr,
-            )
-            del defaults[default_name]
+    # path/query/header parameter, or a body field the merged object schema
+    # accepts — a property (allOf/anyOf/oneOf branches included, local $refs
+    # resolved) or, when the schema is open (additionalProperties not false),
+    # any name at all. A non-object body accepts none.
+    #
+    # An extracting tool flattens its body: every unconsumed argument becomes a
+    # JSON field, so an unknown name there is indistinguishable from a typo and
+    # would silently change the call. Openness therefore does not relax the
+    # check for a flattened body; a name it does not declare stays dropped.
+    open_accepts = shape is not None and body_open and extract is None
+    defaults = {
+        default_name: value
+        for default_name, value in defaults.items()
+        if default_name in declared_names
+        or default_name in body_properties
+        or open_accepts
+    }
 
     # Coerce defaults aimed at array-typed body fields: `dataset_ids=a,b` means
     # the two-element list, not one id literally named "a,b".
     coerced_defaults: dict[str, Any] = {}
+    body_default_names: set[str] = set()
     for default_name, raw_value in defaults.items():
         value: Any = raw_value
         prop = body_properties.get(default_name)
         if isinstance(prop, dict) and prop.get("type") == "array" and isinstance(raw_value, str):
             value = [part.strip() for part in raw_value.split(",") if part.strip()]
+        if default_name not in declared_names:
+            body_default_names.add(default_name)
         coerced_defaults[default_name] = value
 
     if body_schema is not None:
@@ -477,7 +573,7 @@ def _build_tool(
     description = str(
         operation.get("summary") or operation.get("description") or f"{method.upper()} {path}"
     )
-    return Tool(
+    tool = Tool(
         name=name,
         method=method,
         path=path,
@@ -487,10 +583,38 @@ def _build_tool(
         body_required=body_required,
         body_schema=body_schema,
         param_defaults=coerced_defaults,
+        body_default_names=frozenset(body_default_names),
         extract=extract,
         # Flattening is only meaningful when there is a body to flatten; an
         # extracting GET must not sprout a JSON request body from stray args.
         flatten_body=extract is not None and body_schema is not None,
+    )
+    own_names = frozenset(declared_names | set(body_properties))
+    return tool, own_names
+
+
+def _without_foreign_defaults(
+    tool: Tool, own: frozenset[str], foreign: set[str]
+) -> Tool:
+    """Drop open-body defaults whose name another selected operation owns.
+
+    An open body accepts any name by definition, but a default that names a
+    *different* operation's declared parameter or body property belongs there,
+    not here. Keeping it here would inject tool A's default into tool B's
+    request.
+    """
+    kept = {
+        name: value
+        for name, value in tool.param_defaults.items()
+        if name in own or name not in foreign
+    }
+    if kept == tool.param_defaults:
+        return tool
+    declared = {str(param["name"]) for param in tool.parameters}
+    return replace(
+        tool,
+        param_defaults=kept,
+        body_default_names=frozenset(name for name in kept if name not in declared),
     )
 
 
@@ -551,6 +675,7 @@ def _build_tools(
     if not isinstance(paths, dict):
         raise OpenApiError("'paths' must be an object")
     tools: list[Tool] = []
+    own_names: list[frozenset[str]] = []
     seen_names: dict[str, str] = {}
     for path, item in paths.items():
         if not isinstance(item, dict):
@@ -597,7 +722,7 @@ def _build_tools(
                 )
                 continue
             try:
-                tool = _build_tool(
+                tool, claimed = _build_tool(
                     name, method, str(path), operation, path_params, spec, param_defaults
                 )
             except OpenApiError as exc:
@@ -613,6 +738,30 @@ def _build_tools(
                 continue
             seen_names[tool.name] = f"{method.upper()} {path}"
             tools.append(tool)
+            own_names.append(claimed)
+    # An open body accepts any name, so a default that another selected
+    # operation declares as its own field must not spill into this one: a
+    # default for tool A stays out of tool B's request. Keep an open-accepted
+    # default only when no other operation claims the name.
+    claimed_by_all: set[str] = set().union(*own_names) if own_names else set()
+    tools = [
+        _without_foreign_defaults(tool, own, claimed_by_all - own)
+        for tool, own in zip(tools, own_names)
+    ]
+    # An unknown default is a server-wide finding, not a per-tool one: name it
+    # once, and only when no selected operation accepted it at all. A default
+    # some other tool accepts is not a typo, so nothing is printed for it.
+    if param_defaults:
+        accepted: set[str] = set()
+        for tool in tools:
+            accepted.update(tool.param_defaults)
+        for default_name in param_defaults:
+            if default_name not in accepted:
+                print(
+                    f"[openapi-mcp] ignoring --param-default {default_name}: "
+                    "no selected operation accepts it",
+                    file=sys.stderr,
+                )
     return tools
 
 
@@ -635,7 +784,11 @@ def validate_base_url(base_url: str, *, allow_insecure_http: bool = False) -> No
     """``https`` anywhere; ``http`` only for loopback unless explicitly allowed."""
     parts = urllib.parse.urlsplit(base_url)
     if parts.scheme not in {"http", "https"}:
-        raise OpenApiError(f"--base-url must be http(s), got {base_url!r}")
+        # Name the scheme only: the URL may carry userinfo (and a password),
+        # and a startup error is still a log line.
+        raise OpenApiError(
+            f"--base-url scheme {parts.scheme or '<none>'} is not http(s)"
+        )
     # A scheme without a host (``https://``, ``https:///v1``, ``https://:443``)
     # parses cleanly but can never serve a request, so refuse it at startup
     # instead of failing opaquely at the first call. Name the scheme only: the
@@ -648,7 +801,7 @@ def validate_base_url(base_url: str, *, allow_insecure_http: bool = False) -> No
         host = (parts.hostname or "").lower()
         if host not in _LOOPBACK_HOSTS:
             raise OpenApiError(
-                f"refusing plain http --base-url {base_url!r}; use https, or pass "
+                "refusing plain http --base-url; use https, or pass "
                 "--allow-insecure-http to accept a non-loopback host"
             )
 
@@ -852,11 +1005,6 @@ def call_tool(
     if query:
         url += "?" + urllib.parse.urlencode(query)
     data = None
-    body_properties = {}
-    if isinstance(tool.body_schema, dict):
-        raw_properties = tool.body_schema.get("properties")
-        if isinstance(raw_properties, dict):
-            body_properties = raw_properties
     if tool.flatten_body and tool.body_schema is not None:
         # Body fields arrived as top-level arguments; anything not consumed by
         # a declared path/query/header parameter belongs to the request body.
@@ -870,7 +1018,7 @@ def call_tool(
         body = args["body"]
         body_defaults = {
             name: value for name, value in tool.param_defaults.items()
-            if name in body_properties
+            if name in tool.body_default_names
         }
         if body_defaults and isinstance(body, dict):
             merged = dict(body_defaults)
@@ -878,12 +1026,12 @@ def call_tool(
             body = merged
         data = json.dumps(body).encode("utf-8")
         request_headers.setdefault("Content-Type", "application/json")
-    elif tool.param_defaults:
+    elif tool.body_default_names:
         # A body field default with no caller body: synthesize the body so the
         # default actually reaches the request.
         body = {
             name: value for name, value in tool.param_defaults.items()
-            if name in body_properties
+            if name in tool.body_default_names
         }
         if body:
             data = json.dumps(body).encode("utf-8")

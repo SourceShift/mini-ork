@@ -174,8 +174,10 @@ paths:
   `PUT` as a read. Without the flag (or the extension) a POST stays hidden.
 - `x-mini-ork-extract` compacts the JSON response. `items` points at a list;
   `text`, `score` and `source` are dotted paths inside each item. An optional
-  `error_code` path turns any value that is not a numeric zero (a missing or
-  `null` code included) into an error result.
+  `error_code` path turns a present code that is not a numeric zero (`null`
+  included) into an error result. When the response is a 2xx and the path is
+  missing, the result is not an error: it is an extract mismatch that shows the
+  raw body. On a non-2xx status that same mismatch is reported as an error.
 - An extracting operation **with a request body** also flattens that body:
   callers pass its fields as top-level arguments (`{"query": "..."}`, not
   `{"body": {"query": "..."}}`). An extracting operation without a request
@@ -193,8 +195,11 @@ mini-ork mcp import-openapi docs \
 
 `--param-default NAME=VALUE` fills a path, query or body field when the caller
 omits it and removes it from the tool's `inputSchema.required`; an array-typed
-body field is split on commas. A name that matches no declared parameter and no
-top-level body property is dropped rather than sent — one stderr line records
-`[openapi-mcp] ignoring --param-default <name> for <tool>`, so a typo cannot
-silently change the request. Then `mini-ork mcp test docs` before the first
-run, exactly as above.
+body field is split on commas. A name that no declared parameter accepts and no
+selected operation's body accepts (a declared property, an `allOf`/`anyOf`/
+`oneOf` branch property, or — for a non-extracting tool — any name when the body
+schema allows additional properties) is dropped rather than sent, and one
+server-wide stderr line records `[openapi-mcp] ignoring --param-default <name>:
+no selected operation accepts it`, so a typo cannot silently change the request.
+An extracting operation flattens its body, so there an unknown name stays
+dropped. Then `mini-ork mcp test docs` before the first run, exactly as above.
