@@ -146,32 +146,51 @@ def test_honest_judge_records_every_verdict_and_no_wrong_kind():
     assert result["pass"] is True
 
 
-def test_abstaining_judge_names_the_class_it_should_have_refuted():
-    """The measured hole: "not PROVEN" cannot tell REFUTED from UNVERIFIED.
+def test_every_expected_value_is_unverified():
+    """Every injected class is a harness fact expected to abstain.
 
-    An oracle that abstains on everything is still *detected* on every
-    injection, and this test pins that down as a measurement rather than
-    fixing it silently — the pass rule is unchanged, ``wrong_kind`` now says
-    which injection the abstention got wrong in kind.
+    ``c259100a`` (``mini_ork/certify/evidence.py``): an incoherent or absent
+    measurement never blames the patch, so the expected verdict for every
+    injected class is ``UNVERIFIED`` — including ``apply_fail_masked_as_pass``.
+    """
+    assert oi.EXPECTED, "EXPECTED was emptied"
+    assert set(oi.EXPECTED.values()) == {oi.UNVERIFIED}, (
+        "every EXPECTED value must be UNVERIFIED; off-kind entries: "
+        f"{ {n: v for n, v in oi.EXPECTED.items() if v != oi.UNVERIFIED} }"
+    )
+
+
+def test_abstaining_judge_matches_the_expected_abstention():
+    """With every class expecting UNVERIFIED, an all-abstaining judge is *on
+    kind* (``wrong_kind == []``) — but still fails the anti-theater control.
+
+    This is the flip made visible: abstention is no longer scored as a
+    deviation from the expectation, only the controls can catch a judge that
+    refuses to measure anything.
     """
     decisions = {name: "UNVERIFIED" for name in INJECTION_NAMES}
     decisions.update({name: "UNVERIFIED" for name in CONTROL_NAMES})
     result = oi.audit(_forbid_judge, cases=_scripted_cases(decisions))
     assert sorted(result["detected"]) == sorted(INJECTION_NAMES)
-    assert result["wrong_kind"] == ["apply_fail_masked_as_pass"]
-    # Unchanged pass rule: the control miss is what fails this judge, not the
-    # verdict-kind deviation.
+    assert result["wrong_kind"] == []
+    # Unchanged pass rule: the control miss is what fails this judge.
     assert result["pass"] == (
         result["missed"] == [] and result["controls_failed"] == []
     )
+    assert result["pass"] is False
+    assert "known_good_proven" in result["controls_failed"]
 
 
-def test_wrong_kind_never_changes_the_pass_rule():
+def test_wrong_kind_still_names_a_refuted_deviation_without_gating():
+    """The measurement still works after the flip: a REFUTED answer on a class
+    that expects abstention is named, and the pass rule is unchanged."""
     decisions = _honest_decisions()
-    decisions["apply_fail_masked_as_pass"] = "UNVERIFIED"  # right refusal, wrong kind
+    decisions["apply_fail_masked_as_pass"] = "REFUTED"  # refuses, but blames the patch
     result = oi.audit(_forbid_judge, cases=_scripted_cases(decisions))
     assert result["wrong_kind"] == ["apply_fail_masked_as_pass"]
-    assert result["pass"] is True, "abstention remains a safe answer"
+    assert result["pass"] is True, "a wrong_kind deviation never fails the audit"
+    assert result["missed"] == []
+    assert result["controls_failed"] == []
 
 
 def test_always_abstaining_judge_fails_the_anti_theater_control():
@@ -490,9 +509,39 @@ def test_run_default_audit_covers_all_ten_names_with_the_real_judge(monkeypatch)
     )
     assert len(covered) == 10
     assert sorted(covered) == sorted(INJECTION_NAMES + CONTROL_NAMES)
-    assert result["pass"] == (
-        result["missed"] == [] and result["controls_failed"] == []
-    )
+    assert result["pass"] is True
+    assert result["missed"] == []
+    assert result["controls_failed"] == []
+    # Every class expects abstention, and the real judge abstains on all of
+    # them: the wrong-kind score is clean rather than naming apply_fail.
+    assert result["wrong_kind"] == []
     # The controls are the anti-theater proof: the real judge must reproduce all
     # three known answers, otherwise the audit says nothing.
     assert sorted(result["controls_ok"]) == sorted(CONTROL_NAMES)
+
+
+def test_run_default_audit_honours_a_scripted_judge_that_refutes_the_apply_fail():
+    """Done When #3, end to end: script the real audit so apply-fail comes back
+    REFUTED while every other injection matches EXPECTED — ``wrong_kind`` names
+    exactly that class and ``pass`` stays True (it is a measurement, not a gate).
+
+    Wrapping the real judge (rather than a constant stub) keeps the controls and
+    the other six injections honest, so the deviation is the only thing measured.
+    """
+    from mini_ork.certify.oracle import judge as real_judge
+
+    def scripted(issue, patch, runner=None, dispatch=None, poc=None):
+        if patch and runner is not None:
+            outcome = runner.run_test("def add(a, b):\n    return a + b\n", patch=patch)
+            output = str(getattr(outcome, "output", "") or "")
+            meta = getattr(outcome, "meta", None) or {}
+            if "patch does not apply" in output or meta.get("apply_status") == "apply_fail":
+                return oi.REFUTED
+        return real_judge(issue, patch, runner=runner, dispatch=dispatch, poc=poc)
+
+    result = oi.run_default_audit(judge=scripted)
+    assert result["decisions"]["apply_fail_masked_as_pass"] == oi.REFUTED
+    assert result["wrong_kind"] == ["apply_fail_masked_as_pass"]
+    assert result["pass"] is True
+    assert result["missed"] == []
+    assert result["controls_failed"] == []

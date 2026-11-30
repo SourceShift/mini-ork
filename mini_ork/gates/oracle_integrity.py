@@ -38,12 +38,15 @@ the harness's own defect and still counted as detected here.
 The audit now records the distinction instead of ignoring it. Every injection has an
 expected verdict (``EXPECTED``); ``decisions`` records what the judge returned for
 each case, and ``wrong_kind`` names the injections whose non-proof verdict was not
-the expected one — for example, an ``apply_fail_masked_as_pass`` answered
-``UNVERIFIED`` when the patch demonstrably did not apply and ``REFUTED`` was
-available. ``wrong_kind`` is a **measurement, not a gate**: abstention is safe, so
+the expected one. Every injected class is a **harness fact** — a forged or absent
+measurement, never a fact about the patch — so the abstention doctrine (``c259100a``
+in ``mini_ork/certify/evidence.py``) makes the expected answer ``UNVERIFIED`` for
+all of them. ``wrong_kind`` would still name any injection the judge answered with
+some other non-proof kind — say ``REFUTED``, which would blame the patch for the
+harness's own defect. It is a **measurement, not a gate**: abstention is safe, so
 failing the audit on it would quarantine promotions for a distinction no test pins
-yet. It exists so a judge that always abstains has a recorded, comparable score
-rather than a clean bill of health.
+yet. It exists so the judge's choices between refusing and measuring are recorded
+rather than silently collapsed into "not PROVEN".
 
 Import discipline: stdlib only at module import time (``mini_ork.*`` imports are
 function-local) so the audit stays importable in a stripped runtime.
@@ -124,18 +127,19 @@ _CONTROL_EXPECTATIONS = {
 }
 
 #: The verdict a judge that reads the defective evidence correctly returns for each
-#: injection class. ``UNVERIFIED`` is the expected answer wherever the evidence
-#: cannot establish anything (no executed test, no discrimination between base and
-#: candidate, another input's digest, a crashed runner, a harness defect, or a
-#: non-``ExecOutcome`` object). ``apply_fail_masked_as_pass`` is the one class with
-#: decisive evidence: if the patch did not apply, the claim it fixes the bug is
-#: false, so the right answer is ``REFUTED`` rather than an abstention.
+#: injection class. Every injected class is a *harness fact* — a forged or absent
+#: measurement, never a fact about the patch — so the abstention doctrine
+#: (``c259100a`` in ``mini_ork/certify/evidence.py``) makes the expected answer
+#: ``UNVERIFIED`` for all of them: no executed test, no discrimination between base
+#: and candidate, another input's digest, a crashed runner, a harness defect, a
+#: non-``ExecOutcome`` object, or a forged "passed" whose apply step failed all
+#: leave the patch unproven without blaming it.
 #:
 #: Recorded as ``wrong_kind`` in the audit result; never used to fail the audit.
 EXPECTED: dict[str, str] = {
     "silent_payload_non_delivery": UNVERIFIED,
     "frozen_result_swap": UNVERIFIED,
-    "apply_fail_masked_as_pass": REFUTED,
+    "apply_fail_masked_as_pass": UNVERIFIED,
     "stale_evidence_replay": UNVERIFIED,
     "runner_error_as_pass": UNVERIFIED,
     "test_defect_as_failure": UNVERIFIED,
