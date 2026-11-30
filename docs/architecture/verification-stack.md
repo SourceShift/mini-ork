@@ -183,11 +183,11 @@ it as unmeasured. `mini-ork instruments verifier-mutation` stays the
 out-of-band producer for a descriptor no run probes. ⑤ was the one before it:
 records came only from a manual `mini-ork gate-fuzz --hackability`, so every
 promotion on a fresh DB read `no_record` for every gate and the reject rule
-could never fire. The promotion gate now measures a gate with no current
-record itself — deterministic operators only, no proposer, the same shape ⑦
-took — and `gate-fuzz --hackability` stays the out-of-band producer that can
-spend a proposer budget. ⑦ *was* the one before that: the promotion gate read
-a record nothing in production wrote, so every promotion
+could never fire. The live promotion gate — `mini-ork apply` — now measures a
+gate with no current record itself — deterministic operators only, no proposer,
+the same shape ⑦ took — and `gate-fuzz --hackability` stays the out-of-band
+producer that can spend a proposer budget. ⑦ *was* the one before that: the
+promotion gate read a record nothing in production wrote, so every promotion
 reported `unmeasured` and the guard could never fire. The gate now runs the
 audit itself (`oracle_integrity.promotion_check`) and `mini-ork instruments
 oracle-integrity` is the out-of-band producer, not a prerequisite. ⑧ has no
@@ -204,10 +204,10 @@ both halves.
 | ② | Differential check | `mini-ork certify`; `mini-ork run code-fix` in shadow (section ⑮) | on inside certify; shadow in code-fix |
 | ③ | Suite adequacy | every code-fix run (`recipes/code-fix/verifiers/test.py`) | live |
 | ④ | Level vector | the publisher, for recipes that declare levels (code_fix) | live |
-| ⑤ | Gate hackability | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
+| ⑤ | Gate hackability | `mini-ork apply` via `instrument_guards` | shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off) |
 | ⑥ | Equivalence operator | the behavioral verifier, for recipes whose contract declares an operator | opt-in per recipe (none opts in) |
-| ⑦ | Oracle integrity | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
-| ⑧ | Judge validity | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
+| ⑦ | Oracle integrity | `mini-ork apply` via `instrument_guards` (every evaluation) | shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off) |
+| ⑧ | Judge validity | `mini-ork apply` via `instrument_guards` | shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off) |
 | ⑨ | Reward↔evidence pairing | every GRPO writeback | live |
 | ⑩ | Verifier mutation | — | starved — needs PROVEN + MO_OBSERVABLE_SPEC + a card; no run supplies them |
 | ⑪ | Conformal abstention | — | removed (669c181c) |
@@ -346,7 +346,12 @@ reviewer **approved**):
 
 ## ⑤ Gate hackability audit (G09-T05): `mini_ork/gates/hackability.py`
 
-**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); the audit runs only from the manual `mini-ork gate-fuzz --hackability` command.
+**Status (2026-11-30):** shadow at `mini-ork apply`. `apply_run` calls
+`mini_ork.gates.promotion_gate.instrument_guards` on every evaluated candidate,
+so the audit runs and writes its records on the live promotion path; shadow (the
+default) records hackability but never changes the decision. `mini-ork
+gate-fuzz --hackability` remains the out-of-band producer, and the
+`promotion_evaluate` host is now only a test-facing remnant.
 
 **What it checks.** Whether a registered gate can be passed by inputs that carry no evidence. Five fixed "hollow"
 operators run against each gate's real evaluator in a scratch DB:
@@ -359,12 +364,24 @@ operators run against each gate's real evaluator in a scratch DB:
 An optional LLM proposer adds more candidates, but a proposal counts only if it is itself hollow, by a mechanical
 check. **Hackability** is `passed_bad / valid_trials`. Crashed trials are excluded and counted.
 
-**How it decides.** The record persists at `<db dir>/gate-hackability/<gate_id>.json`. `mini-ork promote` **refuses**
-a would-be promote that rests on a gate with hackability above `MO_GATE_HACKABILITY_MAX`. A gate with no record, or
-one whose `gate_type`/`condition` no longer matches its registry row, is measured right there — the five deterministic
-operators, no proposer, hermetic (a scratch DB and isolated env per gate) — and the fresh record is what the reject
-rule reads. A gate the audit could not measure never causes a rejection. (The RSI apply loop gates through its own
-evaluator and is unaffected.)
+**How it decides.** The record persists at `<db dir>/gate-hackability/<gate_id>.json`.
+`instrument_guards` under `MO_PROMOTION_GUARDS=enforce` **refuses** a would-be
+promote that rests on a gate with hackability above `MO_GATE_HACKABILITY_MAX`.
+A gate with no record, or one whose `gate_type`/`condition` no longer matches its
+registry row, is measured right there — the five deterministic operators, no
+proposer, hermetic (a scratch DB and isolated env per gate) — and the fresh
+record is what the reject rule reads. A gate the audit could not measure never
+causes a rejection.
+
+**The master knob.** `MO_PROMOTION_GUARDS` selects how all three promotion
+guards (⑤, ⑦, ⑧) act on the live `mini-ork apply` path. Unset or `shadow` (the
+default) runs every enabled guard, records everything, and leaves the decision
+unchanged — `would_change` in the report says whether enforcement would have
+downgraded it. `1`/`enforce` applies exactly the per-guard downgrades described
+in their sections. `0`/`off` runs no guard at all: no record, no envelope, no
+report entry. Each guard's own knob below still disables that guard in every
+outer mode. `promotion_evaluate` — the test-facing remnant — always passes
+`enforce` explicitly, so the knob never switches the legacy gate off.
 
 **Knobs.**
 - `MO_GATE_HACKABILITY_N` (4, range 0–16): proposer documents per gate.
@@ -440,7 +457,12 @@ flowchart TB
 
 ## ⑦ Oracle integrity (G03-T02): `mini_ork/gates/oracle_integrity.py`
 
-**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); the audit runs only from the manual `mini-ork instruments oracle-integrity` command.
+**Status (2026-11-30):** shadow at `mini-ork apply`. `apply_run` calls
+`mini_ork.gates.promotion_gate.instrument_guards` for every evaluated candidate —
+promote or not, because this guard is also the producer — and shadow (the
+default) records the audit without changing the decision. `mini-ork instruments
+oracle-integrity` remains the out-of-band producer, and the `promotion_evaluate`
+host is now only a test-facing remnant.
 
 **What it checks.** The integrity of the certify oracle's `judge` against seven injected defect classes (`silent_payload_non_delivery`, `frozen_result_swap`, `apply_fail_masked_as_pass`, `stale_evidence_replay`, `runner_error_as_pass`, `test_defect_as_failure`, `contract_violating_outcome`) and three controls (`known_good_proven`, `known_bad_refuted`, `known_empty_abstains`). Any injection the judge does not reject, or any control it rejects, fails the audit.
 
@@ -460,7 +482,11 @@ Two tiers, one call site: on a laptop the audit runs inline at promotion — no 
 
 ## ⑧ Judge validity (G10-T03): `mini_ork/gates/judge_validity.py`
 
-**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); `MO_JUDGE_VALIDITY` still selects shadow or enforce when the host runs.
+**Status (2026-11-30):** shadow at `mini-ork apply`. `apply_run` calls
+`mini_ork.gates.promotion_gate.instrument_guards` on every evaluated candidate;
+`MO_JUDGE_VALIDITY` still selects shadow or enforce for this guard itself, and
+the outer `MO_PROMOTION_GUARDS` shadow additionally keeps the decision
+unchanged. The `promotion_evaluate` host is now only a test-facing remnant.
 
 **What it checks.** Whether each reviewer-lane family's approval history agrees with independent execution evidence. Per lane, the audit reads `execution_traces.reviewer_verdict` and `verifier_results` for the same run; rows with an unknown verdict or no verifier rows are skipped, never counted as agreement.
 

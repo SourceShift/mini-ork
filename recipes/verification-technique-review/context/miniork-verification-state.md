@@ -22,7 +22,7 @@ shipped **six techniques**, all ON by default and documented in
 | ② | Differential behavioural-equivalence check | `mini_ork/certify/differential.py` | `MO_ASSAY_DIFFERENTIAL` |
 | ③ | Mutation-based suite adequacy (target repo's suite) | `mini_ork/gates/suite_adequacy.py` | `MO_SUITE_ADEQUACY` |
 | ④ | Non-nested 5-level correctness vector at publish | `mini_ork/verify/levels.py` | `MO_LEVEL_VECTOR` |
-| ⑤ | Gate hackability audit (hollow-input probes) — host-uncalled: host promotion_evaluate has no production caller (222219e0) | `mini_ork/gates/hackability.py` | `MO_PROMOTION_GATE_HACKABILITY` |
+| ⑤ | Gate hackability audit (hollow-input probes) — shadow at mini-ork apply: `apply_run` calls `instrument_guards` on every evaluated candidate; shadow records, enforce rejects via `MO_PROMOTION_GUARDS` | `mini_ork/gates/hackability.py` | `MO_PROMOTION_GATE_HACKABILITY` |
 | ⑥ | Declared equivalence operator (`exact`/`set`/`canonical`/`tolerant`) | `mini_ork/verify/equivalence.py` | `MO_BEHAV_EQUIVALENCE` |
 
 Live A/B proofs (not unit tests): relations REFUTED a special-case cheat that the
@@ -39,8 +39,8 @@ shipped **eight** more instruments, documented in sections ⑦–⑭ of
 
 | # | Technique | Module | Knob (default) |
 |---|---|---|---|
-| ⑦ | Oracle integrity audit (7 injected defects + 3 controls) — host-uncalled: host promotion_evaluate has no production caller (222219e0) | `mini_ork/gates/oracle_integrity.py` | `MO_ORACLE_INTEGRITY` (`1`) |
-| ⑧ | Judge validity vs execution evidence, per lane — host-uncalled: host promotion_evaluate has no production caller (222219e0) | `mini_ork/gates/judge_validity.py` | `MO_JUDGE_VALIDITY` (`shadow` by default; `1`/`enforce` quarantines; `0`/`off` disables), `MO_JUDGE_VALIDITY_MIN` (`0.80`, tighten-only) |
+| ⑦ | Oracle integrity audit (7 injected defects + 3 controls) — shadow at mini-ork apply: `apply_run` calls `instrument_guards` on every evaluated candidate (promote or not — it is a producer); shadow records, enforce quarantines via `MO_PROMOTION_GUARDS` | `mini_ork/gates/oracle_integrity.py` | `MO_ORACLE_INTEGRITY` (`1`) |
+| ⑧ | Judge validity vs execution evidence, per lane — shadow at mini-ork apply: `apply_run` calls `instrument_guards` on every evaluated candidate; `MO_JUDGE_VALIDITY` shadow records, enforce quarantines, and `MO_PROMOTION_GUARDS` shadow keeps the decision unchanged | `mini_ork/gates/judge_validity.py` | `MO_JUDGE_VALIDITY` (`shadow` by default; `1`/`enforce` quarantines; `0`/`off` disables), `MO_JUDGE_VALIDITY_MIN` (`0.80`, tighten-only) |
 | ⑨ | Reward↔evidence pairing (drop contradicted positive rewards) | `mini_ork/learning/reward_audit.py` + `learning/writeback.py` | `MO_REWARD_EVIDENCE_PAIRING` (`1`; `shadow`; `0`) |
 | ⑩ | Verifier mutation discrimination (6 mutations) — starved: needs PROVEN + `MO_OBSERVABLE_SPEC` + a card; no run supplies them | `mini_ork/gates/verifier_mutation.py` + `verify/catalog.py`; produced by a PROVEN behavioral verdict, consumed by `mini-ork verify` | `MO_VERIFIER_MUTATION` (`1`, both halves), `MO_VERIFIER_MUTATION_MIN` (`0.8`), `MO_VERIFIER_MUTATION_PRODUCE` (`1`), `MO_VERIFIER_MUTATION_CARD` (unset) |
 | — | **Split-conformal abstention gate — REMOVED** (commit `669c181c`) | *gone*: `mini_ork/gates/conformal_gate.py` no longer exists | — |

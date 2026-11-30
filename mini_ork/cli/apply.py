@@ -84,6 +84,7 @@ import math
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 import uuid
 
@@ -111,6 +112,17 @@ _VALID_TARGET_KINDS = (
 # gone there is no longer any reviewer to catch it. Not configurable by env —
 # that is the point.
 FABRICATING_SCORERS = ("mock", "gepa")
+
+#: The producer modules ``promotion_gate.instrument_guards`` runs for this path
+#: (⑤ gate hackability, ⑦ oracle integrity, ⑧ judge validity). Declared by their
+#: dotted paths so the instrument registry's static wiring check resolves this
+#: module as a production entry for each guard; the calls themselves live in
+#: ``promotion_gate``, which imports them lazily.
+_GUARD_PRODUCER_MODULES = (
+    "mini_ork.gates.hackability",
+    "mini_ork.gates.judge_validity",
+    "mini_ork.gates.oracle_integrity",
+)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Help text — verbatim copy of bash's `cat <<'EOF' … EOF` block in _usage().
@@ -205,6 +217,81 @@ def _db_path(db: str | None) -> str:
     if not env:
         raise RuntimeError("MINI_ORK_DB unset")
     return env
+
+
+def _guard_report_dir(db_path: str) -> str:
+    """Where an apply run's ``promotion-guards`` report lands.
+
+    ``MINI_ORK_HOME`` when set (the install's shared state dir); otherwise the
+    resolved DB's directory. The simple tier runs without a home, and a report
+    that silently vanished there would be worse than a report next to the DB.
+    """
+    home = os.environ.get("MINI_ORK_HOME")
+    base = home if home else os.path.dirname(os.path.abspath(db_path))
+    return os.path.join(base, "promotion-guards")
+
+
+def _write_guard_report(db_path: str, candidate_id: str, report: dict) -> None:
+    """Persist ``report`` atomically (temp file + ``os.replace``).
+
+    Fail-open by design: the report is evidence about a decision that has
+    already been made, so a read-only home or a full disk must not change it.
+    """
+    directory = _guard_report_dir(db_path)
+    tmp_path = None
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=directory, prefix=f".{candidate_id}.", suffix=".json.tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(report, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_path, os.path.join(directory, f"{candidate_id}.json"))
+        tmp_path = None
+    except Exception as exc:  # noqa: BLE001 — report write never gates
+        print(f"apply_run: promotion-guards report write failed: {exc}",
+              file=sys.stderr)
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _guard_outcome_label(name: str, entry: dict | None) -> str:
+    """One compact, truthful word for a guard's result in the rationale."""
+    if entry is None:
+        return "unmeasured"
+    if entry.get("error"):
+        return "error"
+    if name == "oracle_integrity":
+        return str(entry.get("status", "measured"))
+    if name == "gate_hackability":
+        over = entry.get("over_threshold") or []
+        return f"over={len(over)}" if over else "ok"
+    if name == "judge_validity":
+        status = str(entry.get("status", "measured"))
+        admit = entry.get("admit")
+        return status if admit is None else f"{status}:admit={admit}"
+    return "measured"
+
+
+def _with_guard_clause(rationale: str, report: dict) -> str:
+    """Append the one-line guard summary as the rationale's last clause.
+
+    The clause is appended immediately before ``record_promotion`` so it lands
+    last in the stored row; ``|`` is the existing clause separator.
+    """
+    guards = report.get("guards") or {}
+    clause = (
+        f"guards({report.get('mode')}): "
+        f"oracle_integrity={_guard_outcome_label('oracle_integrity', guards.get('oracle_integrity'))} "
+        f"hackability={_guard_outcome_label('gate_hackability', guards.get('gate_hackability'))} "
+        f"judge_validity={_guard_outcome_label('judge_validity', guards.get('judge_validity'))} "
+        f"would_change={'yes' if report.get('would_change') else 'no'}"
+    )
+    return f"{rationale} | {clause}" if rationale else clause
 
 
 def ensure_tables(db: str | None = None) -> None:
@@ -1683,6 +1770,42 @@ def apply_run(task_class: str, target_kind: str, target_name: str,
         gate_decision = "quarantined"
         gate_rationale = (f"refusing promote: scorer={scorer} fabricates utility "
                           f"(no real held-out measurement); {gate_rationale}")
+
+    # 4c. Instrument guards on the live promotion path (⑤ gate hackability,
+    #     ⑦ oracle integrity, ⑧ judge validity). ``instrument_guards`` is the
+    #     one implementation shared with the test-facing promotion_evaluate
+    #     remnant: the guards are producers as well as gates, so the call is
+    #     unconditional — a non-promote decision still gets ⑦'s audit record.
+    #     Shadow is the default (``MO_PROMOTION_GUARDS`` unset), so no decision
+    #     changes until an operator opts into enforce; the report records what
+    #     enforcement would have done.
+    from mini_ork.gates import promotion_gate
+
+    guard_db = _db_path(db)
+    try:
+        guard_report = promotion_gate.instrument_guards(
+            guard_db, candidate_id, task_class, gate_decision)
+    except Exception as exc:  # noqa: BLE001 — each guard is already fail-open
+        # The scaffolding itself failed (mode resolution, an import), not one
+        # guard. Shadow keeps the decision; an operator who asked to ENFORCE
+        # gets no promote that the guards could not examine (fail closed).
+        enforcing = os.environ.get("MO_PROMOTION_GUARDS", "").strip().lower() in (
+            "1", "enforce")
+        decision_out = gate_decision
+        if enforcing and gate_decision == "promoted":
+            decision_out = "quarantined"
+        guard_report = {
+            "mode": "enforce" if enforcing else "shadow",
+            "decision_in": gate_decision,
+            "decision_out": decision_out,
+            "would_change": decision_out != gate_decision,
+            "reasons": [f"promotion guards failed to run: {type(exc).__name__}: {exc}"],
+            "guards": {},
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    gate_decision = guard_report["decision_out"]
+    _write_guard_report(guard_db, candidate_id, guard_report)
+    gate_rationale = _with_guard_clause(gate_rationale, guard_report)
 
     # 5. Promotion record (audit). For a non-promoted decision (quarantined /
     #    rejected) the promotion row still exists (it's the audit trail of why

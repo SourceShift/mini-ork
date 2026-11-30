@@ -110,7 +110,15 @@ def test_checker_fails_when_an_orphan_gains_a_production_import(tmp_path):
 
 def test_checker_fails_when_the_host_gains_a_production_caller(tmp_path):
     """(b) A host-uncalled host gaining a production caller must be reported."""
-    inst = registry.by_key("⑤")
+    # ⑤ ⑦ ⑧ moved to ``shadow`` at mini-ork apply, so the numbered key no longer
+    # names a host-uncalled instrument.  The still-uncalled promotion host keeps
+    # its own row; select it by shape rather than by key so this rule stays
+    # exercised whichever key the registry gives that row.
+    inst = next(
+        (i for i in registry.INSTRUMENTS
+         if i.state == "host-uncalled" and i.module == registry.HOST_MODULE),
+        None,
+    )
     assert inst is not None and inst.state == "host-uncalled"
     _write(tmp_path, inst.module, '"""hackability"""\n')
     _write(

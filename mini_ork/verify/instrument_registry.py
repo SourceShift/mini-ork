@@ -79,10 +79,10 @@ _DOC_STATE = {
     "②": "on inside certify; shadow in code-fix",
     "③": "live",
     "④": "live",
-    "⑤": "host-uncalled — host promotion_evaluate has no production caller (222219e0)",
+    "⑤": "shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off)",
     "⑥": "opt-in per recipe (none opts in)",
-    "⑦": "host-uncalled — host promotion_evaluate has no production caller (222219e0)",
-    "⑧": "host-uncalled — host promotion_evaluate has no production caller (222219e0)",
+    "⑦": "shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off)",
+    "⑧": "shadow at mini-ork apply (MO_PROMOTION_GUARDS; enforce quarantines; apply is default-off)",
     "⑨": "live",
     "⑩": "starved — needs PROVEN + MO_OBSERVABLE_SPEC + a card; no run supplies them",
     "⑪": "removed (669c181c)",
@@ -143,11 +143,17 @@ INSTRUMENTS: tuple[Instrument, ...] = (
     ),
     _inst(
         "⑤", "Gate hackability audit", "mini_ork/gates/hackability.py",
-        "promotion_check", "host-uncalled",
-        entries=(HOST_ENTRY,),
-        note="promotion_evaluate is the only host and has had no production "
-             "caller since 222219e0 deleted mini_ork/cli/promote.py; the audit "
-             "runs only from the manual gate-fuzz command.",
+        "promotion_check", "shadow",
+        entries=(
+            "mini_ork/cli/apply.py::apply_run",
+            "mini_ork/gates/promotion_gate.py::instrument_guards",
+        ),
+        note="runs on every mini-ork apply evaluation through "
+             "instrument_guards; shadow (MO_PROMOTION_GUARDS unset) records "
+             "hackability but never changes the decision.",
+        override="apply_run is dispatched dynamically from mini_ork/cli/main.py's "
+                 "subcommand table, so a static caller search finds no importer; "
+                 "apply is the production entry.",
     ),
     _inst(
         "⑥", "Declared equivalence operator", "mini_ork/verify/equivalence.py",
@@ -159,19 +165,34 @@ INSTRUMENTS: tuple[Instrument, ...] = (
     # ── the 2026-10 review: eight more (⑦–⑭) ──────────────────────────────
     _inst(
         "⑦", "Oracle integrity audit", "mini_ork/gates/oracle_integrity.py",
-        "promotion_check", "host-uncalled",
-        entries=(HOST_ENTRY, "mini_ork/cli/instruments.py::main"),
-        note="promotion_evaluate is the only host and has had no production "
-             "caller since 222219e0; mini-ork instruments oracle-integrity is "
-             "the out-of-band producer.",
+        "promotion_check", "shadow",
+        entries=(
+            "mini_ork/cli/apply.py::apply_run",
+            "mini_ork/gates/promotion_gate.py::instrument_guards",
+        ),
+        note="runs on every mini-ork apply evaluation through "
+             "instrument_guards, including non-promote decisions (it is a "
+             "producer); shadow (MO_PROMOTION_GUARDS unset) records the audit "
+             "but never changes the decision. mini-ork instruments "
+             "oracle-integrity remains the out-of-band producer.",
+        override="apply_run is dispatched dynamically from mini_ork/cli/main.py's "
+                 "subcommand table, so a static caller search finds no importer; "
+                 "apply is the production entry.",
     ),
     _inst(
         "⑧", "Judge validity", "mini_ork/gates/judge_validity.py",
-        "promotion_check", "host-uncalled",
-        entries=(HOST_ENTRY,),
-        note="promotion_evaluate is the only host and has had no production "
-             "caller since 222219e0; the shadow default selects behaviour only "
-             "when the host runs.",
+        "promotion_check", "shadow",
+        entries=(
+            "mini_ork/cli/apply.py::apply_run",
+            "mini_ork/gates/promotion_gate.py::instrument_guards",
+        ),
+        note="runs on every mini-ork apply evaluation through "
+             "instrument_guards; its own MO_JUDGE_VALIDITY shadow default "
+             "records envelopes without quarantining, and MO_PROMOTION_GUARDS "
+             "shadow additionally never changes the decision.",
+        override="apply_run is dispatched dynamically from mini_ork/cli/main.py's "
+                 "subcommand table, so a static caller search finds no importer; "
+                 "apply is the production entry.",
     ),
     _inst(
         "⑨", "Reward↔evidence pairing", "mini_ork/learning/reward_audit.py",
@@ -308,6 +329,21 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         "verdict_reward", "orphan",
         note="a package __init__ re-export is not a caller; no production file "
              "imports it.",
+    ),
+    # ── the still-uncalled remnant host ─────────────────────────────────────
+    # ⑤ ⑦ ⑧ moved to ``shadow`` under the live ``mini-ork apply`` path; their
+    # old host stays registered because it remains in the tree as the
+    # test-facing surface, and *it* still has no production caller. Keeping the
+    # row (rather than deleting the category) is what the host-uncalled check
+    # tests against.
+    _inst(
+        "host:promotion_evaluate", "Promotion gate host (test-facing remnant)",
+        "mini_ork/gates/promotion_gate.py", "promotion_evaluate", "host-uncalled",
+        entries=(HOST_ENTRY,),
+        note="the promote path this host served was deleted in 222219e0; it now "
+             "exists for tests, calls instrument_guards with enforce semantics, "
+             "and has no production caller — apply is the production caller of "
+             "the guards.",
     ),
 )
 
