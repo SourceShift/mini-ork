@@ -2009,7 +2009,9 @@ def _proxy_can_resolve(name: str, env: Mapping[str, str]) -> bool:
     from .vault import vault_environment
 
     try:
-        entry = resolve_grant(name, load_registry(env), vault_environment(env))
+        entry = resolve_grant(
+            name, load_registry(env), vault_environment(env), dispatch_env=env
+        )
     except (McpRegistryError, SecretStoreError):
         return False
     return bool(entry.get("url"))
@@ -2241,7 +2243,9 @@ def _write_node_mcp_config(
     # Resolve placeholders against the store overlaid with this dispatch's
     # environment — the same precedence the lanes use, so a shell export can
     # rotate a credential for one run without editing the store.
-    scoped = scoped_config(granted, load_registry(e), vault_environment(e))
+    scoped = scoped_config(
+        granted, load_registry(e), vault_environment(e), dispatch_env=e
+    )
     out_dir = Path(run_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 

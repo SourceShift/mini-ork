@@ -44,7 +44,7 @@ from mini_ork.dispatch.secrets import (
 
 _USAGE = """Usage:
   mini-ork mcp list [--json]
-  mini-ork mcp add <name> (--url <url> | --command <cmd>) [options]
+  mini-ork mcp add <name> (--url <url> | --command <cmd> | --container <image>) [options]
   mini-ork mcp rm <name>
   mini-ork mcp check [--workflow <workflow.yaml>]
   mini-ork mcp launch <name>
@@ -63,6 +63,20 @@ Options for `add` (repeatable):
   --env K=V        stdio server environment variable
   --secret NAME    prompt for NAME's value and store it owner-only (0600)
   --replace        overwrite an existing entry
+
+Container options for `add` (mutually exclusive with --command/--url):
+  --container IMAGE  run a stdio server through docker/podman with a hardened,
+                     read-only profile; the image may be a digest pin
+  --network none|bridge  container network (default none; host is refused)
+  --mount SRC:DST[:rw]   bind mount, read-only unless it ends in :rw (repeatable)
+  --memory M       memory limit (default 512m)
+  --cpus N         CPU limit (default 1)
+  --user U         run as this uid; the secure tier refuses 0/root
+
+A container entry's `env` values reach the server through `-e NAME` only: the
+value is copied in from the runtime's environment and never appears in argv.
+The `container` block is translated by `mini_ork.dispatch.mcp_containers`; the
+tier and runtime are chosen in `<home>/config/mcp-containers.yaml`.
 
 `check` resolves every MCP grant a workflow declares and reports the ones that
 would fail at dispatch time — an unset ${NAME}, a disabled entry, a server no
@@ -111,12 +125,17 @@ def _cmd_list(as_json: bool) -> int:
     rows: list[dict[str, object]] = []
     for name in sorted(registry):
         raw = registry[name]
-        transport = str(raw.get("type") or raw.get("source") or ("stdio" if raw.get("command") else "http"))
-        target = str(raw.get("url") or raw.get("command") or "")
+        container = raw.get("container")
+        if isinstance(container, Mapping):
+            transport = "container"
+            target = str(container.get("image") or "")
+        else:
+            transport = str(raw.get("type") or raw.get("source") or ("stdio" if raw.get("command") else "http"))
+            target = str(raw.get("url") or raw.get("command") or "")
         # Resolve without raising: `list` reports the breakage `check` would fail
         # on, rather than refusing to show the entry at all.
         try:
-            resolve_grant(name, registry, environ)
+            resolve_grant(name, registry, environ, dispatch_env=os.environ)
             status = "ready"
             detail = ""
         except (McpRegistryError, SecretStoreError) as exc:
@@ -148,28 +167,47 @@ def _cmd_list(as_json: bool) -> int:
     return 0 if all(row["status"] == "ready" for row in rows) else 2
 
 
+def _parse_mount(raw: str) -> dict[str, object]:
+    """``SRC:DST[:rw]`` -> a mount mapping; read-only unless it ends in ``:rw``."""
+    parts = raw.split(":")
+    if len(parts) not in (2, 3) or not parts[0].strip() or not parts[1].strip():
+        raise ValueError(f"--mount expects SRC:DST[:rw], got {raw!r}")
+    readonly = True
+    if len(parts) == 3:
+        if parts[2].strip().lower() != "rw":
+            raise ValueError(
+                f"--mount third field must be 'rw' (or omitted), got {parts[2]!r}"
+            )
+        readonly = False
+    return {"src": parts[0], "dst": parts[1], "readonly": readonly}
+
+
 def _cmd_add(argv: list[str]) -> int:
     if not argv:
         raise ValueError("`mcp add` requires a server name")
     name = argv[0]
-    url = command = ""
+    url = command = container_image = ""
     headers: dict[str, str] = {}
     args: list[str] = []
     env: dict[str, str] = {}
     secrets: list[str] = []
+    container_opts: dict[str, str] = {}
+    mounts: list[dict[str, object]] = []
     replace = False
     rest = argv[1:]
     index = 0
     while index < len(rest):
         flag = rest[index]
-        if flag in {"--url", "--command"}:
+        if flag in {"--url", "--command", "--container"}:
             index += 1
             if index >= len(rest):
                 raise ValueError(f"{flag} requires a value")
             if flag == "--url":
                 url = rest[index]
-            else:
+            elif flag == "--command":
                 command = rest[index]
+            else:
+                container_image = rest[index]
         elif flag in {"--header", "--env"}:
             index += 1
             if index >= len(rest):
@@ -181,6 +219,16 @@ def _cmd_add(argv: list[str]) -> int:
             if index >= len(rest):
                 raise ValueError("--arg requires a value")
             args.append(rest[index])
+        elif flag in {"--network", "--memory", "--cpus", "--user"}:
+            index += 1
+            if index >= len(rest):
+                raise ValueError(f"{flag} requires a value")
+            container_opts[flag.lstrip("-")] = rest[index]
+        elif flag == "--mount":
+            index += 1
+            if index >= len(rest):
+                raise ValueError("--mount requires SRC:DST[:rw]")
+            mounts.append(_parse_mount(rest[index]))
         elif flag == "--secret":
             index += 1
             if index >= len(rest):
@@ -192,19 +240,25 @@ def _cmd_add(argv: list[str]) -> int:
             raise ValueError(f"unknown option for `mcp add`: {flag}")
         index += 1
 
-    if bool(url) == bool(command):
-        raise ValueError("`mcp add` needs exactly one of --url (http/sse) or --command (stdio)")
+    transports = [bool(url), bool(command), bool(container_image)]
+    if sum(transports) != 1:
+        raise ValueError(
+            "`mcp add` needs exactly one of --url (http/sse), --command "
+            "(stdio) or --container (stdio, in a container)"
+        )
+    if container_image and headers:
+        raise ValueError("--header is only valid with --url; use --env for a container")
+    if not container_image and (container_opts or mounts):
+        # These flags only mean something inside the container block. Dropping
+        # them silently would write an unisolated host entry while the operator
+        # believed the server was sandboxed.
+        raise ValueError(
+            "container options (--network, --mount, --memory, --cpus, --user) "
+            "require --container and are invalid with --command or --url"
+        )
     existing = load_registry()
     if name in existing and not replace:
         raise ValueError(f"mcp server {name!r} already exists; pass --replace to overwrite")
-
-    entry: dict[str, object] = {"url": url} if url else {"command": command}
-    if headers:
-        entry["headers"] = headers
-    if args:
-        entry["args"] = args
-    if env:
-        entry["env"] = env
 
     if secrets:
         store = secret_store_path()
@@ -226,6 +280,27 @@ def _cmd_add(argv: list[str]) -> int:
         if updates:
             write_secret_exports(updates, store)
             print(f"Stored {len(updates)} secret(s) in {store.resolve()}.")
+
+    if container_image:
+        container: dict[str, object] = {"image": container_image}
+        container.update({key: value for key, value in container_opts.items() if value})
+        if mounts:
+            container["mounts"] = mounts
+        if args:
+            container["args"] = args
+        entry: dict[str, object] = {"container": container}
+        # A named secret reaches the server the same way every other value does:
+        # as a ${NAME} reference in the entry env, copied in by `-e NAME`.
+        for secret_name in secrets:
+            env.setdefault(secret_name, "${" + secret_name + "}")
+    else:
+        entry = {"url": url} if url else {"command": command}
+        if headers:
+            entry["headers"] = headers
+        if args:
+            entry["args"] = args
+    if env:
+        entry["env"] = env
 
     path = write_entry(name, entry)
     print(f"Configured MCP server {name!r} in {path.resolve()}.")
@@ -281,7 +356,7 @@ def _cmd_check(workflow: str | Path) -> int:
                 print(f"{node_id:<24} {server:<24} NO-OP (not in registry)")
                 continue
             try:
-                resolve_grant(server, registry, environ)
+                resolve_grant(server, registry, environ, dispatch_env=os.environ)
             except (McpRegistryError, SecretStoreError) as exc:
                 print(f"{node_id:<24} {server:<24} FAIL {exc}")
                 exit_code = 2
@@ -305,7 +380,12 @@ def _resolved_entry(
     try:
         # Resolves ${NAME} through the vault, so an unset token fails HERE, on a
         # visible stderr line, rather than as an empty header inside an editor.
-        return resolve_grant(name, registry, vault_environment(environ)), 0
+        return (
+            resolve_grant(
+                name, registry, vault_environment(environ), dispatch_env=environ
+            ),
+            0,
+        )
     except (McpRegistryError, SecretStoreError) as exc:
         print(f"mini-ork mcp: {exc}", file=sys.stderr)
         return None, 2

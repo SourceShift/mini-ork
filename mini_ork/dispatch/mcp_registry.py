@@ -167,13 +167,25 @@ def _expand_tree(node: object, environ: Mapping[str, str], *, server: str) -> ob
 # ── transport normalization ──────────────────────────────────────────────────
 
 
-def normalize_entry(name: str, raw: Mapping[str, object]) -> dict[str, object]:
+def normalize_entry(
+    name: str,
+    raw: Mapping[str, object],
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, object]:
     """Translate an editor-shaped or CLI-shaped entry into the CLI's shape.
 
     Editor-only keys are dropped with a warning when they carry a capability
     this runtime cannot honour (``oauth``, ``settings``), so an operator who
     configured OAuth in Zed learns that mini-ork will not use it instead of
     quietly running unauthenticated.
+
+    ``environ`` is the *dispatch* environment (``None`` means ``os.environ``),
+    threaded through to the container translation so the tier file and the
+    mini-ork-home refusal are read from the same environment as the registry.
+    It must never be the vault chain: a ``VaultEnvironment`` only knows keys its
+    backends expose, so a ``vault.yaml`` with no ``env`` backend returns
+    ``None`` for ``MINI_ORK_HOME`` and a secure home would silently translate as
+    simple. Placeholders are already expanded by :func:`resolve_grant`.
     """
     entry = dict(raw)
     source = str(entry.get("source") or "").strip().lower()
@@ -192,6 +204,20 @@ def normalize_entry(name: str, raw: Mapping[str, object]) -> dict[str, object]:
             f"[mcp] warning: {name!r} is an extension settings blob; "
             "only stdio/http entries can be granted to a node\n"
         )
+
+    if "container" in entry:
+        # A container entry carries no host command: it is translated into a
+        # hardened `docker run` / `podman run` argv (see ``mcp_containers``).
+        # The two shapes are mutually exclusive — a command would silently
+        # undo the isolation the operator asked for.
+        if str(entry.get("command") or "").strip() or str(entry.get("url") or "").strip():
+            raise McpRegistryError(
+                f"mcp server {name!r} declares both 'container' and a "
+                "command/url; use exactly one transport"
+            )
+        from .mcp_containers import container_entry
+
+        return container_entry(name, entry, environ)
 
     explicit_type = str(entry.get("type") or "").strip().lower()
     if source == "http" or explicit_type in {"http", "sse"}:
@@ -225,8 +251,18 @@ def resolve_grant(
     name: str,
     registry: Mapping[str, Mapping[str, object]],
     environ: Mapping[str, str],
+    *,
+    dispatch_env: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """The CLI-shaped config for one granted server, placeholders expanded."""
+    """The CLI-shaped config for one granted server, placeholders expanded.
+
+    ``environ`` is the secret chain (a :class:`VaultEnvironment` in production)
+    and is used only to expand ``${NAME}``. The container tier file and the
+    protected-home check are located from ``dispatch_env`` — the process or
+    dispatch environment, ``None`` meaning ``os.environ`` — never from the
+    secret chain, whose ``EnvBackend`` reads ``os.environ`` and which knows no
+    ``MINI_ORK_HOME`` at all when ``vault.yaml`` declares only a file backend.
+    """
     raw = registry.get(name)
     if raw is None:
         # Granting an unconfigured server stays a no-op stub rather than an
@@ -240,16 +276,25 @@ def resolve_grant(
         )
     stripped = {k: v for k, v in raw.items() if k not in _EDITOR_ONLY_KEYS | _CLI_UNKNOWN_KEYS}
     expanded = _expand_tree(stripped, environ, server=name)
-    return normalize_entry(name, expanded)  # type: ignore[arg-type]
+    return normalize_entry(name, expanded, dispatch_env)  # type: ignore[arg-type]
 
 
 def scoped_config(
     granted: Iterable[str],
     registry: Mapping[str, Mapping[str, object]],
     environ: Mapping[str, str],
+    *,
+    dispatch_env: Mapping[str, str] | None = None,
 ) -> dict[str, dict[str, object]]:
-    """``{name: config}`` for exactly the granted servers, in grant order."""
-    return {name: resolve_grant(name, registry, environ) for name in granted}
+    """``{name: config}`` for exactly the granted servers, in grant order.
+
+    ``environ`` is the secret chain, ``dispatch_env`` the environment the
+    container tier is read from — see :func:`resolve_grant`.
+    """
+    return {
+        name: resolve_grant(name, registry, environ, dispatch_env=dispatch_env)
+        for name in granted
+    }
 
 
 # ── writes (the ``mini-ork mcp`` CLI) ────────────────────────────────────────

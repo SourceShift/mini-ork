@@ -1,0 +1,27 @@
+# Containerized stdio MCP servers for mini-ork.
+#
+# Copy this file to  <MINI_ORK_HOME>/config/mcp-containers.yaml  (the same
+# directory that holds mcp_servers.json). The file is optional: with no file
+# mini-ork uses the simple tier and auto-detects the runtime.
+
+# Which runtime a `container` registry entry is run through.
+#   auto    docker if present on PATH, else podman. If neither is found the
+#           grant fails with an error naming both — never a silent host spawn.
+#   docker  require docker
+#   podman  require podman
+runtime: auto
+
+# How much the container profile is allowed to trust the entry.
+#   Both tiers allow `network: bridge`; the default is `none`, and any other
+#   value is refused. Both tiers refuse an image whose reference starts with
+#   '-' (docker would read it as another flag).
+#   simple  Any image reference is allowed; an unpinned tag prints one warning.
+#           Mounts are read-only unless an entry says `readonly: false`.
+#   secure  Refuses: an image not pinned as <name>@sha256:<64 hex>; any writable
+#           mount; a mount whose *resolved* source is /, the user's home or an
+#           ancestor of it, a path containing .ssh, .aws, .gnupg,
+#           .config/gcloud, or the mini-ork home / engine root (MINI_ORK_HOME /
+#           MINI_ORK_ROOT, default .mini-ork) or an ancestor of either; a mount
+#           field containing ',' or quotes; and a user whose uid is 0 or root in
+#           any form (0:0, root:root). An unset user becomes 65534:65534.
+tier: simple
