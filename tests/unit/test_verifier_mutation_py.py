@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +44,13 @@ def _verdict(status: str) -> _Verdict:
 def _changed_top_level_keys(original: dict, mutant: dict) -> set:
     keys = set(original) | set(mutant)
     return {k for k in keys if original.get(k) != mutant.get(k)}
+
+
+def _home(monkeypatch, tmp_path):
+    """Point MINI_ORK_HOME at a throwaway dir so sidecars stay out of the tree."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    return home
 
 
 # --------------------------------------------------------------------------- #
@@ -289,6 +297,7 @@ def test_rank_verifiers_drops_low_score_keeps_unscored(tmp_path, monkeypatch):
     monkeypatch.setenv("MO_VERIFIER_MUTATION", "1")
     monkeypatch.delenv("MO_VERIFIER_MUTATION_MIN", raising=False)
     low, unscored = _cards(tmp_path)
+    _home(monkeypatch, tmp_path)
     verifier_mutation.write_score(low.source, _LOW_RESULT)
     assert _names(catalog.rank_verifiers([low, unscored])) == ["unscored"]
 
@@ -296,6 +305,7 @@ def test_rank_verifiers_drops_low_score_keeps_unscored(tmp_path, monkeypatch):
 def test_rank_verifiers_knob_off_keeps_both(tmp_path, monkeypatch):
     monkeypatch.delenv("MO_VERIFIER_MUTATION_MIN", raising=False)
     low, unscored = _cards(tmp_path)
+    _home(monkeypatch, tmp_path)
     verifier_mutation.write_score(low.source, _LOW_RESULT)
     for off in ("0", "off"):
         monkeypatch.setenv("MO_VERIFIER_MUTATION", off)
@@ -306,6 +316,7 @@ def test_rank_verifiers_supplied_scores_beat_sidecar(tmp_path, monkeypatch):
     monkeypatch.setenv("MO_VERIFIER_MUTATION", "1")
     monkeypatch.delenv("MO_VERIFIER_MUTATION_MIN", raising=False)
     low, unscored = _cards(tmp_path)
+    _home(monkeypatch, tmp_path)
     verifier_mutation.write_score(low.source, _LOW_RESULT)
 
     assert _names(catalog.rank_verifiers([low, unscored], mutation_scores={"low": 0.9})) == [
@@ -389,38 +400,204 @@ def test_certificate_with_kill_score_adds_key_and_changes_digest():
 # --------------------------------------------------------------------------- #
 
 
-def test_sidecar_round_trip(tmp_path):
+def test_sidecar_round_trip(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     card = str(tmp_path / "verifier.card.yaml")
     result = verifier_mutation.score(RICH, runner=lambda obs: _verdict(PROVEN))
     sidecar = verifier_mutation.write_score(card, result)
-    assert sidecar == card + ".mutation.json"
+    assert sidecar == verifier_mutation.sidecar_path(card)
     data = json.loads(Path(sidecar).read_text(encoding="utf-8"))
-    for key in ("kill_score", "killed", "survived", "abstained", "measured_at"):
+    for key in ("state", "kill_score", "killed", "survived", "abstained", "measured_at"):
         assert key in data, key
+    assert data["state"] == "measured"
     assert verifier_mutation.read_score(card) == 0.0
 
 
-def test_sidecar_latest_write_wins(tmp_path):
+def test_sidecar_latest_write_wins(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     card = str(tmp_path / "c.card.yaml")
     verifier_mutation.write_score(card, {"kill_score": 0.75, "killed": 3, "survived": 1})
     verifier_mutation.write_score(card, {"kill_score": 0.4, "killed": 2, "survived": 3})
     assert verifier_mutation.read_score(card) == 0.4
 
 
-def test_sidecar_missing_or_corrupt_returns_none(tmp_path):
+def test_sidecar_missing_or_corrupt_returns_none(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     card = str(tmp_path / "missing.card.yaml")
     assert verifier_mutation.read_score(card) is None
-    Path(card + ".mutation.json").write_text("{not json at all", encoding="utf-8")
+    corrupt = verifier_mutation.sidecar_path(card)
+    assert corrupt is not None
+    Path(corrupt).parent.mkdir(parents=True, exist_ok=True)
+    Path(corrupt).write_text("{not json at all", encoding="utf-8")
     assert verifier_mutation.read_score(card) is None
 
 
-def test_sidecar_unmeasured_stays_none(tmp_path):
+def test_sidecar_unmeasured_stays_none(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     card = str(tmp_path / "u.card.yaml")
     verifier_mutation.write_score(
         card,
         {"kill_score": None, "killed": 0, "survived": 0, "abstained": 0, "measured": False},
     )
     assert verifier_mutation.read_score(card) is None
+
+
+# --------------------------------------------------------------------------- #
+# 9b. relocation: the sidecar lives under MINI_ORK_HOME, never beside the card
+# --------------------------------------------------------------------------- #
+
+
+def test_sidecar_path_hashes_the_absolute_card_path_and_the_basename(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    card = str(tmp_path / "verifiers" / "thing.card.yaml")
+    Path(card).parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(os.path.abspath(card).encode("utf-8")).hexdigest()[:16]
+    expected = os.path.join(
+        str(tmp_path / "home"),
+        "verifier-mutation",
+        f"{digest}-{os.path.basename(card)}.json",
+    )
+    assert verifier_mutation.sidecar_path(card) == expected
+    # A relative path resolves to the same absolute-path hash.
+    monkeypatch.chdir(str(tmp_path))
+    assert verifier_mutation.sidecar_path(
+        os.path.join("verifiers", "thing.card.yaml")
+    ) == expected
+
+
+def test_write_score_writes_under_home_and_leaves_the_card_directory_alone(
+        tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    card_dir = tmp_path / "verifiers"
+    card_dir.mkdir()
+    card = str(card_dir / "thing.card.yaml")
+    Path(card).write_text("verifier: thing\n", encoding="utf-8")
+
+    written = verifier_mutation.write_score(card, _LOW_RESULT)
+
+    assert written == verifier_mutation.sidecar_path(card)
+    assert Path(written).parent == tmp_path / "home" / "verifier-mutation"
+    assert sorted(p.name for p in card_dir.iterdir()) == ["thing.card.yaml"]
+
+
+def test_read_score_falls_back_to_the_legacy_sidecar(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    card = str(tmp_path / "legacy.card.yaml")
+    Path(card + ".mutation.json").write_text(
+        json.dumps({"kill_score": 0.5, "killed": 1, "survived": 1}), encoding="utf-8"
+    )
+    assert verifier_mutation.read_score(card) == 0.5
+
+
+def test_read_score_prefers_the_new_location_over_the_legacy_one(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    card = str(tmp_path / "both.card.yaml")
+    verifier_mutation.write_score(card, {"kill_score": 0.9, "killed": 9, "survived": 1})
+    Path(card + ".mutation.json").write_text(
+        json.dumps({"kill_score": 0.1, "killed": 0, "survived": 10}), encoding="utf-8"
+    )
+    assert verifier_mutation.read_score(card) == 0.9
+
+
+def test_write_score_without_a_home_returns_empty_and_writes_nothing(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+    card = str(tmp_path / "homeless.card.yaml")
+    Path(card).write_text("verifier: thing\n", encoding="utf-8")
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    written = verifier_mutation.write_score(card, _LOW_RESULT)
+
+    assert written == ""
+    assert capsys.readouterr().err.strip()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert not (tmp_path / ".mini-ork").exists()
+
+
+def test_record_unmeasured_writes_a_per_run_file_under_home(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+
+    written = verifier_mutation.record_unmeasured(run_id="run-7")
+
+    assert written == str(
+        tmp_path / "home" / "verifier-mutation" / "unmeasured" / "run-7.json"
+    )
+    payload = json.loads(Path(written).read_text(encoding="utf-8"))
+    assert payload["state"] == "unmeasured"
+    assert payload["reason"] == verifier_mutation.NO_OBSERVABLE_SPEC
+    assert payload["measured_at"].endswith("Z")
+
+
+def test_record_unmeasured_sanitizes_the_run_id(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+
+    written = verifier_mutation.record_unmeasured(run_id="../../escape")
+
+    assert written is not None
+    unmeasured = tmp_path / "home" / "verifier-mutation" / "unmeasured"
+    assert Path(written).parent == unmeasured
+    assert not (tmp_path / "home" / "escape.json").exists()
+
+
+def test_record_unmeasured_refuses_to_replace_a_measured_score(
+        tmp_path, monkeypatch, capsys):
+    _home(monkeypatch, tmp_path)
+    card = str(tmp_path / "thing.card.yaml")
+    verifier_mutation.write_score(card, {"kill_score": 0.2, "killed": 1, "survived": 4})
+
+    assert verifier_mutation.record_unmeasured(card) is None
+
+    assert verifier_mutation.read_score(card) == 0.2
+    assert "keeping the measured score" in capsys.readouterr().err
+
+
+def test_record_unmeasured_refuses_to_shadow_a_legacy_score(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    card = str(tmp_path / "legacy.card.yaml")
+    Path(card + ".mutation.json").write_text(
+        json.dumps({"kill_score": 0.1, "killed": 0, "survived": 9}), encoding="utf-8"
+    )
+
+    assert verifier_mutation.record_unmeasured(card) is None
+
+    assert verifier_mutation.read_score(card) == 0.1
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
+
+
+def test_record_unmeasured_without_a_home_writes_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+
+    assert verifier_mutation.record_unmeasured(run_id="run-7") is None
+
+    assert capsys.readouterr().err.strip()
+    assert not (tmp_path / "verifier-mutation").exists()
+
+
+def test_a_measurement_leaves_a_fixture_git_repo_clean(tmp_path, monkeypatch):
+    import subprocess
+
+    _home(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    (repo / "verifiers").mkdir(parents=True)
+    card = repo / "verifiers" / "thing.card.yaml"
+    card.write_text("verifier: thing\n", encoding="utf-8")
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=str(repo), capture_output=True, text=True, check=False
+        )
+
+    assert git("init", "-q").returncode == 0
+    assert git("add", "-A").returncode == 0
+    commit = git(
+        "-c", "user.email=tn@example.invalid", "-c", "user.name=Tn",
+        "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture",
+    )
+    assert commit.returncode == 0, commit.stderr
+    assert git("status", "--porcelain").stdout == ""
+
+    assert verifier_mutation.write_score(str(card), _LOW_RESULT)
+    assert git("status", "--porcelain").stdout == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -456,6 +633,7 @@ def test_card_for_spec_follows_the_sibling_convention():
 
 
 def test_autoproduce_writes_the_sidecar_a_proven_observable_earns(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path)
     monkeypatch.setattr(verifier_mutation, "_load_spec_mapping", lambda _p: dict(RICH))
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
@@ -463,12 +641,29 @@ def test_autoproduce_writes_the_sidecar_a_proven_observable_earns(tmp_path, monk
     result = verifier_mutation.autoproduce(spec, runner=_strict_runner(RICH))
 
     assert result["measured"] is True
-    assert result["written"] == card + ".mutation.json"
+    assert result["written"] == verifier_mutation.sidecar_path(card)
     assert verifier_mutation.read_score(card) == 1.0
+
+
+def test_autoproduce_without_a_home_reports_it_did_not_record(
+        tmp_path, monkeypatch, capsys):
+    """A measured score that could not be written must not report a write."""
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+    spec, _card = _spec_and_card(tmp_path)
+    monkeypatch.setattr(verifier_mutation, "_load_spec_mapping", lambda _p: dict(RICH))
+    monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
+
+    result = verifier_mutation.autoproduce(spec, runner=_strict_runner(RICH))
+
+    assert result["measured"] is True
+    assert result["written"] is None
+    assert "MINI_ORK_HOME" in result["reason"]
+    capsys.readouterr()  # the write_score stderr note
 
 
 def test_autoproduce_is_a_no_op_without_a_card(tmp_path, monkeypatch):
     """No card means no reader — writing a sidecar would only litter the tree."""
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path, with_card=False)
     monkeypatch.setattr(verifier_mutation, "_load_spec_mapping", lambda _p: dict(RICH))
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
@@ -478,12 +673,13 @@ def test_autoproduce_is_a_no_op_without_a_card(tmp_path, monkeypatch):
     assert result["measured"] is False
     assert result["written"] is None
     assert spec in result["reason"]
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
 
 
 def test_a_recipe_local_spec_finds_the_card_under_an_ancestor_verifiers_dir(
         tmp_path, monkeypatch):
     """Cards live at ``<root>/verifiers``; a recipe keeps its observable locally."""
+    _home(monkeypatch, tmp_path)
     root = tmp_path / "repo"
     recipe = root / "recipes" / "x" / "verifiers"
     recipe.mkdir(parents=True)
@@ -496,11 +692,13 @@ def test_a_recipe_local_spec_finds_the_card_under_an_ancestor_verifiers_dir(
 
     result = verifier_mutation.autoproduce(str(spec), runner=_strict_runner(RICH))
 
-    assert result["written"] == str(root / "verifiers" / "api_contract.card.yaml.mutation.json")
+    card = str(root / "verifiers" / "api_contract.card.yaml")
+    assert result["written"] == verifier_mutation.sidecar_path(card)
 
 
 def test_an_explicit_card_that_does_not_exist_is_not_guessed_around(tmp_path, monkeypatch):
     """``MO_VERIFIER_MUTATION_CARD`` is an operator instruction, not a hint."""
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path)  # a sibling card DOES exist
     monkeypatch.setattr(verifier_mutation, "_load_spec_mapping", lambda _p: dict(RICH))
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
@@ -509,10 +707,11 @@ def test_an_explicit_card_that_does_not_exist_is_not_guessed_around(tmp_path, mo
         spec, card_path=str(tmp_path / "missing.card.yaml"), runner=_strict_runner(RICH))
 
     assert result["measured"] is False
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
 
 
 def test_autoproduce_honours_an_explicit_card(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     spec, _card = _spec_and_card(tmp_path, with_card=False)
     other = tmp_path / "elsewhere.card.yaml"
     other.write_text("name: elsewhere\n", encoding="utf-8")
@@ -522,10 +721,11 @@ def test_autoproduce_honours_an_explicit_card(tmp_path, monkeypatch):
     result = verifier_mutation.autoproduce(
         spec, card_path=str(other), runner=_strict_runner(RICH))
 
-    assert result["written"] == str(other) + ".mutation.json"
+    assert result["written"] == verifier_mutation.sidecar_path(str(other))
 
 
 def test_autoproduce_can_be_switched_off(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path)
     monkeypatch.setenv("MO_VERIFIER_MUTATION_PRODUCE", "off")
 
@@ -533,13 +733,14 @@ def test_autoproduce_can_be_switched_off(tmp_path, monkeypatch):
 
     assert result["measured"] is False
     assert "MO_VERIFIER_MUTATION_PRODUCE" in result["reason"]
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
 
 
 def test_autoproduce_reports_an_unmeasurable_observable_instead_of_writing_null(
         tmp_path, monkeypatch):
     """A ``function`` observable has no mutatable field; ``admit(None)`` is True,
     so a null sidecar would silently replace a real earlier score."""
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path)
     flat = {"surface": "api", "target": "/x"}
     monkeypatch.setattr(verifier_mutation, "_load_spec_mapping", lambda _p: dict(flat))
@@ -549,10 +750,11 @@ def test_autoproduce_reports_an_unmeasurable_observable_instead_of_writing_null(
 
     assert result["measured"] is False
     assert result["written"] is None
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
 
 
 def test_autoproduce_never_raises_on_an_unparseable_spec(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
     spec, card = _spec_and_card(tmp_path)
 
     def _boom(_path):
@@ -565,7 +767,7 @@ def test_autoproduce_never_raises_on_an_unparseable_spec(tmp_path, monkeypatch):
 
     assert result["measured"] is False
     assert "not a mapping" in result["reason"]
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
 
 
 def test_the_master_switch_covers_both_halves(monkeypatch):

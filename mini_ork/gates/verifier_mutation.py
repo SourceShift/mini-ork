@@ -28,8 +28,11 @@ imported lazily inside :func:`score` only when no runner is injected.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
+import re
+import sys
 import tempfile
 from datetime import datetime, timezone
 
@@ -64,6 +67,8 @@ __all__ = [
     "gate_enabled",
     "write_score",
     "read_score",
+    "sidecar_path",
+    "record_unmeasured",
     "card_for_spec",
     "autoproduce",
 ]
@@ -353,53 +358,217 @@ def gate_enabled() -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _sidecar_path(card_path: str) -> str:
-    return f"{card_path}.mutation.json"
+def _home_dir() -> str | None:
+    """``MINI_ORK_HOME``, or ``None`` when unset or empty.
 
-
-def write_score(card_path: str, result: dict) -> str:
-    """Atomically write the mutation score next to ``card_path``.
-
-    The sidecar is ``<card_path>.mutation.json`` and holds only the declared
-    fields. ``os.replace`` makes an interrupted write invisible: readers see
-    either the old sidecar or the new one, never a torn file.
+    Resolves exactly as :meth:`mini_ork.context.RunContext.from_env` does: the
+    environment variable, empty meaning unset. Shared by every writer here so
+    home resolution has one definition.
     """
-    payload = {
-        "kill_score": result.get("kill_score"),
-        "killed": int(result.get("killed") or 0),
-        "survived": int(result.get("survived") or 0),
-        "abstained": int(result.get("abstained") or 0),
-        "measured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    sidecar = _sidecar_path(card_path)
-    directory = os.path.dirname(card_path) or "."
-    fd, tmp_path = tempfile.mkstemp(prefix=".mutation-", suffix=".json", dir=directory)
+    return os.environ.get("MINI_ORK_HOME", "") or None
+
+
+def sidecar_path(card_path: str) -> str | None:
+    """The machine-local mutation sidecar for ``card_path``, under the user's home.
+
+    Cards live in the engine's source tree, so writing beside them dirtied the
+    checkout (verification panel F10). The score instead lands in
+    ``<MINI_ORK_HOME>/verifier-mutation/<id>.json``, where ``<id>`` is the first
+    16 hex chars of the sha256 of the card's absolute path, a ``-``, and the
+    card's basename — stable across runs and unambiguous between same-named
+    cards in different trees.
+
+    When no home resolves the result is ``None`` and the caller writes nothing;
+    this never falls back to the source tree.
+    """
+    home = _home_dir()
+    if home is None:
+        return None
+    absolute = os.path.abspath(card_path)
+    digest = hashlib.sha256(absolute.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(
+        home, "verifier-mutation", f"{digest}-{os.path.basename(card_path)}.json"
+    )
+
+
+def _atomic_write_json(path: str, payload: dict, *, prefix: str) -> None:
+    """Write ``payload`` to ``path`` so a reader sees the old file or the new one.
+
+    ``os.replace`` over a same-directory temp file is atomic; an interrupted
+    write leaves the previous file untouched and no temp file behind.
+    """
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=prefix, suffix=".json", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, sort_keys=True)
-        os.replace(tmp_path, sidecar)
+        os.replace(tmp_path, path)
     except BaseException:
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
         raise
+
+
+def write_score(card_path: str, result: dict) -> str:
+    """Atomically write the mutation score under ``MINI_ORK_HOME``.
+
+    The sidecar path is :func:`sidecar_path`; the payload holds the declared
+    fields plus ``state: "measured"``. ``os.replace`` makes an interrupted
+    write invisible: readers see either the old sidecar or the new one, never a
+    torn file.
+
+    When no home resolves this writes nothing and returns ``""``, with a note
+    on stderr: a score with nowhere safe to live must not fall back into the
+    engine's source tree.
+    """
+    sidecar = sidecar_path(card_path)
+    if sidecar is None:
+        sys.stderr.write(
+            "[verifier-mutation] no MINI_ORK_HOME resolved; mutation score "
+            f"for {card_path} not written\n"
+        )
+        return ""
+    payload = {
+        "state": "measured",
+        "kill_score": result.get("kill_score"),
+        "killed": int(result.get("killed") or 0),
+        "survived": int(result.get("survived") or 0),
+        "abstained": int(result.get("abstained") or 0),
+        "measured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    _atomic_write_json(sidecar, payload, prefix=".mutation-")
     return sidecar
 
 
-def read_score(card_path: str) -> float | None:
-    """Read the sidecar kill score; missing or corrupt sidecars are ``None``."""
+_UNMEASURED = object()
+_MISSING = object()
+
+
+def _read_sidecar_value(path: str):
+    """The kill score at ``path``, or a sentinel.
+
+    ``_UNMEASURED`` means the record exists but deliberately holds no score;
+    ``_MISSING`` means absent, unreadable, or malformed. Distinguishing the two
+    lets :func:`read_score` stop at an authoritative unmeasured record instead
+    of drifting to a stale legacy sidecar.
+    """
     try:
-        with open(_sidecar_path(card_path), encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError, TypeError):
-        return None
+        return _MISSING
     if not isinstance(data, dict):
-        return None
+        return _MISSING
+    if data.get("state") == "unmeasured":
+        return _UNMEASURED
     value = data.get("kill_score")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
+        return _MISSING
     return float(value)
+
+
+def read_score(card_path: str) -> float | None:
+    """Read the sidecar kill score: new location first, then the legacy file.
+
+    Returns ``None`` when no sidecar holds a score, when the record is
+    explicitly unmeasured, or when the file is corrupt. The legacy
+    ``<card_path>.mutation.json`` is read only when the new location has no
+    usable record, so sidecars written before the relocation keep working.
+    """
+    candidates: list[str] = []
+    new_path = sidecar_path(card_path)
+    if new_path is not None:
+        candidates.append(new_path)
+    candidates.append(f"{card_path}.mutation.json")
+    for path in candidates:
+        outcome = _read_sidecar_value(path)
+        if outcome is _UNMEASURED:
+            return None
+        if outcome is not _MISSING:
+            return outcome
+    return None
+
+
+NO_OBSERVABLE_SPEC = "no_observable_spec"
+
+_RUN_ID_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _safe_run_id(run_id: str | None) -> str:
+    """A single safe filename component for a per-run record.
+
+    Run ids are framework-generated today, but one must never be able to steer
+    a write out of ``verifier-mutation/unmeasured/``: separators and anything
+    else outside ``[A-Za-z0-9._-]`` become ``_``, and a name that is empty or
+    nothing but dots falls back to ``no-run-id``.
+    """
+    cleaned = _RUN_ID_UNSAFE.sub("_", run_id or "")
+    if not cleaned.strip("."):
+        return "no-run-id"
+    return cleaned
+
+
+def record_unmeasured(
+    card_path: str | None = None,
+    *,
+    run_id: str | None = None,
+    reason: str = NO_OBSERVABLE_SPEC,
+) -> str | None:
+    """Record that a verifier produced no mutation measurement.
+
+    A verifier that never measured used to leave no trace, indistinguishable
+    from one that was never run. This writes ``{"state": "unmeasured",
+    "reason": ...}`` — at the card's sidecar when a card is declared, else in
+    ``<MINI_ORK_HOME>/verifier-mutation/unmeasured/<run-id>.json``.
+
+    It never replaces a real measurement: when the card already has a score,
+    at the new location or a legacy ``<card>.mutation.json``, nothing is
+    written and the score stands. ``read_score`` returning ``0.0`` for a
+    measured-but-poor verifier is a real reading, not "unmeasured", and a null
+    record here would turn a refused verifier into an admitted one.
+
+    Never raises: a write failure is a stderr note. Returns the path written,
+    or ``None`` when nothing was written.
+    """
+    if card_path:
+        if read_score(card_path) is not None:
+            sys.stderr.write(
+                "[verifier-mutation] keeping the measured score for "
+                f"{card_path}; an unmeasured record will not replace it\n"
+            )
+            return None
+        target = sidecar_path(card_path)
+        if target is None:
+            sys.stderr.write(
+                "[verifier-mutation] unmeasured record not written: no "
+                f"MINI_ORK_HOME resolved for {card_path}\n"
+            )
+            return None
+    else:
+        home = _home_dir()
+        if home is None:
+            sys.stderr.write(
+                "[verifier-mutation] unmeasured record not written: no "
+                "MINI_ORK_HOME resolved\n"
+            )
+            return None
+        target = os.path.join(
+            home, "verifier-mutation", "unmeasured", f"{_safe_run_id(run_id)}.json"
+        )
+    payload = {
+        "state": "unmeasured",
+        "reason": reason,
+        "measured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    try:
+        _atomic_write_json(target, payload, prefix=".unmeasured-")
+    except OSError as exc:
+        sys.stderr.write(f"[verifier-mutation] unmeasured record not written: {exc}\n")
+        return None
+    return target
 
 
 # --------------------------------------------------------------------------- #
@@ -536,6 +705,16 @@ def autoproduce(
             "measured": True,
             "written": None,
             "reason": f"cannot write the sidecar: {exc}",
+            "kill_score": result.get("kill_score"),
+        }
+    if not written:
+        # ``write_score`` returned "" because no home resolved. The score was
+        # measured but has nowhere safe to live, so a caller must not report a
+        # recording it did not make.
+        return {
+            "measured": True,
+            "written": None,
+            "reason": "no MINI_ORK_HOME resolved; the score was not written",
             "kill_score": result.get("kill_score"),
         }
     return {

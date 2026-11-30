@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from mini_ork.gates import verifier_mutation
 from mini_ork.verify.behavioral import (
     PROVEN,
     REFUTED,
@@ -175,6 +176,8 @@ def test_exit_code_mapping():
 
 
 def test_main_prints_json_and_returns_exit_code(monkeypatch, capsys):
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+    monkeypatch.delenv("MO_OBSERVABLE_SPEC", raising=False)
     monkeypatch.setenv("MO_BEHAV_SURFACE", "api")
     monkeypatch.setenv("MO_BEHAV_STAGING_URL", "https://staging.example")
     monkeypatch.setenv("MO_BEHAV_TARGET", "/health")
@@ -229,6 +232,7 @@ def _write_spec(tmp_path, *, with_card=True):
 
 def test_a_proven_verdict_measures_its_own_discrimination(tmp_path, monkeypatch, capsys):
     spec, card = _write_spec(tmp_path)
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MO_OBSERVABLE_SPEC", spec)
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
     monkeypatch.delenv("MO_BEHAV_ABSTAIN_EXIT", raising=False)
@@ -237,8 +241,12 @@ def test_a_proven_verdict_measures_its_own_discrimination(tmp_path, monkeypatch,
     rc = main([], requester=reqr)
 
     assert rc == 0
-    payload = json.loads(Path(card + ".mutation.json").read_text(encoding="utf-8"))
+    sidecar = verifier_mutation.sidecar_path(card)
+    payload = json.loads(Path(sidecar).read_text(encoding="utf-8"))
+    assert payload["state"] == "measured"
     assert payload["kill_score"] == 1.0
+    # Nothing is written next to the card any more.
+    assert not Path(card + ".mutation.json").exists()
     out, err = capsys.readouterr()
     assert "mutation kill score 1.00" in err
     # stdout stays the verdict envelope the dispatcher parses, on its own line
@@ -247,20 +255,21 @@ def test_a_proven_verdict_measures_its_own_discrimination(tmp_path, monkeypatch,
 
 def test_a_refuted_verdict_measures_nothing(tmp_path, monkeypatch):
     spec, card = _write_spec(tmp_path)
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MO_OBSERVABLE_SPEC", spec)
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
     reqr = FakeRequester(_ok(status=500, body={"boom": True}))
 
     assert main([], requester=reqr) != 0
-    assert not (tmp_path / "api_contract.card.yaml.mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
+    assert not (tmp_path / "home" / "verifier-mutation" / "unmeasured").exists()
 
 
 def test_the_measurement_cannot_change_the_verdict_or_the_exit_code(
         tmp_path, monkeypatch, capsys):
     """The instrument measures a green run; it must never be able to red it."""
-    from mini_ork.gates import verifier_mutation
-
     spec, card = _write_spec(tmp_path)
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
 
     def _no_space(_card, _result):
         raise OSError("No space left on device")
@@ -271,7 +280,7 @@ def test_the_measurement_cannot_change_the_verdict_or_the_exit_code(
     reqr = FakeRequester(_ok(body={"status": "ok", "region": "eu", "tags": ["a", "b"]}))
 
     assert main([], requester=reqr) == 0
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
     out, err = capsys.readouterr()
     assert json.loads(out)["status"] == PROVEN
     assert "No space left on device" in err
@@ -279,9 +288,143 @@ def test_the_measurement_cannot_change_the_verdict_or_the_exit_code(
 
 def test_no_card_means_no_sidecar(tmp_path, monkeypatch):
     spec, card = _write_spec(tmp_path, with_card=False)
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MO_OBSERVABLE_SPEC", spec)
     monkeypatch.delenv("MO_VERIFIER_MUTATION_PRODUCE", raising=False)
     reqr = FakeRequester(_ok(body={"status": "ok", "region": "eu", "tags": ["a", "b"]}))
 
     assert main([], requester=reqr) == 0
-    assert not Path(card + ".mutation.json").exists()
+    assert not Path(verifier_mutation.sidecar_path(card)).exists()
+
+
+# --------------------------------------------------------------------------- #
+# instrument ⑩: no spec -> an explicit unmeasured record, exit unchanged
+# --------------------------------------------------------------------------- #
+
+
+def _proven_env_without_a_spec(monkeypatch, tmp_path):
+    """A behavioral environment that reaches PROVEN with no observable spec."""
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MO_BEHAV_SURFACE", "api")
+    monkeypatch.setenv("MO_BEHAV_STAGING_URL", "https://staging.example")
+    monkeypatch.setenv("MO_BEHAV_TARGET", "/health")
+    monkeypatch.setenv("MO_BEHAV_EXPECT_STATUS", "200")
+    for name in (
+        "MO_OBSERVABLE_SPEC",
+        "MO_VERIFIER_MUTATION_CARD",
+        "MO_BEHAV_ABSTAIN_EXIT",
+        "MO_VERIFIER_MUTATION_PRODUCE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_a_proven_verdict_without_a_spec_leaves_an_unmeasured_record(tmp_path, monkeypatch):
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "run-42")
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    record = tmp_path / "home" / "verifier-mutation" / "unmeasured" / "run-42.json"
+    payload = json.loads(record.read_text(encoding="utf-8"))
+    assert payload["state"] == "unmeasured"
+    assert payload["reason"] == "no_observable_spec"
+    assert payload["measured_at"].endswith("Z")
+
+
+def test_the_unmeasured_record_falls_back_to_no_run_id(tmp_path, monkeypatch):
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.delenv("MINI_ORK_RUN_ID", raising=False)
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    assert (
+        tmp_path / "home" / "verifier-mutation" / "unmeasured" / "no-run-id.json"
+    ).is_file()
+
+
+def test_a_declared_card_records_unmeasured_at_the_card_sidecar(tmp_path, monkeypatch):
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "run-42")
+    card = tmp_path / "verifiers" / "thing.card.yaml"
+    card.parent.mkdir()
+    card.write_text("verifier: thing\n", encoding="utf-8")
+    monkeypatch.setenv("MO_VERIFIER_MUTATION_CARD", str(card))
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    payload = json.loads(
+        Path(verifier_mutation.sidecar_path(str(card))).read_text(encoding="utf-8")
+    )
+    assert payload["state"] == "unmeasured"
+    assert payload["reason"] == "no_observable_spec"
+    # The card case suppresses the per-run directory record.
+    assert not (tmp_path / "home" / "verifier-mutation" / "unmeasured").exists()
+
+
+def test_an_unmeasured_record_never_replaces_a_measured_score(
+        tmp_path, monkeypatch, capsys):
+    """A below-floor score is a real reading; a null record must not mask it.
+
+    ``admit(None)`` is True, so overwriting a refused score with an unmeasured
+    record would turn a refused verifier into an admitted one.
+    """
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "run-42")
+    card = tmp_path / "verifiers" / "thing.card.yaml"
+    card.parent.mkdir()
+    card.write_text("verifier: thing\n", encoding="utf-8")
+    monkeypatch.setenv("MO_VERIFIER_MUTATION_CARD", str(card))
+    verifier_mutation.write_score(
+        str(card), {"kill_score": 0.2, "killed": 1, "survived": 4}
+    )
+    assert verifier_mutation.read_score(str(card)) == 0.2
+    assert verifier_mutation.admit(0.2) is False
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    assert verifier_mutation.read_score(str(card)) == 0.2
+    assert "keeping the measured score" in capsys.readouterr().err
+
+
+def test_an_unmeasured_record_never_masks_a_legacy_measured_score(
+        tmp_path, monkeypatch):
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    card = tmp_path / "legacy.card.yaml"
+    card.write_text("verifier: thing\n", encoding="utf-8")
+    monkeypatch.setenv("MO_VERIFIER_MUTATION_CARD", str(card))
+    Path(str(card) + ".mutation.json").write_text(
+        json.dumps({"kill_score": 0.1, "killed": 0, "survived": 9}),
+        encoding="utf-8",
+    )
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    assert verifier_mutation.read_score(str(card)) == 0.1
+    # And no new-location record was written to shadow the legacy file.
+    assert not Path(verifier_mutation.sidecar_path(str(card))).exists()
+
+
+def test_the_unmeasured_record_filename_sanitizes_the_run_id(tmp_path, monkeypatch):
+    """A run id can never steer the write out of verifier-mutation/unmeasured/."""
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "../../escape")
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    unmeasured = tmp_path / "home" / "verifier-mutation" / "unmeasured"
+    records = list(unmeasured.iterdir())
+    assert len(records) == 1
+    assert records[0].parent == unmeasured
+    assert not (tmp_path / "home" / "escape.json").exists()
+    assert not (tmp_path / "escape.json").exists()
+
+
+def test_an_all_dots_run_id_falls_back_to_no_run_id(tmp_path, monkeypatch):
+    _proven_env_without_a_spec(monkeypatch, tmp_path)
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "..")
+
+    assert main([], requester=FakeRequester(_ok())) == 0
+
+    assert (
+        tmp_path / "home" / "verifier-mutation" / "unmeasured" / "no-run-id.json"
+    ).is_file()

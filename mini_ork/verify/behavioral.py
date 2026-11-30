@@ -1350,6 +1350,28 @@ def _exit_code(status: str, abstain_exit: int) -> int:
     return abstain_exit  # UNVERIFIED
 
 
+def _write_unmeasured_record() -> None:
+    """Record explicitly that a PROVEN verifier produced no mutation measurement.
+
+    Every run used to leave "never measured" as no trace at all, so a reader
+    could not tell an unmeasured verifier from a missing one. The record says
+    why: with no ``MO_OBSERVABLE_SPEC`` there is no descriptor to score against.
+
+    The location, the run-id sanitizing and the refusal to replace a real
+    score all live in :func:`mini_ork.gates.verifier_mutation.record_unmeasured`,
+    beside :func:`~mini_ork.gates.verifier_mutation.sidecar_path`, so this caller
+    holds no path logic of its own. (The ``mini-ork instruments`` verb writes no
+    unmeasured record: it reports an unmeasured observable by exit code.) A
+    write failure is a stderr note and never an exit-code change.
+    """
+    from mini_ork.gates import verifier_mutation
+
+    verifier_mutation.record_unmeasured(
+        os.environ.get("MO_VERIFIER_MUTATION_CARD") or None,
+        run_id=os.environ.get("MINI_ORK_RUN_ID") or None,
+    )
+
+
 def _produce_mutation_score(verdict: BehavioralVerdict, *, requester: Requester | None = None) -> None:
     """Measure this verifier's discrimination now that it has proven something.
 
@@ -1367,7 +1389,15 @@ def _produce_mutation_score(verdict: BehavioralVerdict, *, requester: Requester 
         return
     spec = os.environ.get("MO_OBSERVABLE_SPEC", "").strip()
     if not spec:
-        # Built from MO_BEHAV_* there is no descriptor file to score against.
+        # Built from MO_BEHAV_* there is no descriptor file to score against,
+        # but "never measured" must still leave a trace.
+        try:  # fallback-guard: allow: a record failure must never fail a green verifier
+            _write_unmeasured_record()
+        except Exception as exc:
+            sys.stderr.write(
+                "[behavioral] unmeasured record not written: "
+                f"{type(exc).__name__}: {exc}\n"
+            )
         return
     try:  # fallback-guard: allow: a measurement failure must never fail a green verifier
         from mini_ork.gates import verifier_mutation

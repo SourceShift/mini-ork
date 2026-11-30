@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 from mini_ork.gates import oracle_integrity, verifier_mutation
 
@@ -391,6 +392,7 @@ def test_verifier_mutation_invalid_json_exits_two(tmp_path, monkeypatch, capsys)
 def test_verifier_mutation_card_writes_sidecar_and_prints_path(
         tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("MO_VERIFIER_MUTATION_MIN", raising=False)
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path / "home"))
     _stub_score(monkeypatch, MEASURED_ADMITTED)
     obs = _observable(tmp_path)
     card = tmp_path / "card.json"
@@ -398,12 +400,34 @@ def test_verifier_mutation_card_writes_sidecar_and_prints_path(
     assert _cli(["verifier-mutation", "--observable", str(obs),
                  "--card", str(card)]) == 0
 
-    sidecar = tmp_path / "card.json.mutation.json"
-    assert sidecar.is_file()
-    with open(str(sidecar), encoding="utf-8") as fh:
+    sidecar = verifier_mutation.sidecar_path(str(card))
+    assert sidecar is not None
+    assert Path(sidecar).is_file()
+    with open(sidecar, encoding="utf-8") as fh:
         payload = json.load(fh)
+    assert payload["state"] == "measured"
     assert payload["kill_score"] == 1.0
-    assert "card.json.mutation.json" in capsys.readouterr().out
+    # Nothing lands next to the card any more, and the printed path is the home one.
+    assert not (tmp_path / "card.json.mutation.json").exists()
+    assert sidecar in capsys.readouterr().out
+
+
+def test_verifier_mutation_card_without_a_home_exits_two(
+        tmp_path, monkeypatch, capsys):
+    """A measured card with nowhere to write is exit 2, never a silent success."""
+    monkeypatch.delenv("MO_VERIFIER_MUTATION_MIN", raising=False)
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+    _stub_score(monkeypatch, MEASURED_ADMITTED)
+    obs = _observable(tmp_path)
+    card = tmp_path / "card.json"
+
+    assert _cli(["verifier-mutation", "--observable", str(obs),
+                 "--card", str(card)]) == 2
+
+    captured = capsys.readouterr()
+    assert "no MINI_ORK_HOME resolved" in captured.err
+    assert not (tmp_path / "card.json.mutation.json").exists()
+    assert not (tmp_path / "verifier-mutation").exists()
 
 
 def test_verifier_mutation_json_reports_measurement_and_admission(
@@ -439,6 +463,13 @@ def test_help_and_unknown_subcommand():
     assert instruments.main([]) == 2
     assert instruments.main(["nope"]) == 2
     assert instruments.main(["oracle-integrity", "--bogus"]) == 2
+
+
+def test_verifier_mutation_help_names_the_home_sidecar_location(capsys):
+    from mini_ork.cli import instruments
+
+    assert instruments.main(["verifier-mutation", "--help"]) == 0
+    assert "/verifier-mutation" in capsys.readouterr().out
 
 
 def test_readonly_producers_keep_their_public_surface():

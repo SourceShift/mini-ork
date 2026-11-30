@@ -51,8 +51,9 @@ def _usage() -> str:
         "\n"
         "  verifier-mutation --observable FILE [--card FILE] [--json]\n"
         "      Score an observable's verifier by its mutation kill rate. With\n"
-        "      --card, write <card>.mutation.json. Exit 0 measured+admitted,\n"
-        "      1 measured+below floor, 2 not measured (no sidecar written).\n"
+        "      --card, write <MINI_ORK_HOME>/verifier-mutation/<id>.json. Exit 0\n"
+        "      measured+admitted, 1 measured+below floor, 2 not measured (no\n"
+        "      sidecar written).\n"
         "\n"
         "--db defaults to $MINI_ORK_DB, else $MINI_ORK_HOME/state.db, else\n"
         ".mini-ork/state.db relative to the current directory.\n"
@@ -303,6 +304,15 @@ def _verifier_mutation(argv: list[str]) -> int:
                 f"{card_path}: {exc}\n"
             )
             return 2
+        if not sidecar:
+            # ``write_score`` returns "" when no MINI_ORK_HOME resolves. The
+            # measurement is real but unrecorded; a card that could not be
+            # written is exit 2, never a silent success.
+            sys.stderr.write(
+                "instruments verifier-mutation: no sidecar written for "
+                f"{card_path}: no MINI_ORK_HOME resolved\n"
+            )
+            return 2
     elif card_path is not None:
         sys.stderr.write(
             "instruments verifier-mutation: no sidecar written for "
@@ -313,7 +323,7 @@ def _verifier_mutation(argv: list[str]) -> int:
     if json_flag:
         payload = dict(result)
         payload["admitted"] = admitted
-        if sidecar is not None:
+        if sidecar:
             payload["card"] = sidecar
         sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     else:
@@ -328,7 +338,7 @@ def _verifier_mutation(argv: list[str]) -> int:
             lines.append(f"admitted: {str(admitted).lower()}")
         elif result.get("reason"):
             lines.append(f"reason: {result['reason']}")
-        if sidecar is not None:
+        if sidecar:
             lines.append(f"card: {sidecar}")
         sys.stdout.write("\n".join(lines) + "\n")
 
