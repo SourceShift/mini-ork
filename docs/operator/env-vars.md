@@ -401,8 +401,11 @@ plus eight from the 2026-10-18 review (`verify-agentic-20261018-215339`), one of
 which (split-conformal abstention, `MO_CONFORMAL_ORACLE`) was later removed
 because it had no calibration data — is documented there. Each shipped
 instrument is on by default *where it runs*, and several only run when a recipe
-or `mini-ork certify` invokes them (⑥ ⑬ per recipe, ⑫ ⑭ under `certify`; ⑤ ⑩
-need a manual producer). The one opt-in that would otherwise run everywhere is
+or `mini-ork certify` invokes them (⑥ ⑬ per recipe, ⑫ ⑭ under `certify`; ⑤ ⑦ ⑧
+at `mini-ork apply`, in shadow unless `MO_PROMOTION_GUARDS=enforce`; ⑩ waits for
+an observable spec). `MO_REWARD_NON_BACKING_VERIFIERS` names the verifiers whose
+pass cannot back a positive reward, and `mini-ork instruments status` reports
+which instruments actually fired. The one opt-in that would otherwise run everywhere is
 judge validity: `MO_JUDGE_VALIDITY` measures in `shadow` by default (recorded,
 never quarantining) and only `1`/`enforce` makes it block a promotion. Knobs are
 listed under [Feature flags › Verification

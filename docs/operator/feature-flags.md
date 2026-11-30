@@ -75,9 +75,11 @@ feature decides and the evidence it writes.
 | `MO_ORACLE_INTEGRITY` | `"1"` | Producer *and* consumer of the oracle-integrity audit: the promotion gate audits the judge and records it, and a failed audit → `quarantined` (`oracle_integrity_failed`). `0`/`off`/`false`/`no` turns both halves off |
 | `MO_JUDGE_VALIDITY` | *(unset → `shadow`)* | Unset is `shadow`: the reviewer-vs-execution agreement audit runs at promotion and its per-lane envelopes are recorded, so the report exists without an operator asking for it. Nothing quarantines. `1`/`enforce` also quarantines a measured lane below the floor (`judge_validity_below_threshold`). `0`/`off`/`false`/`no` disables both halves (the runtime still writes the trace/verifier rows the audit reads) |
 | `MO_JUDGE_VALIDITY_MIN` | `0.80` | Agreement floor; tighten-only (lower values clamp up) |
-| `MO_JUDGE_VALIDITY_ROWS` | `200` | History rows audited per promotion check |
+| `MO_JUDGE_VALIDITY_ROWS` | `200` | Usable reviewer/execution pairs audited per promotion check (the scan reads at most `max(10×N, 5000)` candidate rows) |
+| `MO_PROMOTION_GUARDS` | *(unset → `shadow`)* | Outer mode for the promotion guards (⑤ ⑦ ⑧ and the verifier audit) on `mini-ork apply`: `shadow` records and never changes a decision; `1`/`enforce` applies their downgrades and quarantines a promote the guards could not examine; `0`/`off` runs none |
 | `MO_REWARD_EVIDENCE_PAIRING` | `"1"` | `1` drops positive rewards execution contradicts; `shadow` records and enqueues without dropping; `0`/`off` restores pre-pairing |
 | `MO_REWARD_DIVERGENCE_ENQUEUE_LIMIT` | `50` | Max reward-evidence divergences enqueued per writeback call |
+| `MO_REWARD_NON_BACKING_VERIFIERS` | *(unset → built-in set)* | Comma list of verifier names whose pass cannot back a positive reward (default: `hypothesis`, `deception`, `security_oracle`, `security`, `dep_guard`, `fallback_guard`, `kickoff-contract`); an empty value lets every genuine pass back |
 | `MO_VERIFIER_MUTATION` | `"1"` | Mutation-discrimination scoring of verifier cards; `rank_verifiers` drops measured-below cards, and `mini-ork verify` records a measured-below verifier's pass as unmeasured instead of counting it |
 | `MO_VERIFIER_MUTATION_MIN` | `0.8` | Minimum kill score for a verifier card |
 | `MO_VERIFIER_MUTATION_PRODUCE` | `"1"` | A behavioral verifier that returns PROVEN measures its own discrimination before exiting (up to seven extra probes on the same target: the scoring baseline plus one per applicable mutation) and writes the sidecar; `0`/`off` leaving production to `mini-ork instruments verifier-mutation` |
@@ -89,7 +91,8 @@ feature decides and the evidence it writes.
 | *(removed)* `MO_CONFORMAL_MIN_CALIB` | — | Removed with the conformal gate. `abstain_gate.min_calib` survives for the escalation policy |
 | `MO_ASSAY_HIDDEN` | `"1"` | Hidden regenerated PoC trials in the certify oracle |
 | `MO_HIDDEN_TRIALS` | `2` | Hidden trials per judgement; a malformed value raises |
-| `MO_HIDDEN_CHECK_SECRET` | *(unset)* | Key material for hidden-check variants; absent → `run_id`, then patch digest (recorded in `key_source`) |
+| `MO_HIDDEN_CHECK_SECRET` | *(unset)* | Key material for hidden-check variants. Unset → the layer fails closed: it records `unconfigured` and runs no trial |
+| `MO_HIDDEN_ALLOW_UNSECRETED` | *(unset)* | Simple-tier opt-in (`1`/`true`/`yes`/`on`) to key variants on the run id, then the patch digest — predictable to the implementer, so prefer the secret |
 
 ### Verifier scoping (code-fix)
 
