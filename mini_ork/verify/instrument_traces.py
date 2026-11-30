@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from mini_ork.verify import instrument_registry as _registry
+
 #: At most this many newest run dirs are scanned for a ``RunFile`` probe.
 #: "Newest" is :func:`_probe_key` descending, with the name as a tiebreak: run
 #: ids are not uniformly timestamp-prefixed (``run-<epoch>-<pid>``,
@@ -182,8 +184,10 @@ UNTRACEABLE: dict[str, str] = {
          "artifact.",
     "⑬": "reached only when an observable declares a recompute block; no "
          "shipped recipe does, and no artifact is written.",
-    "⑭": "reached only through mini-ork certify, which writes no "
-         "per-instrument artifact for the hidden-check plan.",
+    "⑭": "certify writes no per-instrument artifact; in code-fix it runs "
+         "only with a kickoff-supplied independent check and is recorded "
+         "inside certify_terms.json's hidden_checks slot, which no probe reads "
+         "yet.",
     "sec:G07-T02": "state `orphan`: no production importer, so no run reaches "
                    "it and nothing writes a trace.",
     "sec:G02-T10": "state `orphan`: no production importer, so no run reaches "
@@ -200,6 +204,18 @@ UNTRACEABLE: dict[str, str] = {
     "orphan:reward": "state `orphan`: no production importer, so no run "
                      "reaches it and nothing writes a trace.",
 }
+
+# A ``host-uncalled`` registry row records a host FUNCTION (a remnant whose
+# guards now run elsewhere), not an instrument; it writes no artifact of its
+# own. Derived from the registry so no host function is named here — naming it
+# would count as a production reference in the wiring checker.
+for _inst in _registry.INSTRUMENTS:
+    if _inst.state == "host-uncalled":
+        UNTRACEABLE.setdefault(
+            _inst.key,
+            "a host function, not an instrument: its guards run at their "
+            "production caller and are traced under those instruments' keys.",
+        )
 
 #: States that are reported but never judged for dormancy.
 NA_STATES = frozenset({
