@@ -171,7 +171,11 @@ def run_history_store(home=None):
     """Return the :class:`RunHistory` adapter the selected backend asks for.
 
     ``MO_STORE_BACKEND=sqlite`` (the default) yields
-    ``SqliteRunHistory(db_path())``. ``postgres`` yields
+    ``SqliteRunHistory``. An explicit ``home`` selects ``<home>/state.db`` for
+    that branch, exactly as the ``postgres`` branch reads that home's
+    ``pg-mirror-state.json``; ``MO_STORE_DB`` / ``MINI_ORK_DB`` still win over
+    it, and omitting ``home`` keeps the historical :func:`db_path` resolution.
+    ``postgres`` yields
     ``PostgresRunHistory`` over the ``mo_<table>`` mirror — the DSN is resolved
     through the same code ``mini-ork db-mirror`` uses (env or vault key named by
     ``MO_STORE_PG_DSN_ENV``, default ``MINI_ORK_PG_DSN``), so the secure-tier
@@ -187,6 +191,9 @@ def run_history_store(home=None):
     if b == "sqlite":
         from mini_ork.stores.run_history import SqliteRunHistory
 
+        env_db = os.environ.get("MO_STORE_DB") or os.environ.get("MINI_ORK_DB")
+        if home is not None and not env_db:
+            return SqliteRunHistory(str(Path(home) / "state.db"))
         return SqliteRunHistory(db_path())
 
     from mini_ork.stores import pg_mirror

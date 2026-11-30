@@ -36,6 +36,22 @@ mirror uses — the `CASE typeof(updated_at) …` expression in
 `mini_ork/stores/pg_mirror.py` (reused, not copied) — and both adapters link
 rows by comparing the run id as **text**, so neither relies on type affinity.
 
+On the Postgres side a text timestamp is ordered as `floor(extract(epoch …))`,
+i.e. **whole seconds**, matching SQLite's `strftime('%s')`; two rows less than a
+second apart therefore tie and fall to the `id` tiebreak on both backends — the
+Postgres tiebreak is forced to `collate "C"` so it is byte order like SQLite's
+`cast(id as text)`, not the database's locale order. The cast is date-guarded:
+a day past its month's end (`2024-02-30`), a year below `0001`, or a zone
+offset beyond `±15:59` fails the guard and sorts as NULL (last) instead of
+raising mid-query. Arithmetic in that SQL uses `mod(...)`, never `%`, because
+psycopg reads a bare `%` as a placeholder in a parameterised query.
+
+Both adapters expose `close()` and the context-manager protocol so a caller can
+treat them alike. `SqliteRunHistory.close()` is a no-op (it opens a fresh
+read-only handle per call); `PostgresRunHistory.close()` closes the connection
+and `__exit__` calls it. `mini-ork db-parity` closes the adapter — and then the
+connection — on every path, report or error.
+
 `normalise_row` is the comparison currency: `5`, `"5"` and a `bigint` 5 all
 become `"5"`; a float becomes `format(x, ".9g")`; bytes become hex; `None`
 stays distinct from `""`.
@@ -44,7 +60,9 @@ stays distinct from `""`.
 
 `policy_store.run_history_store()` follows `MO_STORE_BACKEND`:
 
-* `sqlite` (the default) → `SqliteRunHistory(db_path())`.
+* `sqlite` (the default) → `SqliteRunHistory`. With an explicit `home`,
+  `<home>/state.db` is read; `MO_STORE_DB` / `MINI_ORK_DB` still win, and
+  without `home` the historical `db_path()` resolution is unchanged.
 * `postgres` → `PostgresRunHistory` over the `mo_<table>` mirror. The DSN is
   resolved through the very code `mini-ork db-mirror` uses, so the tier rules
   and DSN scrubbing apply unchanged; the home id is the one in
@@ -81,6 +99,11 @@ one config file chooses the tier and call sites do not change.
 mini-ork db-parity [--home DIR] [--dsn-env NAME] [--runs N] [--json]
 ```
 
+The SQLite file is resolved the way `run_history_store` and `db-mirror` resolve
+it: `MO_STORE_DB`, then `MINI_ORK_DB`, then `<home>/state.db`. An explicit
+`--home` selects the home for the mirror state and the DSN, but a variable
+still wins for the database file.
+
 For the `N` newest runs in SQLite (default 50), it runs every port method on
 both adapters and compares normalized results, matching rows by primary key on
 the columns both sides have. It reports:
@@ -88,10 +111,18 @@ the columns both sides have. It reports:
 * a **missing run** (in SQLite, not in the mirror);
 * a **row-count difference** for a child collection;
 * up to **5 cell differences**, as `table.pk.column: sqlite=… postgres=…`;
-* a **schema difference** — a column present on only one side;
-* a **pending** run — its SQLite `updated_at` key is newer than the mirror's
-  `task_runs` watermark, so it has not been mirrored yet. Pending is not a
-  divergence.
+* a **schema difference** — a column present on only one side, once per table
+  per invocation (a one-sided column is a property of the table, not of each
+  row);
+* a **`list_runs` order difference** — `list_runs: order differs at position
+  <i>: sqlite=<id> postgres=<id>` — after pending runs are removed from both
+  ordered id lists;
+* a **pending** run — not mirrored yet, and therefore not a divergence. A run
+  is pending when its SQLite `updated_at` key is newer than the mirror's
+  `task_runs` watermark **or** equal to it with a primary-key token absent from
+  that table's `sent_at_watermark` map (a row updated in the watermark's own
+  second). Both are read from `<home>/pg-mirror-state.json` for this home and
+  target.
 
 Exit codes are the contract for a scheduler:
 

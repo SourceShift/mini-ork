@@ -74,6 +74,20 @@ def _connect(dsn):
     return pg_mirror._connect(dsn)
 
 
+def _sqlite_db_path(home: Path) -> str:
+    """The SQLite file to compare, resolved like ``db-mirror``/``run_history_store``.
+
+    ``MO_STORE_DB`` wins, then ``MINI_ORK_DB``, then ``<home>/state.db`` — so an
+    explicit ``--home`` selects the home for the mirror state and the DSN while
+    still deferring to an environment override for the database file.
+    """
+    return (
+        os.environ.get("MO_STORE_DB")
+        or os.environ.get("MINI_ORK_DB")
+        or str(home / "state.db")
+    )
+
+
 def _err(message: str) -> None:
     sys.stderr.write(f"mini-ork db-parity: {message}\n")
 
@@ -82,38 +96,52 @@ def _print_json(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def _raw_watermark(state: dict, target: str):
-    """The mirrored ``task_runs`` watermark for ``target``, if recorded."""
+def _task_runs_state(state: dict, target: str) -> dict:
+    """The mirrored ``task_runs`` state entry for ``target``, when well-shaped."""
     targets = state.get("targets")
     if not isinstance(targets, dict):
-        return None
+        return {}
     entry = targets.get(target)
     if not isinstance(entry, dict):
-        return None
+        return {}
     tables = entry.get("tables")
     if not isinstance(tables, dict):
-        return None
+        return {}
     run_table = tables.get("task_runs")
-    if not isinstance(run_table, dict):
-        return None
-    return run_table.get("watermark")
+    return run_table if isinstance(run_table, dict) else {}
+
+
+def _raw_watermark(state: dict, target: str):
+    """The mirrored ``task_runs`` watermark for ``target``, if recorded."""
+    return _task_runs_state(state, target).get("watermark")
+
+
+def _sent_at_watermark(state: dict, target: str) -> dict:
+    """The ``task_runs`` ``sent_at_watermark`` token map for ``target``.
+
+    The mirror records the primary-key token of every row it sent *at* the
+    watermark; a same-second row whose token is absent has not been mirrored.
+    """
+    sent = _task_runs_state(state, target).get("sent_at_watermark")
+    return sent if isinstance(sent, dict) else {}
 
 
 def _pending_context(db_path: str, state: dict, target: str, runs: list[dict]):
-    """Normalize the stored watermark and each run's ``updated_at`` key.
+    """Normalize the stored watermark, each run's key, and the sent-token map.
 
-    Both conversions reuse :func:`mini_ork.stores.pg_mirror._normalize_watermark`
-    — the same normalization the mirror's query uses — so a legacy text
-    watermark and a text ``updated_at`` are compared as the same integer key
-    the mirror advanced to.
+    Both key conversions reuse
+    :func:`mini_ork.stores.pg_mirror._normalize_watermark` — the same
+    normalization the mirror's query uses — so a legacy text watermark and a
+    text ``updated_at`` are compared as the same integer key the mirror
+    advanced to. The sent-token map is read verbatim; it is already JSON-safe.
     """
     raw = _raw_watermark(state, target)
     if raw is None:
-        return None, {}
+        return None, {}, {}
     try:
         conn = connect_readonly(db_path)
     except Exception:  # noqa: BLE001 - a missing db leaves nothing to make pending
-        return None, {}
+        return None, {}, _sent_at_watermark(state, target)
     try:
         watermark = pg_mirror._normalize_watermark(conn, raw)
         keys = {}
@@ -125,7 +153,7 @@ def _pending_context(db_path: str, state: dict, target: str, runs: list[dict]):
                 conn, run.get("updated_at"))
     finally:
         conn.close()
-    return watermark, keys
+    return watermark, keys, _sent_at_watermark(state, target)
 
 
 def _print_report(report: dict) -> None:
@@ -151,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
 
     home = Path(args.home) if args.home else Path(
         RunContext.from_env().home or ".mini-ork")
-    db_path = str(home / "state.db")
+    db_path = _sqlite_db_path(home)
     dsn_env = args.dsn_env or os.environ.get(
         "MO_STORE_PG_DSN_ENV") or DEFAULT_PG_DSN_ENV
     runs = max(0, args.runs)
@@ -179,7 +207,8 @@ def main(argv: list[str] | None = None) -> int:
         _err(f"cannot read SQLite run history: {type(exc).__name__}")
         return EXIT_USAGE
 
-    watermark, keys = _pending_context(db_path, state, target, sqlite_runs)
+    watermark, keys, sent = _pending_context(
+        db_path, state, target, sqlite_runs)
 
     try:
         conn = _connect(dsn)
@@ -191,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
              "the connection string is never printed")
         return EXIT_USAGE
 
+    postgres_store = None
     try:
         postgres_store = PostgresRunHistory(conn, home_id)
         report = compare_stores(
@@ -201,12 +231,23 @@ def main(argv: list[str] | None = None) -> int:
             target=target,
             keys=keys,
             watermark=watermark,
+            sent=sent,
         )
     except Exception as exc:  # noqa: BLE001 - type only: never echo the DSN
         _err(f"parity check failed ({type(exc).__name__}); "
              "the connection string is never printed")
         return EXIT_USAGE
     finally:
+        # Close through the adapter (its ``close()`` closes the connection) and
+        # then the connection itself, so the handle is released on every path.
+        # Both closes are guarded: a raising close on a dead handle must not
+        # escape this ``finally`` and mask the report (or its exit code).
+        close = getattr(postgres_store, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001  fallback-guard: allow: closing an already-dead handle is harmless and must not mask the report
+                pass
         try:
             conn.close()
         except Exception:  # noqa: BLE001  fallback-guard: allow: closing an already-dead handle is harmless and must not mask the report

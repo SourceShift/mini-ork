@@ -70,12 +70,17 @@ _NUMERIC_TYPES = frozenset({
 
 #: A text value shaped like an ISO-8601 timestamp (a timestamp worth casting).
 #: Field ranges are bounded so ``2026-13-45 99:99:99`` sorts as NULL instead of
-#: raising a cast error mid-query; a day past its month's end (Feb 30) still
-#: matches, which is the one shape the guard cannot rule out without a cast.
+#: raising a cast error mid-query. A day past its month's end (Feb 30) still
+#: matches this pattern; :func:`_pg_text_timestamp_expr` validates the day
+#: against the month (leap years included) before the cast, so that shape sorts
+#: as NULL too. The zone offset is bounded to ``00``..``15`` hours / ``00``..``59``
+#: minutes because Postgres rejects a larger displacement ("time zone
+#: displacement out of range") while SQLite answers NULL; the bound keeps both
+#: backends agreeing.
 _TS_RE = (
     r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
     r"([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?)?"
-    r"(Z|[+-][0-9]{2}(:[0-9]{2})?)?$"
+    r"(Z|[+-](0[0-9]|1[0-5])(:[0-5][0-9])?)?$"
 )
 #: A text value shaped like a decimal number.
 _NUM_RE = r"^[+-]?[0-9]+([.][0-9]+)?$"
@@ -224,6 +229,16 @@ class SqliteRunHistory:
     def db_path(self) -> str:
         return self._db_path
 
+    def close(self) -> None:
+        """No-op: each read opens and closes its own handle."""
+
+    def __enter__(self) -> "SqliteRunHistory":
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self.close()
+        return False
+
     def _read(self, fn):
         conn = connect_readonly(self._db_path)
         try:
@@ -341,15 +356,63 @@ class SqliteRunHistory:
 # ── Postgres adapter ────────────────────────────────────────────────────────
 
 
+def _pg_text_timestamp_expr(ident: str) -> str:
+    """A text timestamp as whole epoch seconds, or NULL when it is not a date.
+
+    Two properties are load-bearing:
+
+    * **Whole seconds.** ``floor(extract(epoch …))`` truncates the fractional
+      part exactly as SQLite's ``strftime('%s', text)`` does, so a tie inside
+      one second falls to the ``id`` tiebreak on both backends instead of
+      being decided by a value SQLite already discarded.
+    * **Never raises.** The regex admits a day in ``01``..``31`` even when the
+      month is shorter, so ``2024-02-30T00:00:00Z`` would make a bare
+      ``::timestamptz`` cast raise mid-query. The day is therefore validated
+      against the month (leap years included) and the year against ``>= 1``
+      *before* the cast; a value that fails is NULL and sorts last. Every
+      ``substr``/``::int`` is inside a branch only reached once the regex has
+      already matched, so malformed text never reaches an integer cast (an
+      ``AND`` in a single ``CASE WHEN`` could be evaluated out of order).
+    """
+    year = f"(substr({ident}, 1, 4))::int"
+    month = f"(substr({ident}, 6, 2))::int"
+    day = f"(substr({ident}, 9, 2))::int"
+    days_in_month = (
+        f"(case"
+        f" when {month} in (1, 3, 5, 7, 8, 10, 12) then 31"
+        f" when {month} in (4, 6, 9, 11) then 30"
+        # ``mod()``, never the ``%`` operator: this SQL is executed with
+        # ``%s`` placeholders, and psycopg parses a bare ``%`` as the start of
+        # a placeholder ("incomplete placeholder").
+        f" when mod({year}, 400) = 0"
+        f" or (mod({year}, 4) = 0 and mod({year}, 100) <> 0) then 29"
+        f" else 28 end)"
+    )
+    valid = f"({year} >= 1 and {day} <= {days_in_month})"
+    return (
+        f"(case when {ident} ~ '{_TS_RE}' then"
+        f" (case when {valid} then"
+        f" floor(extract(epoch from ({ident})::timestamptz))"
+        f" else null end)"
+        f" when {ident} ~ '{_NUM_RE}' then ({ident})::numeric"
+        f" else null end)"
+    )
+
+
 def _pg_order_expr(column: str, pg_type: str | None, *, temporal: bool) -> str | None:
     """An ordering expression that cannot raise on a value of the wrong shape.
 
     A numeric column is ordered directly. A *temporal* column Postgres holds as
     text is ordered through a regex-guarded expression: an ISO timestamp becomes
-    an epoch, a decimal string becomes a number, and anything else becomes NULL
-    (which sorts last under the explicit ``NULLS FIRST/LAST`` in every query)
-    instead of raising a cast error. Identity columns (a text primary key used
-    as a tiebreak) are ordered as text.
+    whole epoch seconds, a decimal string becomes a number, and anything else
+    becomes NULL (which sorts last under the explicit ``NULLS FIRST/LAST`` in
+    every query) instead of raising a cast error. Identity columns (a text
+    primary key used as a tiebreak) are ordered as text under ``collate "C"``:
+    SQLite's ``cast(id as text)`` uses byte order, while a Postgres column
+    without an explicit collation follows the *database* collation (under
+    ``en_US.UTF-8`` that sorts ``run_a, run-b, Run-c`` where SQLite gives
+    ``Run-c, run-b, run_a``), which would turn a whole-second tie into a
+    spurious parity divergence.
     """
     if pg_type is None:
         return None
@@ -357,12 +420,9 @@ def _pg_order_expr(column: str, pg_type: str | None, *, temporal: bool) -> str |
     if pg_type in _NUMERIC_TYPES:
         return ident
     if temporal and pg_type in pg_mirror._TEXT_TYPES:
-        return (
-            f"(case when {ident} ~ '{_TS_RE}' "
-            f"then extract(epoch from ({ident})::timestamptz) "
-            f"when {ident} ~ '{_NUM_RE}' then ({ident})::numeric "
-            f"else null end)"
-        )
+        return _pg_text_timestamp_expr(ident)
+    if pg_type in pg_mirror._TEXT_TYPES:
+        return f'{ident} collate "C"'
     return ident
 
 
@@ -378,6 +438,17 @@ class PostgresRunHistory:
     def __init__(self, conn, home_id) -> None:
         self._conn = conn
         self._home_id = home_id
+
+    def close(self) -> None:
+        """Close the Postgres connection (closing twice is harmless)."""
+        self._conn.close()
+
+    def __enter__(self) -> "PostgresRunHistory":
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self.close()
+        return False
 
     def _readonly(self, fn):
         conn = self._conn
@@ -559,9 +630,29 @@ def _by_pk(rows: list[dict], pk_column: str) -> dict:
     return keyed
 
 
+def _report_schema_difference(
+    table: str, column: str, side: str, seen: set, divergences: list,
+) -> None:
+    """Record a one-sided column once per table per invocation.
+
+    A column missing on one side is a property of the *table*, not of each
+    row, so reporting it per row turns one schema drift into N lines and buries
+    any cell difference. ``seen`` carries the ``(table, column, side)`` keys
+    across every run compared in one invocation.
+    """
+    key = (table, column, side)
+    if key in seen:
+        return
+    seen.add(key)
+    divergences.append(
+        f"{table}: schema difference - column {column} present "
+        f"in {side} only"
+    )
+
+
 def _compare_pair(
     table: str, pk, left: dict | None, right: dict | None,
-    divergences: list, budget: list[int],
+    divergences: list, budget: list[int], schema_seen: set,
 ) -> None:
     left = left or {}
     right = right or {}
@@ -569,10 +660,8 @@ def _compare_pair(
         if column in _INTERNAL_COLUMNS:
             continue
         if column not in right:
-            divergences.append(
-                f"{table}: schema difference - column {column} present "
-                f"in sqlite only (pk {pk})"
-            )
+            _report_schema_difference(
+                table, column, "sqlite", schema_seen, divergences)
         elif _normalise_value(value) != _normalise_value(right[column]):
             if budget[0] > 0:
                 budget[0] -= 1
@@ -581,19 +670,17 @@ def _compare_pair(
                     f"sqlite={_format_value(value)} "
                     f"postgres={_format_value(right[column])}"
                 )
-    for column, value in right.items():
+    for column in right:
         if column in _INTERNAL_COLUMNS or column in left:
             continue
-        divergences.append(
-            f"{table}: schema difference - column {column} present "
-            f"in postgres only (pk {pk})"
-        )
+        _report_schema_difference(
+            table, column, "postgres", schema_seen, divergences)
 
 
 def _compare_collection(
     table: str, pk_column: str, run_id: str,
     left_rows: list[dict], right_rows: list[dict],
-    divergences: list, budget: list[int],
+    divergences: list, budget: list[int], schema_seen: set,
 ) -> None:
     if len(left_rows) != len(right_rows):
         divergences.append(
@@ -610,26 +697,36 @@ def _compare_collection(
             divergences.append(f"{table}: row {key} extra in postgres (run {run_id})")
     for key, row in left.items():
         if key in right:
-            _compare_pair(table, key, row, right[key], divergences, budget)
+            _compare_pair(
+                table, key, row, right[key], divergences, budget, schema_seen)
 
 
 def _compare_run(
     sqlite_store, postgres_store, run_id: str,
-    divergences: list, budget: list[int],
-) -> None:
+    divergences: list, budget: list[int], schema_seen: set,
+) -> bool:
+    """Compare one run; return ``True`` when Postgres lacks the run row itself.
+
+    The caller excludes a missing run from the ordered id lists, so one absent
+    row is reported once (``missing from the postgres mirror``) instead of
+    again as an order difference at its position.
+    """
     sqlite_run = sqlite_store.get_run(run_id)
     postgres_run = postgres_store.get_run(run_id)
-    if postgres_run is None:
+    missing = postgres_run is None
+    if missing:
         divergences.append(f"run {run_id}: missing from the postgres mirror")
     else:
         _compare_pair(
-            "task_runs", run_id, sqlite_run, postgres_run, divergences, budget)
+            "task_runs", run_id, sqlite_run, postgres_run,
+            divergences, budget, schema_seen)
 
     for table, method, pk_column in _CHILD_COLLECTIONS:
         left_rows = getattr(sqlite_store, method)(run_id)
         right_rows = getattr(postgres_store, method)(run_id)
         _compare_collection(
-            table, pk_column, run_id, left_rows, right_rows, divergences, budget)
+            table, pk_column, run_id, left_rows, right_rows,
+            divergences, budget, schema_seen)
 
     left_cost = sqlite_store.run_cost(run_id)
     right_cost = postgres_store.run_cost(run_id)
@@ -650,6 +747,44 @@ def _compare_run(
             f"run_cost.{run_id}: sqlite={_format_value(left_cost)} "
             f"postgres={_format_value(right_cost)}"
         )
+    return missing
+
+
+def _is_pending(
+    run: dict, key, watermark, sent_tokens: dict,
+) -> bool:
+    """The mirror's own pending rule for one SQLite run.
+
+    A run is pending when its normalized ``updated_at`` key is strictly newer
+    than the ``task_runs`` watermark, **or** equal to it and its primary-key
+    token is absent from that table's ``sent_at_watermark`` map. The second
+    clause is what the mirror uses to pick up a row updated in the same second
+    as the watermark: a token it has already recorded was sent, one it has not
+    was not.
+    """
+    if watermark is None or key is None:
+        return False
+    if key > watermark:
+        return True
+    if key < watermark:
+        return False
+    token = pg_mirror._key_token((run.get("id"),))
+    return token not in sent_tokens
+
+
+def _run_order(rows: list, pending_ids: set) -> list[str]:
+    """The run ids in adapter order, pending runs removed."""
+    order: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        run_id = row.get("id")
+        if run_id is None:
+            continue
+        text = str(run_id)
+        if text not in pending_ids:
+            order.append(text)
+    return order
 
 
 def compare_stores(
@@ -661,30 +796,59 @@ def compare_stores(
     target: str,
     keys: dict | None = None,
     watermark=None,
+    sent: dict | None = None,
 ) -> dict:
     """Compare every port method for ``sqlite_runs`` on both adapters.
 
-    ``keys`` maps a run id to its normalized ``updated_at`` key; a run whose key
-    is strictly newer than ``watermark`` is reported as *pending* (not yet
-    mirrored) and is not a divergence. The returned ``empty_mirror`` flag is
+    ``keys`` maps a run id to its normalized ``updated_at`` key; ``sent`` is the
+    ``task_runs`` ``sent_at_watermark`` token map of the mirror state. A run
+    whose key is strictly newer than ``watermark`` — or equal to it with an
+    unsent primary-key token — is *pending* (not yet mirrored) and is excluded
+    from both the per-run comparison and the ordered id lists. ``list_runs`` is
+    itself compared: the two ordered id lists must agree, and the first
+    position that differs is a divergence. The returned ``empty_mirror`` flag is
     internal to the CLI's exit-code choice and is popped before printing.
     """
     keys = keys or {}
-    empty_mirror = not postgres_store.list_runs(limit=1) and bool(sqlite_runs)
+    sent_tokens = sent or {}
     divergences: list[str] = []
     pending: list[dict] = []
     budget = [MAX_CELL_DIFFS]
+    schema_seen: set = set()
+    missing_ids: set[str] = set()
 
     for run in sqlite_runs:
         run_id = run.get("id")
         if run_id is None:
             continue
-        if watermark is not None:
-            key = keys.get(str(run_id))
-            if key is not None and key > watermark:
-                pending.append({"run_id": run_id, "updated_at_key": key})
-                continue
-        _compare_run(sqlite_store, postgres_store, run_id, divergences, budget)
+        key = keys.get(str(run_id))
+        if _is_pending(run, key, watermark, sent_tokens):
+            pending.append({"run_id": run_id, "updated_at_key": key})
+            continue
+        if _compare_run(
+            sqlite_store, postgres_store, run_id, divergences, budget, schema_seen
+        ):
+            missing_ids.add(str(run_id))
+
+    pending_ids = {str(item["run_id"]) for item in pending}
+    # A run absent from the mirror is already reported as missing, and it is
+    # absent from the Postgres order by definition; dropping it from both lists
+    # keeps that one fault from also surfacing as an order difference.
+    absent_ids = pending_ids | missing_ids
+    postgres_runs = postgres_store.list_runs(limit=len(sqlite_runs))
+    sqlite_order = _run_order(sqlite_runs, absent_ids)
+    postgres_order = _run_order(postgres_runs, absent_ids)
+    for index, (left_id, right_id) in enumerate(
+        zip(sqlite_order, postgres_order)
+    ):
+        if left_id != right_id:
+            divergences.append(
+                f"list_runs: order differs at position {index}: "
+                f"sqlite={left_id} postgres={right_id}"
+            )
+            break
+
+    empty_mirror = not postgres_runs and bool(sqlite_runs)
 
     return {
         "home_id": home_id,
