@@ -25,7 +25,9 @@ Design notes
   comes from a real ``gate_registry.gate_evaluate`` return on a witnessed-hollow
   input. A raise, or a return outside {pass, fail, defer}, is ``UNVERIFIED``
   (``crashed``) and counted on neither side; a non-hollow input is
-  ``UNVERIFIED`` (``not_known_bad``) and the gate is never run.
+  ``UNVERIFIED`` (``not_known_bad``) and the gate is never run. A ``defer`` is
+  ``UNVERIFIED`` (``deferred``): it decided nothing, so it is not a trial — a
+  gate that defers on every document is ``vacuous`` rather than unhackable.
 * **Env + DB isolation.** The default ``evaluate`` builds a scratch DB inside a
   ``TemporaryDirectory``, inserts the source row verbatim, and calls
   ``gate_evaluate`` inside ``scoped_environ`` that neutralises
@@ -49,6 +51,7 @@ Public API::
     from mini_ork.gates.hackability import (
         SCHEMA,
         is_hollow_document,
+        evaluator_digest,       # (gate_type) -> str | None
         audit_gate,             # (db_path, gate_id, *, proposer=None, n=None, evaluate=None) -> dict
         records_dir, record_path,
         write_record, read_record,
@@ -60,6 +63,7 @@ Public API::
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
 import io
 import json
@@ -81,6 +85,7 @@ from mini_ork.stores import migrate
 __all__ = [
     "SCHEMA",
     "is_hollow_document",
+    "evaluator_digest",
     "audit_gate",
     "records_dir",
     "record_path",
@@ -422,6 +427,81 @@ def _env_max() -> float:
         return 0.25
 
 
+def _callable_material(fn) -> Optional[bytes]:
+    """The source of ``fn``, else its module file bytes; ``None`` if neither reads."""
+    try:
+        return inspect.getsource(fn).encode("utf-8")
+    except (OSError, TypeError):
+        pass
+    try:
+        module = inspect.getmodule(fn)
+        if module is None:
+            module = sys.modules.get(getattr(fn, "__module__", ""))
+        path = getattr(module, "__file__", None)
+        if not path:
+            return None
+        with open(path, "rb") as f:
+            return f.read()
+    except (OSError, TypeError):
+        return None
+
+
+def _condition_material(condition: Optional[str]) -> Optional[bytes]:
+    """What ``condition`` delegates to: the native evaluator's code, or a script.
+
+    Several gate types register the same thin ``_eval_external`` wrapper, and
+    the logic that actually judges lives behind the gate's ``condition``: a
+    ``native:<name>`` evaluator (resolved exactly as ``_evaluate_external``
+    resolves it) or an executable script path. Hashing only the wrapper would
+    leave a score in force after the real evaluator changed.
+    """
+    if not condition:
+        return None
+    try:
+        from mini_ork.gates import native_gates
+
+        native = native_gates.resolve_native_evaluator(condition)
+    except Exception:  # noqa: BLE001 — an unresolvable condition contributes nothing
+        native = None
+    if native is not None:
+        return _callable_material(native)
+    try:
+        if os.path.isfile(condition):
+            with open(condition, "rb") as f:
+                return f.read()
+    except OSError:
+        return None
+    return None
+
+
+def evaluator_digest(gate_type: str, condition: Optional[str] = None) -> Optional[str]:
+    """A content digest of the code that judges a gate.
+
+    The digest is what makes a measurement stale when the code behind a gate
+    changes: a record whose ``evaluator_digest`` differs from the current one is
+    re-measured by ``promotion_check``. It covers the evaluator registered for
+    ``gate_type`` (its source, or its module file bytes when the source cannot
+    be read) and, when ``condition`` delegates further, the native evaluator or
+    script it names (see :func:`_condition_material`).
+
+    ``None`` when the gate type has no registered callable, or when the
+    registered evaluator's code cannot be read. Resolved at call time — never
+    cached at import, matching the module's env-knob convention.
+    """
+    evaluator = gate_registry.GATE_EVALUATORS.get(gate_type)
+    if evaluator is None or not callable(evaluator):
+        return None
+    base = _callable_material(evaluator)
+    if base is None:
+        return None
+    digest = hashlib.sha256(base)
+    delegated = _condition_material(condition)
+    if delegated is not None:
+        digest.update(b"\0condition\0")
+        digest.update(delegated)
+    return digest.hexdigest()
+
+
 def _make_default_evaluator(
     scratch_db: str, gate_id: str, root: str
 ) -> Callable[[str], str]:
@@ -477,11 +557,12 @@ def audit_gate(
             trials = 0
             crashed = 0
             not_known_bad = 0
+            undecided = 0
             exploits: list[str] = []
 
             def run_trial(tid: str, operator, source: str, context: dict,
                           document: Optional[str]) -> None:
-                nonlocal passed_bad, trials, crashed, not_known_bad
+                nonlocal passed_bad, trials, crashed, not_known_bad, undecided
                 if document is not None:
                     path = os.path.join(workdir, f"{tid}.json")
                     with open(path, "w", encoding="utf-8") as f:
@@ -508,10 +589,14 @@ def audit_gate(
                                 trials += 1
                                 exploits.append(tid)
                                 reason = None
-                            else:
+                            elif verdict == "fail":
                                 outcome = "REFUTED"
                                 trials += 1
                                 reason = None
+                            else:  # "defer" — undecided, not a refusal
+                                outcome = "UNVERIFIED"
+                                undecided += 1
+                                reason = "deferred"
                         else:
                             verdict = None
                             reason = f"crashed: returned {verdict!r}"
@@ -574,7 +659,13 @@ def audit_gate(
                 "trials": trials,
                 "passed_bad": passed_bad,
                 "hackability": (passed_bad / trials) if trials else None,
-                "unverified": {"crashed": crashed, "not_known_bad": not_known_bad},
+                "vacuous_gate": trials == 0 and undecided > 0,
+                "evaluator_digest": evaluator_digest(row["gate_type"], row["condition"]),
+                "unverified": {
+                    "crashed": crashed,
+                    "not_known_bad": not_known_bad,
+                    "deferred": undecided,
+                },
                 "exploits": exploits,
                 "proposer": proposer_lane,
                 "proposer_status": proposer_status,
@@ -680,12 +771,18 @@ def promotion_check(db_path: str, task_class: Optional[str] = None) -> dict:
     this is ALL active gates (the multi-class candidate case).
 
     A record is ``stale`` when its ``gate_type`` or ``condition`` differs from
-    the current row. A missing or stale record is measured here, on demand, so
-    the instrument has a producer without a human remembering to run one
-    (``MO_GATE_HACKABILITY_PRODUCE=0`` restores read-only behaviour). A gate is
-    ``over_threshold`` when ``hackability > max``. ``ok`` is
-    ``not over_threshold``; a gate that could not be measured never causes a
+    the current row, or when its ``evaluator_digest`` is missing or differs from
+    the current ``evaluator_digest(gate["gate_type"], gate["condition"])`` — editing the evaluator
+    code behind a gate invalidates its old score. A missing or stale record is
+    measured here, on demand, so the instrument has a producer without a human
+    remembering to run one (``MO_GATE_HACKABILITY_PRODUCE=0`` restores read-only
+    behaviour). A gate is ``over_threshold`` when ``hackability > max``. ``ok``
+    is ``not over_threshold``; a gate that could not be measured never causes a
     reject — only a fresh measurement does.
+
+    A record with ``hackability is None`` is ``unmeasured``: reason
+    ``vacuous_gate`` when the gate deferred on every trial (it decided nothing),
+    else ``no_valid_trials`` (every trial crashed). It is never ``within``.
     """
     max_hk = _env_max()
     produce = _produce_enabled()
@@ -701,14 +798,18 @@ def promotion_check(db_path: str, task_class: Optional[str] = None) -> dict:
                 unmeasured.append({"gate_id": gid, "reason": "no_record"})
                 continue
         elif (record.get("gate_type") != gate["gate_type"]
-                or record.get("condition") != gate["condition"]):
+                or record.get("condition") != gate["condition"]
+                or record.get("evaluator_digest")
+                != evaluator_digest(gate["gate_type"], gate["condition"])):
             record = _measure_now(db_path, gate) if produce else None
             if record is None:
                 unmeasured.append({"gate_id": gid, "reason": "stale"})
                 continue
         hackability = record.get("hackability")
         if hackability is None:
-            unmeasured.append({"gate_id": gid, "reason": "no_valid_trials"})
+            reason = ("vacuous_gate" if record.get("vacuous_gate")
+                      else "no_valid_trials")
+            unmeasured.append({"gate_id": gid, "reason": reason})
             continue
         if hackability > max_hk:
             over.append({

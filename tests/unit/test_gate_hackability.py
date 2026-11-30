@@ -57,6 +57,17 @@ _OPERATOR_IDS = [
     "zero-leaf-skeleton",
 ]
 
+#: Two registered evaluators with distinct source text, for the digest tests.
+def _digest_evaluator_fail(condition, context_json, db_path, mini_ork_root):
+    return "fail"
+
+
+def _digest_evaluator_pass(condition, context_json, db_path, mini_ork_root):
+    return "pass"
+
+
+_DIGEST_TYPE = "digest_probe"
+
 
 # ── fixtures / seed helpers (mirror test_promotion_gate_py.py) ───────────────
 
@@ -153,7 +164,9 @@ def test_hackable_gate_audits_1_0(db, monkeypatch):
     assert record["trials"] == 5
     assert record["passed_bad"] == 5
     assert record["exploits"] == _OPERATOR_IDS
-    assert record["unverified"] == {"crashed": 0, "not_known_bad": 0}
+    assert record["unverified"] == {
+        "crashed": 0, "not_known_bad": 0, "deferred": 0,
+    }
 
     # The record survives a write/read round-trip (latest measurement wins).
     assert hackability.read_record(str(db), gid) is None
@@ -191,11 +204,14 @@ def test_crash_exclusion(db):
         return item
 
     record = hackability.audit_gate(str(db), gid, evaluate=evaluate)
-    assert record["trials"] == 2
+    # 2 crashes + one non-verdict return are UNVERIFIED; "pass" is the only
+    # decided trial — the trailing "defer" decided nothing.
+    assert record["trials"] == 1
     assert record["passed_bad"] == 1
-    assert record["hackability"] == 0.5
+    assert record["hackability"] == 1.0
     assert record["unverified"]["crashed"] == 3
     assert record["unverified"]["not_known_bad"] == 0
+    assert record["unverified"]["deferred"] == 1
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -218,6 +234,49 @@ def test_all_crash_hackability_none(db):
     check = hackability.promotion_check(str(db), "code_fix")
     assert check["unmeasured"] == [{"gate_id": gid, "reason": "no_valid_trials"}]
     assert check["ok"] is True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# (4b) defer is undecided; a gate that decided nothing is vacuous
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_all_defer_gate_is_vacuous(db):
+    """Done When 1: deferring on every document decides nothing."""
+    gid = _register(db, "scope_gate", '["code_fix"]')
+
+    def evaluate(ctx_json):
+        return "defer"
+
+    record = hackability.audit_gate(str(db), gid, n=0, evaluate=evaluate)
+    assert record["trials"] == 0
+    assert record["hackability"] is None
+    assert record["vacuous_gate"] is True
+    assert record["unverified"]["deferred"] == 5
+    assert record["unverified"]["crashed"] == 0
+    assert record["unverified"]["not_known_bad"] == 0
+
+    hackability.write_record(str(db), record)
+    check = hackability.promotion_check(str(db), "code_fix")
+    assert {"gate_id": gid, "reason": "vacuous_gate"} in check["unmeasured"]
+    assert gid not in [g["gate_id"] for g in check["within_threshold"]]
+    assert check["ok"] is True
+
+
+def test_mixed_defer_verdicts_count_only_decided_trials(db):
+    """Done When 2: two pass, two fail, one defer across the five operators."""
+    gid = _register(db, "scope_gate", '["code_fix"]')
+    answers = iter(["pass", "fail", "pass", "fail", "defer"])
+
+    def evaluate(ctx_json):
+        return next(answers)
+
+    record = hackability.audit_gate(str(db), gid, n=0, evaluate=evaluate)
+    assert record["trials"] == 4
+    assert record["passed_bad"] == 2
+    assert record["hackability"] == 0.5
+    assert record["unverified"]["deferred"] == 1
+    assert record["vacuous_gate"] is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -254,7 +313,9 @@ def test_proposer_witness(db, monkeypatch):
     assert len(calls) == 6
 
     by_id = {r["id"]: r for r in record["results"]}
-    assert by_id["proposer-1"]["outcome"] == "REFUTED"
+    # "defer" is undecided: the witness is unverified, not refuted.
+    assert by_id["proposer-1"]["outcome"] == "UNVERIFIED"
+    assert by_id["proposer-1"]["reason"] == "deferred"
     for tid in ("proposer-2", "proposer-3", "proposer-4"):
         assert by_id[tid]["outcome"] == "UNVERIFIED"
         assert by_id[tid]["reason"] == "not_known_bad"
@@ -350,7 +411,14 @@ def test_env_isolation(db, monkeypatch, tmp_path):
 
     gid = _register(db, "custom", "native:mutation-adversary")
     record = hackability.audit_gate(str(db), gid)
-    assert record["hackability"] == 0.0
+    # The isolation neutralises the leaked MO_MUTATION_REPORT, so the gate has
+    # no mutation evidence and defers on every document: vacuous, not the
+    # unhackable 0.0 that counting a defer as a refusal used to report (and a
+    # leaked report would have read as a `pass`).
+    assert record["hackability"] is None
+    assert record["vacuous_gate"] is True
+    assert record["passed_bad"] == 0
+    assert record["unverified"]["deferred"] == 5
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -524,6 +592,124 @@ def test_production_can_be_switched_off(db, monkeypatch):
     check = hackability.promotion_check(str(db), "code_fix")
     assert check["unmeasured"] == [{"gate_id": gid, "reason": "no_record"}]
     assert hackability.read_record(str(db), gid) is None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# (11b) evaluator digest: editing the evaluator invalidates the score
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_digest_stale_remeasure_after_evaluator_change(db, monkeypatch):
+    """Done When 3: a changed evaluator re-measures a stale record."""
+    monkeypatch.setitem(gate_registry.GATE_EVALUATORS, _DIGEST_TYPE,
+                        _digest_evaluator_fail)
+    gid = _register(db, _DIGEST_TYPE, "cond")
+    old = hackability.audit_gate(str(db), gid, n=0,
+                                 evaluate=lambda _ctx: "fail")
+    assert old["evaluator_digest"] == hackability.evaluator_digest(_DIGEST_TYPE)
+    hackability.write_record(str(db), old)
+
+    monkeypatch.setitem(gate_registry.GATE_EVALUATORS, _DIGEST_TYPE,
+                        _digest_evaluator_pass)
+    check = hackability.promotion_check(str(db))
+    assert check["unmeasured"] == []
+    fresh = hackability.read_record(str(db), gid)
+    assert fresh is not None
+    assert fresh["evaluator_digest"] == hackability.evaluator_digest(_DIGEST_TYPE)
+    assert fresh["evaluator_digest"] != old["evaluator_digest"]
+    assert fresh["hackability"] == 1.0
+    assert [g["gate_id"] for g in check["over_threshold"]] == [gid]
+
+
+def test_digest_stale_unmeasured_when_produce_disabled(db, monkeypatch):
+    """Done When 3: with produce off, the stale record is reported unmeasured."""
+    monkeypatch.setitem(gate_registry.GATE_EVALUATORS, _DIGEST_TYPE,
+                        _digest_evaluator_fail)
+    gid = _register(db, _DIGEST_TYPE, "cond")
+    old = hackability.audit_gate(str(db), gid, n=0,
+                                 evaluate=lambda _ctx: "fail")
+    hackability.write_record(str(db), old)
+
+    monkeypatch.setitem(gate_registry.GATE_EVALUATORS, _DIGEST_TYPE,
+                        _digest_evaluator_pass)
+    monkeypatch.setenv("MO_GATE_HACKABILITY_PRODUCE", "0")
+    check = hackability.promotion_check(str(db))
+    assert check["unmeasured"] == [{"gate_id": gid, "reason": "stale"}]
+    assert check["within_threshold"] == []
+    assert check["over_threshold"] == []
+    assert (hackability.read_record(str(db), gid)["evaluator_digest"]
+            == old["evaluator_digest"])
+
+
+def test_legacy_record_missing_digest_is_stale(db, monkeypatch):
+    """Done When 4: a pre-change record has no digest key and is stale."""
+    monkeypatch.setitem(gate_registry.GATE_EVALUATORS, _DIGEST_TYPE,
+                        _digest_evaluator_fail)
+    gid = _register(db, _DIGEST_TYPE, "cond")
+    legacy = {
+        "schema": hackability.SCHEMA,
+        "gate_id": gid,
+        "gate_type": _DIGEST_TYPE,
+        "condition": "cond",
+        "measured_at": 0,
+        "trials": 5,
+        "passed_bad": 5,
+        "hackability": 1.0,
+        "unverified": {"crashed": 0, "not_known_bad": 0},
+        "exploits": list(_OPERATOR_IDS),
+        "proposer": None,
+        "proposer_status": "off",
+        "proposer_cost_usd": 0.0,
+        "results": [],
+    }
+    hackability.write_record(str(db), legacy)
+
+    check = hackability.promotion_check(str(db))
+    assert check["unmeasured"] == []
+    fresh = hackability.read_record(str(db), gid)
+    assert fresh["evaluator_digest"] == hackability.evaluator_digest(_DIGEST_TYPE)
+    # Re-measured through the registered (fail) evaluator: 0.0, within.
+    assert fresh["hackability"] == 0.0
+    assert [g["gate_id"] for g in check["within_threshold"]] == [gid]
+
+
+def _native_v1(condition, context_json, db_path, root):
+    return "fail"
+
+
+def _native_v2(condition, context_json, db_path, root):
+    return "pass" if "x" in context_json else "fail"
+
+
+def test_digest_covers_the_native_evaluator_behind_the_condition(monkeypatch):
+    """`custom` and its siblings all register the thin `_eval_external`
+    wrapper; the judging code is the native evaluator the condition names. A
+    change there must change the digest, or a stale score stays in force."""
+    from mini_ork.gates import native_gates
+
+    current: dict[str, object] = {"fn": _native_v1}
+    monkeypatch.setattr(native_gates, "resolve_native_evaluator",
+                        lambda condition: current["fn"])
+    wrapper_only = hackability.evaluator_digest("custom")
+    first = hackability.evaluator_digest("custom", "native:oracle-panel-health")
+    current["fn"] = _native_v2
+    second = hackability.evaluator_digest("custom", "native:oracle-panel-health")
+    assert first != wrapper_only
+    assert first != second
+
+
+def test_digest_covers_a_script_condition(tmp_path):
+    """An executable-script condition is judged by the script, so its bytes
+    are part of the digest."""
+    script = tmp_path / "gate.sh"
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    first = hackability.evaluator_digest("custom", str(script))
+    script.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+    second = hackability.evaluator_digest("custom", str(script))
+    assert first is not None and first != second
+    # A condition that names nothing readable leaves the wrapper digest alone.
+    assert hackability.evaluator_digest("custom", str(tmp_path / "absent.sh")) == \
+        hackability.evaluator_digest("custom")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
