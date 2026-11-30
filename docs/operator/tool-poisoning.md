@@ -125,8 +125,10 @@ mini-ork mcp scan pets --json
 
 ### `type: a2a` nodes
 
-Before the node sends its message it scans the fetched Agent Card's `name`,
-`description`, and every skill's `name`, `description`, `tags` and `examples`.
+Before the node sends its message it scans the **whole card**: every string
+value and every key at any depth, not a fixed list of fields. Text merged under
+a name the card format does not define is still seen, so a poisoner cannot
+smuggle an instruction past the scan by hiding it in an unexpected field.
 A `block` verdict fails the node with `agent card failed the poisoning scan`
 and writes the findings into `a2a-<node>.json`; a `warn` verdict proceeds and
 records them there. The card is scanned *before* anything is sent.
@@ -166,6 +168,18 @@ that says `tier: simple` (or with `--config none`) exits `2` **before spawning
 the server**, so a run can never silently downgrade from the tier the
 dispatcher chose. `--config none` is the explicit "no config file" simple-tier
 mode.
+
+**URL (http/sse) servers.** The relay speaks stdio, so a URL server cannot be
+wrapped directly. In the **simple** tier it is left unwrapped and the guard log
+gets one line saying the runtime guard does not cover that server's transport —
+start simple and accept that a URL server is not relayed. In the **secure**
+tier the entry becomes the same interpreter wrapper — `sys.executable` with
+`-I -c <bootstrap>` and the server name, the bootstrap inserting the package
+parent at `sys.path[0]` and calling `mini_ork.cli.mcp_cmd.proxy_server(NAME)` —
+wrapped by the guard; it is never left unguarded and never needs `bin/`. When
+the bridge cannot resolve that name from the registry, the entry becomes a
+no-op `echo` stub naming the reason rather than a bridge that would fail at
+spawn.
 
 ### Which responses are scanned
 
@@ -241,15 +255,6 @@ Each scan appends one JSON line to `--log`:
 A poisoned list is never logged `clean`: every scan that found something logs
 its real verdict, including the dropped names for the simple tier. A log write
 error is reported on stderr and never stops the relay.
-
-**URL (http/sse) servers.** The relay speaks stdio, so a URL server cannot be
-wrapped directly. In the **simple** tier it is left unwrapped and the guard log
-gets one line saying the runtime guard does not cover that server's transport —
-start simple and accept that a URL server is not relayed. In the **secure**
-tier the entry becomes the stdio bridge `mini-ork mcp proxy NAME`, wrapped by
-the guard; it is never left unguarded. When the bridge cannot resolve that name
-from the registry, the entry becomes a no-op `echo` stub naming the reason
-rather than a bridge that would fail at spawn.
 
 **Sandbox copy.** Under an isolated dispatch the node reads
 `.mcp-config.sandbox.json`, whose entries are translated through the run's
@@ -336,7 +341,7 @@ never discover it was ignored. The file sits in the same home
 
 ## Deterministic by design
 
-The guard is seven regular-expression and character-class rules over the text
+The guard is eight regular-expression and character-class rules over the text
 mini-ork already has. It is not a classifier and it does not ask a model, so:
 
 - it runs in milliseconds, before any network call;

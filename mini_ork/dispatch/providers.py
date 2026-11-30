@@ -1890,21 +1890,6 @@ def _runtime_guard_log_path(run_dir: Path) -> str:
     return str(Path(run_dir) / "mcp-guard.jsonl")
 
 
-def _engine_bin() -> str:
-    """The engine's own ``bin/mini-ork``, found from the installed package.
-
-    Resolved from ``mini_ork.__file__`` rather than cwd so a node spawned from
-    any working directory gets a runnable wrapper. Kept for the secure-tier
-    URL bridge, whose inner command really is the engine CLI; granted stdio
-    servers use the interpreter wrapper below and never need ``bin/``.
-    """
-    import mini_ork as _mini_ork
-
-    return str(
-        Path(_mini_ork.__file__).resolve().parents[1] / "bin" / "mini-ork"
-    )
-
-
 def _package_parent() -> str:
     """The directory that *contains* the ``mini_ork`` package.
 
@@ -1929,6 +1914,24 @@ def _guard_bootstrap() -> str:
         f"sys.path.insert(0, {_package_parent()!r}); "
         "from mini_ork.dispatch.mcp_guard import main; "
         "sys.exit(main(sys.argv[1:]))"
+    )
+
+
+def _proxy_bootstrap(name: str) -> str:
+    """The ``-c`` program that starts the URL bridge inside the interpreter.
+
+    The bridge is ``mini-ork mcp proxy NAME`` in process form. Like the relay
+    bootstrap it inserts the package parent explicitly, so a pip-installed
+    wheel with no ``bin/`` still starts. The name is embedded so the program is
+    runnable on its own, and also accepted as ``argv[1]`` because the written
+    inner command appends it.
+    """
+    return (
+        "import sys; "
+        f"sys.path.insert(0, {_package_parent()!r}); "
+        "from mini_ork.cli.mcp_cmd import proxy_server; "
+        "sys.exit(proxy_server("
+        f"sys.argv[1] if len(sys.argv) > 1 else {name!r}))"
     )
 
 
@@ -2028,11 +2031,11 @@ def _apply_runtime_guard(
     STDIO entries become ``mini-ork mcp guard ... -- <server>``. The ``echo``
     no-op stubs are left alone. URL servers cannot be wrapped directly: the
     simple tier leaves them unwrapped and records that the guard does not
-    cover their transport, while the secure tier bridges them through
-    ``mini-ork mcp proxy NAME`` and wraps *that*, so a URL server is never the
-    unguarded exception in a secure deployment. When the bridge cannot resolve
-    the same entry the server becomes a named no-op stub rather than an
-    unguarded one.
+    cover their transport, while the secure tier bridges them through a
+    ``mini_ork.cli.mcp_cmd.proxy_server(NAME)`` interpreter wrapper and wraps
+    *that*, so a URL server is never the unguarded exception in a secure
+    deployment. When the bridge cannot resolve the same entry the server
+    becomes a named no-op stub rather than an unguarded one.
     """
     tier = str(getattr(guard, "tier", "simple"))
     environment = env if env is not None else os.environ
@@ -2051,8 +2054,8 @@ def _apply_runtime_guard(
                 if _proxy_can_resolve(name, environment):
                     rewritten[name] = _wrap_stdio_with_runtime_guard(
                         name,
-                        {"command": _engine_bin(),
-                         "args": ["mcp", "proxy", name]},
+                        {"command": sys.executable,
+                         "args": ["-I", "-c", _proxy_bootstrap(name), name]},
                         run_dir,
                         tier=tier,
                         config_arg=config_arg,
@@ -2119,6 +2122,23 @@ def _guarded_args(cfg: Mapping[str, object]) -> list[object] | None:
     if index + 1 < len(args):
         return args[index + 1:]
     return None
+
+
+def _is_url_bridge(cfg: object) -> bool:
+    """Whether ``cfg`` is the secure-tier URL bridge wrapper.
+
+    The bridge's inner command is ``sys.executable -I -c <bootstrap> NAME``,
+    where the bootstrap imports ``proxy_server``. Recognition keys on that
+    shape rather than on ``mcp proxy`` at a fixed index, so the old CLI form is
+    gone and a stdio wrapper around an ordinary Python server is not mistaken
+    for a URL bridge.
+    """
+    if not isinstance(cfg, Mapping):
+        return False
+    inner = _guarded_args(cfg)
+    if not isinstance(inner, list) or len(inner) < 4:
+        return False
+    return list(inner[1:3]) == ["-I", "-c"] and "proxy_server" in str(inner[3])
 
 
 def _guarded_own_command(cfg: Mapping[str, object]) -> str:
@@ -2286,20 +2306,13 @@ def _write_node_mcp_config(
             sandbox_scoped: dict[str, object] = {}
             for name, cfg in scoped.items():
                 # A URL bridge (secure tier) is judged by server *name*, not
-                # by the inner engine command: the bridge's command is the
-                # engine's own binary, so a command-based keep rule would let
-                # every URL server through MO_SANDBOX_MCP_ALLOW's gate. A
-                # secure bridge is the wrapper around `mini-ork mcp proxy NAME`
-                # (its original url/type are not carried into the wrapped
-                # entry); a simple-tier URL entry is still the bare url dict.
-                bridge_inner = _guarded_args(cfg) if isinstance(cfg, dict) else None
-                is_url_bridge = (
-                    isinstance(bridge_inner, list)
-                    and len(bridge_inner) >= 3
-                    and str(bridge_inner[1]) == "mcp"
-                    and str(bridge_inner[2]) == "proxy"
-                )
-                if is_url_bridge or (
+                # by the inner engine command: a command-based keep rule would
+                # let every URL server through MO_SANDBOX_MCP_ALLOW's gate. A
+                # secure bridge is the interpreter wrapper around
+                # `proxy_server(NAME)` (its original url/type are not carried
+                # into the wrapped entry); a simple-tier URL entry is still
+                # the bare url dict.
+                if _is_url_bridge(cfg) or (
                     isinstance(cfg, dict) and (
                         cfg.get("url")
                         or str(cfg.get("type") or "").lower() in {"http", "sse"}

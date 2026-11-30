@@ -808,10 +808,14 @@ def test_a_secure_tier_url_server_is_bridged_and_wrapped(tmp_path, monkeypatch):
     assert args[:2] == ["-I", "-c"]
     index = args.index("--")
     inner = args[index + 1:]
-    # The wrapper fronts the engine's own stdio bridge; it is the proxy
-    # command, not the URL server, that the client spawns.
-    assert Path(inner[0]).resolve() == _engine_bin().resolve()
-    assert inner[1:] == ["mcp", "proxy", "web"]
+    # The wrapper fronts the engine's own stdio bridge, run through the
+    # interpreter (no bin/ path, which a pip install lacks): it is the proxy
+    # bootstrap, not the URL server, that the client spawns.
+    assert inner[0] == sys.executable
+    assert inner[1:3] == ["-I", "-c"]
+    assert "proxy_server" in inner[3]
+    assert inner[-1] == "web"
+    assert not any("bin/mini-ork" in part for part in inner)
 
 
 def test_a_secure_url_bridge_that_cannot_resolve_becomes_a_named_stub(

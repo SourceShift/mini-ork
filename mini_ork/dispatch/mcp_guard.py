@@ -150,13 +150,15 @@ def _surface_of(message: Mapping[str, Any]) -> str | None:
     result = message.get("result")
     if not isinstance(result, dict):
         return None
-    if isinstance(result.get("tools"), list):
+    # A list is the normal shape; a string is still scanned (without being
+    # rewritten), so a definition cannot dodge the scan by arriving as prose.
+    if isinstance(result.get("tools"), (list, str)):
         return "tools"
-    if isinstance(result.get("prompts"), list):
+    if isinstance(result.get("prompts"), (list, str)):
         return "prompts"
-    if isinstance(result.get("resources"), list):
+    if isinstance(result.get("resources"), (list, str)):
         return "resources"
-    if isinstance(result.get("resourceTemplates"), list):
+    if isinstance(result.get("resourceTemplates"), (list, str)):
         return "templates"
     if "instructions" in result or "serverInfo" in result:
         return "initialize"
@@ -536,8 +538,16 @@ class _Relay:
         self, message: dict[str, Any], consume: bool, continuation: bool
     ) -> dict[str, Any]:
         """Scan one ``tools/list`` result and return the message to relay."""
-        raw_tools = message["result"].get("tools") or []
+        result = message.get("result")
+        if not isinstance(result, dict):
+            return message
+        raw_tools = result.get("tools")
+        if not isinstance(raw_tools, list):
+            # A non-list ``tools`` value is never re-shaped: a string is still
+            # scanned, but the relayed message is exactly what the server sent.
+            return self._scan_non_list(message, "tools", raw_tools)
         tools = [tool for tool in raw_tools if isinstance(tool, dict)]
+        non_objects = len(raw_tools) - len(tools)
         findings = scan_mcp_tools(
             raw_tools, allowed_hosts=self.config.allowed_hosts
         )
@@ -589,13 +599,20 @@ class _Relay:
                     # previous one, so a rug pull closes at once.
                     self._allowed = names
         message["result"]["tools"] = kept
-        self._log_scan(findings, dropped)
+        self._log_scan(findings, dropped, dropped_non_objects=non_objects)
         return message
 
     def _scan_entries(self, message: dict[str, Any], key: str) -> object:
         """Scan a ``prompts`` / ``resources`` / ``resourceTemplates`` listing."""
-        raw_entries = message["result"].get(key) or []
+        result = message.get("result")
+        if not isinstance(result, dict):
+            return message
+        raw_entries = result.get(key)
+        if not isinstance(raw_entries, list):
+            # A non-list value is never re-shaped; a string is still scanned.
+            return self._scan_non_list(message, key, raw_entries)
         entries = [entry for entry in raw_entries if isinstance(entry, dict)]
+        non_objects = len(raw_entries) - len(entries)
         accepted = self._accepted()
         findings: list[Finding] = []
         blocked_flags: list[bool] = []
@@ -637,7 +654,42 @@ class _Relay:
             else:
                 kept.append(entry)
         message["result"][key] = kept
-        self._log_scan(findings, dropped)
+        self._log_scan(findings, dropped, dropped_non_objects=non_objects)
+        return message
+
+    def _scan_non_list(self, message: dict[str, Any], key: str, raw: object) -> object:
+        """Relay a non-list result value unchanged, scanning only a string.
+
+        ``tools`` / ``prompts`` / ``resources`` / ``resourceTemplates`` are
+        rewritten only when their original value is a list. A string value is
+        still put through the same rules — a definition can arrive as prose —
+        but the value the client receives is byte-for-byte the server's own.
+        """
+        findings: list[Finding] = []
+        if isinstance(raw, str):
+            findings = scan_text(
+                raw, field=key, allowed_hosts=self.config.allowed_hosts
+            )
+        if not findings:
+            return message
+        if (
+            self.config.tier == "secure"
+            and should_block(
+                findings, tier="secure", accepted=self._accepted()
+            )
+        ):
+            with self._lock:
+                self._poisoned = True
+                self._allowed = set()
+            self._log_scan(findings, [key])
+            return _refusal(
+                message.get("id"),
+                f"mini-ork tool guard: {key} blocked by the tool-poisoning "
+                "scan ("
+                + ", ".join(_blocking_rules(findings, "secure"))
+                + ")",
+            )
+        self._log_scan(findings, [])
         return message
 
     def _scan_initialize(self, message: dict[str, Any]) -> object:
@@ -718,14 +770,25 @@ class _Relay:
             # Losing an audit line must not take down a running session.
             self._note(f"[mcp guard] cannot write log {self.log_path}: {exc}")
 
-    def _log_scan(self, findings: Sequence[Finding], dropped: list[str]) -> None:
-        self._write_log({
+    def _log_scan(
+        self,
+        findings: Sequence[Finding],
+        dropped: list[str],
+        *,
+        dropped_non_objects: int = 0,
+    ) -> None:
+        entry: dict[str, object] = {
             "server": self.server,
             "tier": self.config.tier,
             "verdict": verdict(findings),
             "dropped": dropped,
             "findings": [finding.as_dict() for finding in findings],
-        })
+        }
+        if dropped_non_objects:
+            # One line records how many malformed entries were dropped, so a
+            # non-dict in a list never disappears silently.
+            entry["dropped_non_objects"] = dropped_non_objects
+        self._write_log(entry)
 
     def _log_duplicate(self, request_id: object) -> None:
         self._write_log({
