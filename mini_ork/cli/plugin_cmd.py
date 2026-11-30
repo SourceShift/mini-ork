@@ -119,9 +119,14 @@ def _cmd_remove(args, home: Path) -> int:
         sys.stdout.write(f"removed {rel}\n")
     for rel in report["kept"]:
         sys.stdout.write(f"kept {rel} (modified; not deleted)\n")
+    for rel in report["skipped_symlink"]:
+        sys.stdout.write(
+            f"skipped {rel} (symlinked parent; not deleted)\n"
+        )
+    kept_total = len(report["kept"]) + len(report["skipped_symlink"])
     sys.stdout.write(
         f"Removed pack {report['pack']}: {len(report['removed'])} file(s) "
-        f"deleted, {len(report['kept'])} kept.\n"
+        f"deleted, {kept_total} kept.\n"
     )
     return code
 

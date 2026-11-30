@@ -12,9 +12,11 @@
 #       sha256: <hex digest>                    # optional; checked in the
 #                                               # secure tier only
 #
-# The `sha256` is the SHA-256 of the pack's canonical file list: sort the
+# The `sha256` is the SHA-256 of the pack's canonical file list: the *set* of
 # POSIX-relative paths of the files the manifest *provides* (a recipe or skill
-# directory contributes its whole tree; the manifest file itself does not),
+# directory contributes its whole tree; the manifest file itself does not).
+# A set is essential: a path provided both directly and inside a provided
+# directory is counted once, exactly as `canonical_digest` does. Sort that set,
 # then for each emit `<path>\0<sha256-of-file>\n` and hash the concatenation.
 # Reproduce it with:
 #
@@ -22,11 +24,14 @@
 #   import hashlib, pathlib, sys, yaml
 #   root = pathlib.Path(sys.argv[1])
 #   provides = (yaml.safe_load((root / "mini-ork-pack.yaml").read_text()) or {}).get("provides") or {}
-#   files = []
+#   files = set()
 #   for kind in ("recipes", "verifiers", "skills"):
 #       for entry in provides.get(kind) or []:
 #           base = root / entry
-#           files.extend([base] if base.is_file() else [p for p in base.rglob("*") if p.is_file()])
+#           if base.is_file():
+#               files.add(base)
+#           else:
+#               files.update(p for p in base.rglob("*") if p.is_file())
 #   lines = sorted(
 #       (p.relative_to(root).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest())
 #       for p in files

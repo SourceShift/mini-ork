@@ -106,6 +106,142 @@ def scan_text_for_risky(text: str) -> list[dict]:
     return hits
 
 
+# Markdown *code* — fenced blocks (any language), indented blocks, and inline
+# spans. Prose is deliberately excluded: a prompt that says "never run
+# `rm -rf /`" documents a pattern instead of executing it, so it must not block
+# an install. Only the code an agent could copy out and run is treated as risky.
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
+_LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+
+
+def _find_closing_ticks(line: str, start: int, ticks: int) -> int | None:
+    """Index of the next backtick run of exactly ``ticks`` at/after ``start``."""
+    i = start
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        if j - i == ticks:
+            return i
+        i = j
+    return None
+
+
+def _split_inline_code(line: str) -> tuple[list[str], str]:
+    """Split a prose line into ``(inline_code_spans, prose_remainder)``."""
+    spans: list[str] = []
+    remainder: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            remainder.append(line[i])
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = j - i
+        close = _find_closing_ticks(line, j, ticks)
+        if close is None:
+            remainder.append(line[i:j])
+            i = j
+            continue
+        spans.append(line[j:close])
+        i = close + ticks
+    return spans, "".join(remainder)
+
+
+def _markdown_code_and_prose(text: str) -> tuple[list[str], list[tuple[int, str]]]:
+    """The code fragments and the prose lines (with their 1-based line numbers).
+
+    Fences are tracked by their marker character and run length so a shorter
+    run inside a longer fence does not close it early. Inline spans are pulled
+    out of prose, so a pattern is reported once, as code, not also as prose.
+
+    An indented block counts as code only when it starts after a blank line and
+    is not a list continuation: a nested list item or a wrapped paragraph
+    indented by four spaces is prose, and prose never blocks. Once an indented
+    code block starts, following indented and blank lines stay in it until a
+    non-indented line ends it.
+    """
+    code: list[str] = []
+    prose: list[tuple[int, str]] = []
+    fence: tuple[str, int] | None = None
+    in_list = False
+    indented_code = False
+    previous_blank = True  # a document may open with an indented code block
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if fence is not None:
+            char, length = fence
+            closing = re.match(
+                r"^ {0,3}(" + re.escape(char) + "{" + str(length) + r",})\s*$",
+                line,
+            )
+            if closing:
+                fence = None
+            else:
+                code.append(line)
+            previous_blank = False
+            continue
+        opening = _FENCE_OPEN_RE.match(line)
+        if opening:
+            run = opening.group(1)
+            fence = (run[0], len(run))
+            previous_blank = False
+            continue
+        blank = not line.strip()
+        if indented_code:
+            if blank or _INDENTED_CODE_RE.match(line):
+                if not blank:
+                    code.append(line)
+                previous_blank = blank
+                continue
+            indented_code = False
+        if blank:
+            previous_blank = True
+            continue
+        indented = _INDENTED_CODE_RE.match(line) is not None
+        if _LIST_ITEM_RE.match(line):
+            in_list = True
+        elif not indented:
+            in_list = False
+        if indented and previous_blank and not in_list:
+            indented_code = True
+            code.append(line)
+            previous_blank = False
+            continue
+        spans, remainder = _split_inline_code(line)
+        code.extend(spans)
+        if remainder.strip():
+            prose.append((lineno, remainder))
+        previous_blank = False
+    return code, prose
+
+
+def scan_markdown_for_risky(
+    text: str,
+) -> tuple[list[dict], list[tuple[int, str]]]:
+    """``(code_hits, prose_mentions)`` for a markdown document.
+
+    ``code_hits`` are risky-command hits inside code (the blocking surface);
+    ``prose_mentions`` are ``(line, pattern)`` pairs found in prose, which the
+    review reports as advisory notes and which never block.
+    """
+    code, prose = _markdown_code_and_prose(text)
+    code_hits = scan_text_for_risky("\n".join(code))
+    mentions: list[tuple[int, str]] = []
+    for lineno, segment in prose:
+        for hit in scan_text_for_risky(segment):
+            mentions.append((lineno, hit["pattern"]))
+    return code_hits, mentions
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # small filesystem helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -494,10 +630,15 @@ def _is_url(value: str) -> bool:
 
 
 def _source_kind(arg: str) -> str:
-    """Classify an install argument: ``git`` / ``local`` / ``index`` / ``missing``."""
+    """Classify an install argument: ``git`` / ``local`` / ``index`` / ``missing``.
+
+    ``install`` expands ``~`` once before calling this, so ``arg`` is already a
+    real filesystem path when one is intended; expanding here too would be a
+    second (no-op, but redundant) expansion.
+    """
     if _is_url(arg):
         return "git"
-    path = Path(arg).expanduser()
+    path = Path(arg)
     if path.exists():
         if path.is_dir() and (path / MANIFEST_NAME).is_file():
             return "local"
@@ -507,12 +648,41 @@ def _source_kind(arg: str) -> str:
     return "index"
 
 
+def _git_subcommand(args: list[str]) -> str:
+    """The git subcommand named by ``args``, skipping pre-subcommand options.
+
+    A post-clone call starts ``["-C", dest, "checkout", ...]``; reporting
+    ``args[0]`` there would name the global option, not the subcommand.
+    """
+    takes_value = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in takes_value:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return ""
+
+
 def _run_git(args: list[str]) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    return subprocess.run(
-        ["git", *args], capture_output=True, text=True, env=env, timeout=120
-    )
+    try:
+        return subprocess.run(
+            ["git", *args], capture_output=True, text=True, env=env, timeout=120
+        )
+    except FileNotFoundError as exc:
+        # Git is absent: a SourceError keeps this a clean exit-2, never a
+        # traceback out of the CLI.
+        raise SourceError("git is not installed or not on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise SourceError(
+            f"git {_git_subcommand(args)} timed out after 120s"
+        ) from exc
 
 
 def _clone(url: str, ref: str | None, dest: Path) -> str:
@@ -728,21 +898,47 @@ def _recipe_spec_check_hits(path: Path) -> list[dict]:
 
 def _risky_report(
     manifest: Manifest, verifier_map: list[tuple[Path, str]]
-) -> list[tuple[str, list[dict]]]:
+) -> tuple[list[tuple[str, list[dict]]], list[str]]:
     """Risky hits over verifiers, recipe scripts, spec checks and skills.
 
-    ``.md`` prompts are never scanned: they are documentation, not executable
-    content. A recipe script is any file under a provided recipe whose name
-    ends in ``.py``/``.sh``/``.bash`` or which carries an executable bit.
-    A provided skill is scanned by the same rule for its scripts, plus its
-    ``SKILL.md``: agents act on those instructions, so a pipe-to-shell recipe
-    there is executable content in effect even without an executable bit.
+    Returns ``(report, notes)``. ``report`` is the blocking/warning surface:
+    risky hits in code (verifier bodies, recipe scripts, recipe spec checks,
+    skill scripts, and the *code* of every ``.md`` under a recipe or skill).
+    ``notes`` is advisory only — prose in a markdown file that merely mentions
+    a deny pattern is reported as ``note: <file>:<line>: prose mentions
+    <pattern>`` and never blocks, in either tier.
+
+    Markdown is no longer scanned whole: a prompt's fenced/indented/inline
+    code is code an agent may run, while its prose is documentation.
     """
     seen: dict[str, list[dict]] = {}
+    notes: list[str] = []
+    noted: set[tuple[str, int, str]] = set()
 
     def add(display: str, hits: list[dict]) -> None:
         if hits:
             seen.setdefault(display, []).extend(hits)
+
+    def note(display: str, mentions: list[tuple[int, str]]) -> None:
+        for lineno, pattern in mentions:
+            key = (display, lineno, pattern)
+            if key in noted:
+                continue
+            noted.add(key)
+            notes.append(
+                f"note: {display}:{lineno}: prose mentions {pattern}"
+            )
+
+    def read(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def scan_markdown(display: str, path: Path) -> None:
+        code_hits, mentions = scan_markdown_for_risky(read(path))
+        add(display, code_hits)
+        note(display, mentions)
 
     for path, display in verifier_map:
         try:
@@ -756,13 +952,16 @@ def _risky_report(
             if not _within(path, recipe):
                 continue
             display = path.relative_to(manifest.root).as_posix()
+            # An executable file is a program whatever its name: scan the whole
+            # file, even when it is named ``*.md``, before the markdown branch
+            # can downgrade an embedded script to prose.
+            executable = _has_exec_bit(path)
+            if path.name.endswith(".md") and not executable:
+                scan_markdown(display, path)
+                continue
             hits: list[dict] = []
-            if path.name.endswith(_SCRIPT_SUFFIXES) or _has_exec_bit(path):
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    text = ""
-                hits.extend(scan_text_for_risky(text))
+            if path.name.endswith(_SCRIPT_SUFFIXES) or executable:
+                hits.extend(scan_text_for_risky(read(path)))
             if path.name == "recipe.spec.json":
                 hits.extend(_recipe_spec_check_hits(path))
             add(display, hits)
@@ -771,18 +970,13 @@ def _risky_report(
         for path in manifest.files:
             if not _within(path, skill):
                 continue
-            if not (
-                path.name.endswith(_SCRIPT_SUFFIXES)
-                or _has_exec_bit(path)
-                or path.name == "SKILL.md"
-            ):
-                continue
             display = path.relative_to(manifest.root).as_posix()
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-            add(display, scan_text_for_risky(text))
+            executable = _has_exec_bit(path)
+            if path.name.endswith(".md") and not executable:
+                scan_markdown(display, path)
+                continue
+            if path.name.endswith(_SCRIPT_SUFFIXES) or executable:
+                add(display, scan_text_for_risky(read(path)))
 
     report: list[tuple[str, list[dict]]] = []
     for display in sorted(seen):
@@ -790,7 +984,7 @@ def _risky_report(
         for hit in seen[display]:
             by_pattern[hit["pattern"]] = hit
         report.append((display, list(by_pattern.values())))
-    return report
+    return report, notes
 
 
 def render_review(
@@ -839,7 +1033,7 @@ def render_review(
                 lines.append(f"  | {line}")
         lines.append("")
 
-    risky = _risky_report(manifest, verifier_map)
+    risky, notes = _risky_report(manifest, verifier_map)
 
     if risky:
         lines.append("Risky commands:")
@@ -848,6 +1042,9 @@ def render_review(
             lines.append(f"  - {display}: {patterns}")
     else:
         lines.append("Risky commands: none detected")
+
+    for advisory in notes:
+        lines.append(advisory)
 
     return "\n".join(lines) + "\n", risky
 
@@ -876,6 +1073,22 @@ def _backup_dir(home: Path, name: str) -> Path:
         candidate = root / f"{name}-{stamp}-{n}"
         n += 1
     return candidate
+
+
+def _mkdir_tracked(path: Path, created: list[Path]) -> None:
+    """``mkdir(parents=True, exist_ok=True)`` recording the dirs it creates.
+
+    Directories are recorded shallowest-first, so rollback can remove them
+    deepest-first. Only directories that did not exist before are recorded: an
+    install never removes a directory that was already there.
+    """
+    missing: list[Path] = []
+    probe = Path(path)
+    while probe != probe.parent and not probe.exists() and not probe.is_symlink():
+        missing.append(probe)
+        probe = probe.parent
+    Path(path).mkdir(parents=True, exist_ok=True)
+    created.extend(reversed(missing))
 
 
 def _remove_path(path: Path) -> None:
@@ -921,8 +1134,40 @@ def _copy_tree_no_links(src: Path, dest: Path) -> None:
                 shutil.copy2(child, target_dir / name)
 
 
+def _symlinked_ancestor(home: Path, rel: str) -> Path | None:
+    """The first symlinked component of ``home / rel``'s parent chain, if any.
+
+    Only existing ancestors are probed; a missing component ends the walk
+    (nothing below it can be reached through a link that is not there). The
+    destination file itself is not considered — unlinking a symlink removes
+    the link, not its target.
+    """
+    probe = Path(home)
+    for part in Path(rel).parts[:-1]:
+        probe = probe / part
+        if probe.is_symlink():
+            return probe
+        if not probe.exists():
+            # A missing component ends the walk: nothing below it exists, so no
+            # deeper component can be reached through a link.
+            return None
+    return None
+
+
+def _symlinked_dest(home: Path, rel: str) -> Path | None:
+    """A symlink anywhere on ``home / rel`` (parent chain or the leaf)."""
+    ancestor = _symlinked_ancestor(home, rel)
+    if ancestor is not None:
+        return ancestor
+    leaf = Path(home) / rel
+    return leaf if leaf.is_symlink() else None
+
+
 def _rollback(
-    home: Path, placed: list[str], backups: list[tuple[Path, str]]
+    home: Path,
+    placed: list[str],
+    backups: list[tuple[Path, str]],
+    created_dirs: list[Path] | None = None,
 ) -> None:
     """Delete what was placed and put the previous content back."""
     for rel in reversed(placed):
@@ -943,6 +1188,14 @@ def _rollback(
             if dest.exists() or dest.is_symlink():
                 _remove_path(dest)
             _copy_tree_no_links(backup, dest)
+    # Directories placement created are removed last, deepest-first. A
+    # directory that still holds a restored file is not empty; ``rmdir``
+    # refuses it and the tree stays exactly as it was.
+    for directory in reversed(list(created_dirs or ())):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def install(
@@ -976,9 +1229,15 @@ def install(
         )
         return EXIT_USAGE
 
-    kind = _source_kind(source_arg)
+    # Expand ``~`` exactly once, up front, and use the expanded path for
+    # classification, local resolve and local git clone. A URL is left exactly
+    # as given (a URL may legitimately contain a ``~``).
+    expanded_source = (
+        source_arg if _is_url(source_arg) else os.path.expanduser(source_arg)
+    )
+    kind = _source_kind(expanded_source)
     index_entry: dict | None = None
-    url = source_arg
+    url = expanded_source
     src_ref = ref
     expected_sha: str | None = None
 
@@ -1011,7 +1270,7 @@ def install(
     try:
         if kind == "local":
             resolved = ResolvedSource(
-                root=Path(source_arg).resolve(),
+                root=Path(expanded_source).resolve(),
                 display=str(source_arg),
                 commit=None,
                 kind="local",
@@ -1101,6 +1360,8 @@ def install(
         # entry. The sidecar is ``plugins.lock.json.lock``; on a platform
         # without ``fcntl`` the writes stay atomic but unserialized.
         kept_stale: list[str] = []
+        kept_claimed: list[tuple[str, str]] = []
+        skipped_symlink: list[str] = []
         with _lock_plugins(home):
             # Ownership: an existing target not listed in this pack's lock entry
             # is foreign and needs --replace. Re-read under the lock: another
@@ -1124,16 +1385,44 @@ def install(
                         )
                         return EXIT_BLOCKED
 
+            # Refuse to write through a symlink before anything is moved. The
+            # check covers every destination and every existing component of
+            # its parent chain under the home; ``--replace`` does not lift it,
+            # so a refused install leaves the home byte-identical.
+            destination_rels = sorted(
+                {rel for rel, _src in plan} | {target.rel for target in targets}
+            )
+            for rel in destination_rels:
+                link = _symlinked_dest(home, rel)
+                if link is None:
+                    continue
+                try:
+                    shown = link.relative_to(home).as_posix()
+                except ValueError:
+                    shown = str(link)
+                err.write(
+                    "mini-ork plugin: refusing to install through symlinked "
+                    f"destination {shown}\n"
+                )
+                return EXIT_BLOCKED
+
             # Stage the validated files under the home, then move them into
             # place one at a time. No tree copy: the copy surface is exactly
             # ``plan``, the file list the validator already accepted.
-            stage_root = Path(
-                tempfile.mkdtemp(prefix=".plugin-stage-", dir=str(home))
-            )
+            #
+            # Everything from the first backup move to the lock write is one
+            # atomic unit: any exception restores placed files and replaced
+            # backups, drops the stage dir and reports a rolled-back install.
+            stage_root: Path | None = None
             placed: list[str] = []
             backups: list[tuple[Path, str]] = []
+            created_dirs: list[Path] = []
             lock_files: dict[str, str] = {}
+            backup_dir = _backup_dir(home, manifest.name)
             try:
+                stage_root = Path(
+                    tempfile.mkdtemp(prefix=".plugin-stage-", dir=str(home))
+                )
                 for dest_rel, src in plan:
                     dest = stage_root / dest_rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1142,7 +1431,6 @@ def install(
                     rel = staged.relative_to(stage_root).as_posix()
                     lock_files[rel] = _sha256_file(staged)
 
-                backup_dir = _backup_dir(home, manifest.name)
                 # A foreign directory target is moved whole, so --replace
                 # backs up all of it, not just the files this version carries.
                 for target in targets:
@@ -1165,7 +1453,7 @@ def install(
                         backup.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(dest), str(backup))
                         backups.append((backup, dest_rel))
-                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    _mkdir_tracked(dest.parent, created_dirs)
                     shutil.move(str(stage_root / dest_rel), str(dest))
                     placed.append(dest_rel)
 
@@ -1182,7 +1470,7 @@ def install(
                     if errors:
                         failures.append((target.name, errors))
                 if failures:
-                    _rollback(home, placed, backups)
+                    _rollback(home, placed, backups, created_dirs)
                     for name, errors in failures:
                         for finding in errors:
                             err.write(
@@ -1194,6 +1482,22 @@ def install(
                     )
                     return EXIT_BLOCKED
 
+                # Paths another pack's lock entry claims must survive this
+                # upgrade: a file this version dropped may still be owned by a
+                # pack that installed it later (for example with --replace).
+                other_claims: dict[str, str] = {}
+                for other_name, other_entry in lock.items():
+                    if other_name == manifest.name:
+                        continue
+                    other_files = (
+                        other_entry.get("files")
+                        if isinstance(other_entry, dict)
+                        else None
+                    )
+                    if isinstance(other_files, dict):
+                        for claimed_rel in other_files:
+                            other_claims.setdefault(claimed_rel, other_name)
+
                 # Upgrade: drop files the previous version left behind whose
                 # hash still matches the lock; keep and report edited ones.
                 previous_files = (
@@ -1203,11 +1507,25 @@ def install(
                 for rel, expected in previous_files.items():
                     if rel in lock_files:
                         continue
+                    if rel in other_claims:
+                        kept_claimed.append((rel, other_claims[rel]))
+                        continue
+                    if _symlinked_ancestor(home, rel) is not None:
+                        skipped_symlink.append(rel)
+                        continue
                     path = home / rel
                     if not path.is_file():
                         continue
                     if _sha256_file(path) == expected:
-                        _remove_path(path)
+                        # Move to the backup dir rather than unlink, so a later
+                        # failure in this atomic unit can restore it too, and
+                        # so a file dropped by a *successful* upgrade stays
+                        # recoverable under plugin-backups/ (documented in
+                        # docs/operator/plugins.md, "Upgrades").
+                        backup = backup_dir / rel
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(path), str(backup))
+                        backups.append((backup, rel))
                         removed_stale.append(rel)
                     else:
                         kept_stale.append(rel)
@@ -1222,9 +1540,36 @@ def install(
                 }
                 lock[manifest.name] = entry
                 write_lock(home, lock)
+            except BaseException as exc:
+                rollback_error: BaseException | None = None
+                try:
+                    _rollback(home, placed, backups, created_dirs)
+                except BaseException as rb_exc:  # a failed rollback is reported, not hidden
+                    rollback_error = rb_exc
+                if rollback_error is not None:
+                    err.write(
+                        "mini-ork plugin: rollback failed "
+                        f"({type(rollback_error).__name__}: {rollback_error}); "
+                        f"previous files are under {backup_dir}\n"
+                    )
+                if isinstance(exc, KeyboardInterrupt):
+                    # The rollback above has completed; propagate the interrupt.
+                    raise
+                err.write(
+                    f"mini-ork plugin: install failed ({type(exc).__name__}: {exc}); "
+                    "rolled back, no pack files remain\n"
+                )
+                return EXIT_BLOCKED
             finally:
-                shutil.rmtree(stage_root, ignore_errors=True)
+                if stage_root is not None:
+                    shutil.rmtree(stage_root, ignore_errors=True)
 
+        for rel, owner in kept_claimed:
+            err.write(f"mini-ork plugin: kept {rel} (now owned by {owner})\n")
+        for rel in skipped_symlink:
+            err.write(
+                f"mini-ork plugin: kept {rel} (symlinked parent; not deleted)\n"
+            )
         for rel in kept_stale:
             err.write(
                 f"mini-ork plugin: kept modified stale file {rel} "
@@ -1294,6 +1639,7 @@ def remove_pack(home: Path, name: str) -> tuple[int, dict]:
     home = Path(home)
     removed: list[str] = []
     kept: list[str] = []
+    skipped_symlink: list[str] = []
     missing: list[str] = []
     # Same exclusive lock as install: the read-modify-write must not interleave
     # with a concurrent install of another pack.
@@ -1306,6 +1652,14 @@ def remove_pack(home: Path, name: str) -> tuple[int, dict]:
         if not isinstance(files, dict):
             raise ConfigError(f"lock entry for {name!r} has no file map")
         for rel, expected in files.items():
+            # Never unlink through a symlinked parent: the lock path may point
+            # outside the home (for example after an operator moved a target
+            # directory). Skip and report it instead.
+            if _symlinked_ancestor(home, rel) is not None:
+                # A distinct report key: the operator must not be told this
+                # was a locally modified file.
+                skipped_symlink.append(rel)
+                continue
             path = home / rel
             if not path.is_file():
                 missing.append(rel)
@@ -1324,9 +1678,10 @@ def remove_pack(home: Path, name: str) -> tuple[int, dict]:
         "pack": name,
         "removed": sorted(removed),
         "kept": sorted(kept),
+        "skipped_symlink": sorted(skipped_symlink),
         "missing": sorted(missing),
     }
-    return (EXIT_BLOCKED if kept else EXIT_OK), report
+    return (EXIT_BLOCKED if kept or skipped_symlink else EXIT_OK), report
 
 
 def _prune_empty_dirs(home: Path, removed: Iterable[str]) -> None:
