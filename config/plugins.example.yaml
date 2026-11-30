@@ -3,14 +3,39 @@
 # Copy to <home>/config/plugins.yaml to opt in. A missing file means `simple`.
 #
 #   simple  --yes confirms; a TTY `y` confirms; risky commands are printed as
-#           warnings and the install proceeds. This is the laptop tier: no
+#           warnings and the install proceeds. Prose in a markdown file is an
+#           advisory `note:` line and never blocks. This is the laptop tier: no
 #           server, no extra infrastructure.
 #
 #   secure  --yes is refused (exit 2); a git source must pin --ref to a full
 #           40-hex commit sha (exit 2 otherwise); an index `sha256` is checked
 #           against the pack's canonical file list (exit 1 on mismatch); the
-#           typed pack name is required to confirm; and any risky command in a
-#           verifier blocks the install (exit 1).
+#           typed pack name is required to confirm; and risky commands block
+#           (exit 1).
+#
+# What the scan covers, in both tiers:
+#
+#   - verifiers, recipe scripts and skill scripts are checked against every
+#     deny pattern (a skill script is a .py/.sh/.bash file, or any executable
+#     file, under a provided skill); recipe.spec.json spec checks are checked
+#     the same way;
+#   - a markdown `.md` file is split into code (fenced, indented and inline
+#     code) and prose, and its code is checked against every pattern.
+#
+# `simple` warns on a hit in any of these surfaces and the install proceeds.
+# `secure` blocks the install (exit 1) on the same hit; the sole exception is
+# a bare-word mention in markdown prose, which is a `note:` in both tiers
+# (see below).
+#
+# How markdown prose is judged differs by tier:
+#
+#   - simple: every prose mention is an advisory `note:` line and never blocks;
+#   - secure: prose blocks only on a compound command pattern, i.e. a deny
+#     pattern that is not a single word — `rm -rf /`, `rm -rf ~`, `chmod 777`,
+#     `base64 -d`, `base64 --decode`, `| sh`, `| bash`, `/dev/tcp`. A prose
+#     mention of a bare word (`curl`, `wget`, `nc`, `ncat`, `ssh`, `scp`,
+#     `rsync`, `sudo`, `eval`) is an advisory `note:` line, so a SKILL.md that
+#     says "this skill never needs sudo or ssh" installs.
 #
 # Both tiers fail closed: an unreadable or unknown `tier` is a config error
 # (exit 2), never a silent downgrade to simple.

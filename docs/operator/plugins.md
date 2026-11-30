@@ -75,6 +75,21 @@ Where content lands (all paths under `MINI_ORK_HOME`):
 `<home>/recipes` is the project root `mini_ork.recipes_catalog` scans, so an
 installed pack is picked up with no extra wiring.
 
+### Where verifiers land
+
+A pack's **top-level** `verifiers/` files install to
+`<home>/verifiers/<file name>`. `mini-ork plugin verify` only re-hashes the
+locked files there; it does not run them. `mini-ork verify <artifact-path>` is
+what actually runs them: a recipe-less global verifier is resolved from
+`<home>/verifiers` (or the engine root's `verifiers/`).
+
+Recipe execution resolves a node's `verifier_ref` **only relative to the recipe
+directory**, so a recipe run never finds a top-level verifier. Put a verifier a
+recipe uses inside that recipe (for example
+`recipes/<name>/verifiers/check.py`) and reference it by that relative path.
+The review prints one `note:` line per top-level verifier saying the same;
+install behaviour itself is unchanged.
+
 ### Sources
 
 - **Local directory** — used as-is; no commit is recorded.
@@ -96,12 +111,22 @@ first 40 lines. Risky commands (the same deny patterns as the recipe builder's
 listed per file with the flagged `file:line: <the line>` so the warning refers
 to lines that exist. **No pack code is executed** during review or install.
 
-Markdown files (`.md`) under a provided recipe or skill are reviewed per tier:
-in the **secure** tier a risky hit anywhere in the file — code *or* **prose**
-— blocks the install (the whole-file rule). The whole file is scanned as one
-string, so a phrase split by a soft line break (`rm -rf` / `/`) still blocks.
-In the **simple** tier risky code warns and prose mentions are advisory
-`note:` lines; a code command split across fenced lines is still a warning.
+Markdown files (`.md`) under a provided recipe or skill are split into code
+(fenced, indented and inline spans) and prose.
+
+In the **secure** tier, markdown **code** blocks on every deny pattern — a
+fenced, indented or inline command split across lines is caught by a
+whole-file pass too — while **prose** blocks only on a *compound* pattern, one
+that is a command in itself: `rm -rf /`, `rm -rf ~`, `chmod 777`, `base64 -d`,
+`base64 --decode`, `| sh`, `| bash`, `/dev/tcp`. A prose mention of a
+**single-word** pattern (`curl`, `wget`, `nc`, `ncat`, `ssh`, `scp`, `rsync`,
+`sudo`, `eval`) is an advisory `note:` line, so a SKILL.md that says "this
+skill never needs sudo or ssh" installs. The whole file is still scanned as one
+string, so a compound pattern split by a soft line break (`rm -rf` / `/`,
+`chmod` / `777`) blocks.
+
+In the **simple** tier risky code warns and every prose mention is an advisory
+`note:` line; a code command split across fenced lines is still a warning.
 
 ### Confirmation tiers
 
@@ -124,12 +149,17 @@ unreadable file, or a tier other than `simple`/`secure`, is a config error
 - an index entry carrying `sha256` must match the pack's canonical digest
   (exit 1 on mismatch);
 - the typed pack **name** confirms;
-- any risky command **blocks** the install (exit 1). The scan covers every
-  verifier, every file under a provided recipe whose name ends in `.py`,
-  `.sh` or `.bash` (or which carries an executable bit), every `check:`
-  string in a recipe's `recipe.spec.json`, and every markdown file (`.md`)
-  under a provided recipe or skill **whole** — code *and* prose (the
-  whole-file rule; see "Review before install").
+- any risky command **blocks** the install (exit 1), except a bare-word
+  mention in markdown prose (see "Review before install"). The scan covers:
+  - every verifier — a top-level `verifiers/` file and every file a recipe's
+    `verifier_ref` resolves to inside the recipe directory;
+  - every skill script — a file under a provided skill whose name ends in
+    `.py`, `.sh` or `.bash`, or which carries an executable bit;
+  - every recipe script — a file under a provided recipe whose name ends in
+    `.py`, `.sh` or `.bash`, or which carries an executable bit;
+  - every `check:` string in a recipe's `recipe.spec.json`;
+  - every markdown file (`.md`) under a provided recipe or skill: code blocks
+    on every pattern, **prose** only on a compound pattern.
 
 The canonical digest used by `sha256` is the SHA-256 of sorted
 `<posix-relative-path>\0<sha256-of-file>\n` lines over exactly the files the

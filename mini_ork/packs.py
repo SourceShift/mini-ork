@@ -21,7 +21,8 @@ Design points that matter for safety:
 * **Two tiers.** ``simple`` (a missing ``config/plugins.yaml``) is
   ``--yes``-friendly with warnings; ``secure`` refuses ``--yes``, requires a
   full commit SHA for git sources, enforces an optional index ``sha256``, and
-  blocks on any risky hit. Both fail closed.
+  blocks risky code on every deny pattern plus compound patterns in markdown
+  prose (a bare-word prose mention is an advisory note). Both fail closed.
 
 Exit-code contract used by the CLI layer: ``0`` ok, ``1`` a blocked install /
 drift / failed check, ``2`` usage or configuration error.
@@ -87,7 +88,11 @@ class SourceError(ConfigError):
 # risk scanning (shared with the recipe builder — imported, never copied)
 # ─────────────────────────────────────────────────────────────────────────────
 
-from mini_ork.recipe_builder import _DENY_PATTERNS, _pattern_matches  # noqa: E402
+from mini_ork.recipe_builder import (  # noqa: E402
+    _DENY_PATTERNS,
+    _WORD_PATTERN,
+    _pattern_matches,
+)
 
 
 def scan_text_for_risky(text: str) -> list[dict]:
@@ -109,12 +114,17 @@ def scan_text_for_risky(text: str) -> list[dict]:
 # Markdown *code* — fenced blocks (any language), indented blocks, and inline
 # spans. In the simple tier prose is deliberately excluded: a prompt that says
 # "never run `rm -rf /`" documents a pattern instead of executing it, so it is
-# an advisory note, not a warning. The secure tier applies a whole-file rule
-# instead — any risky hit, code or prose, blocks — because prose that tells an
-# agent to pipe a remote installer into a shell must not install unattended.
+# an advisory note, not a warning. The secure tier blocks prose too, but only
+# on a compound command pattern (`rm -rf /`, `| sh`, …); a bare-word mention
+# such as sudo or ssh stays advisory, while a pipeline that installs from the
+# network must not go through unattended.
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
 _LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+#: A fenced block in a list continuation, indented four or more spaces relative
+#: to the document margin. CommonMark treats the fence as code relative to the
+#: list item's content indentation, so it must not fall through to prose.
+_INDENTED_FENCE_RE = re.compile(r"^( {4,})(`{3,}|~{3,})")
 #: A leading blockquote marker chain (`>`, `>>`, `> >`, …). Stripped before the
 #: line is classified, so a fence or an indented block inside a quote is code.
 _BLOCKQUOTE_RE = re.compile(r"^(?: {0,3}> ?)+")
@@ -187,22 +197,25 @@ def _markdown_code_and_prose(
     closing fence is code too: the fence already ended the paragraph, so no
     blank line is needed. Otherwise an indented block counts as code only when
     it starts after a blank line and is not a list continuation — a nested list
-    item or a wrapped paragraph indented by four spaces is prose.
+    item or a wrapped paragraph indented by four spaces is prose. A fenced block
+    indented four or more spaces inside a list continuation is a fence, not
+    prose: CommonMark measures that indentation against the list item's content,
+    so ``1. Connect:`` followed by a four-space-indented fence is code.
     """
     code: list[tuple[int, str, str]] = []
     prose: list[tuple[int, str, str]] = []
-    fence: tuple[str, int, bool] | None = None
+    fence: tuple[str, int, bool, int] | None = None
     in_list = False
     indented_code = False
     previous_blank = True  # a document may open with an indented code block
     for lineno, raw in enumerate(text.splitlines(), start=1):
         if fence is not None:
-            char, length, quoted = fence
+            char, length, quoted, indent = fence
             # Blockquote markers are literal inside a fence opened outside a
             # quote, so ``> ``` `` is code, not a fence close.
             line = _strip_blockquote(raw) if quoted else raw
             closing = re.match(
-                r"^ {0,3}(" + re.escape(char) + "{" + str(length) + r",})\s*$",
+                rf"^ {{0,{max(3, indent)}}}({re.escape(char)}{{{length},}})\s*$",
                 line,
             )
             if closing:
@@ -218,7 +231,12 @@ def _markdown_code_and_prose(
         opening = _FENCE_OPEN_RE.match(line)
         if opening:
             run = opening.group(1)
-            fence = (run[0], len(run), bool(_BLOCKQUOTE_RE.match(raw)))
+            fence = (
+                run[0],
+                len(run),
+                bool(_BLOCKQUOTE_RE.match(raw)),
+                opening.start(1),
+            )
             previous_blank = False
             continue
         blank = not line.strip()
@@ -237,6 +255,18 @@ def _markdown_code_and_prose(
             in_list = True
         elif not indented:
             in_list = False
+        if in_list and indented:
+            nested = _INDENTED_FENCE_RE.match(line)
+            if nested:
+                run = nested.group(2)
+                fence = (
+                    run[0],
+                    len(run),
+                    bool(_BLOCKQUOTE_RE.match(raw)),
+                    len(nested.group(1)),
+                )
+                previous_blank = False
+                continue
         if indented and previous_blank and not in_list:
             indented_code = True
             code.append((lineno, line, raw))
@@ -256,10 +286,10 @@ def scan_markdown_for_risky(
 ) -> tuple[list[dict], list[tuple[int, str]]]:
     """``(code_hits, prose_mentions)`` for a markdown document.
 
-    ``code_hits`` are risky-command hits inside code (the blocking surface);
-    ``prose_mentions`` are ``(line, pattern)`` pairs found in prose, which the
-    review reports as advisory notes in the simple tier and treats as blocking
-    in the secure tier.
+    ``code_hits`` are risky-command hits inside code (the blocking surface).
+    ``prose_mentions`` are ``(line, pattern)`` pairs found in prose: advisory
+    notes in the simple tier, and in the secure tier blocking only when the
+    pattern is a compound command rather than a single word.
     """
     code, prose = _markdown_code_and_prose(text)
     code_hits = scan_text_for_risky(
@@ -991,14 +1021,20 @@ def _recipe_spec_checks(data) -> list[str]:
 
 
 def _recipe_spec_check_hits(path: Path) -> list[dict]:
-    """Risky hits among the ``check:`` strings of a ``recipe.spec.json``."""
+    """Risky hits among the ``check:`` strings of a ``recipe.spec.json``.
+
+    Each hit carries the ``check`` string it came from, so the review can show
+    the command itself: a spec check is a command string with no source line to
+    point at, and dropping it from the report would hide what blocks.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
     hits: list[dict] = []
     for check in _recipe_spec_checks(data):
-        hits.extend(scan_text_for_risky(check))
+        for hit in scan_text_for_risky(check):
+            hits.append({"pattern": hit["pattern"], "check": check})
     return hits
 
 
@@ -1015,9 +1051,11 @@ def _risky_report(
 
     ``tier`` selects the markdown rule. In **simple**, prose that merely
     mentions a deny pattern is an advisory ``note:`` and never blocks. In
-    **secure**, the whole-file rule applies: a risky hit anywhere in a markdown
-    file, code *or* prose, is blocking (flagged ``prose`` so the review can say
-    prose counts in the secure tier).
+    **secure**, code blocks on every pattern; a risky hit in markdown *prose*
+    blocks only when its pattern is a compound command (anything that is not a
+    single word per :data:`mini_ork.recipe_builder._WORD_PATTERN`), and a
+    single-word prose mention is an advisory ``note:`` exactly as it is in the
+    simple tier.
     """
     seen: dict[str, list[dict]] = {}
     notes: list[str] = []
@@ -1038,9 +1076,9 @@ def _risky_report(
             noted.add(key)
             text = (hit.get("text") or "").strip()
             suffix = f": {text[:160]}" if text else ""
-            notes.append(
-                f"note: {display}:{lineno}: prose mentions {pattern}{suffix}"
-            )
+            # A whole-file hit has no line: never render a literal ``None``.
+            where = f"{display}:{lineno}" if lineno is not None else display
+            notes.append(f"note: {where}: prose mentions {pattern}{suffix}")
 
     def read(path: Path) -> str:
         try:
@@ -1052,8 +1090,17 @@ def _risky_report(
         code_hits, prose_hits = _markdown_hits(read(path), tier)
         add(display, code_hits)
         if tier == "secure":
-            # The whole-file rule: prose counts too, and blocks.
-            add(display, [dict(hit, prose=True) for hit in prose_hits])
+            # Code blocks on every pattern. In prose, only a compound command
+            # pattern (anything that is not a single word) blocks; a bare-word
+            # mention is an advisory note, exactly as it is in the simple tier.
+            blocking = [
+                hit for hit in prose_hits if not _WORD_PATTERN.match(hit["pattern"])
+            ]
+            advisory = [
+                hit for hit in prose_hits if _WORD_PATTERN.match(hit["pattern"])
+            ]
+            add(display, [dict(hit, prose=True) for hit in blocking])
+            note(display, advisory)
         else:
             note(display, prose_hits)
 
@@ -1081,9 +1128,15 @@ def _risky_report(
                 hits.extend(_text_hits(read(path)))
             if path.name == "recipe.spec.json":
                 # A spec check is a command string, not a source line; keep the
-                # pattern but no line so the review shows the file-level entry.
+                # pattern and the check string, with no line, so the review can
+                # print "spec check: <command>" instead of dropping it.
                 hits.extend(
-                    {"pattern": hit["pattern"], "line": None, "text": ""}
+                    {
+                        "pattern": hit["pattern"],
+                        "line": None,
+                        "text": "",
+                        "check": hit["check"],
+                    }
                     for hit in _recipe_spec_check_hits(path)
                 )
             add(display, hits)
@@ -1109,6 +1162,7 @@ def _risky_report(
                 hit.get("line"),
                 hit.get("text"),
                 hit.get("prose", False),
+                hit.get("check"),
             )
             by_key[key] = hit
         report.append((display, list(by_key.values())))
@@ -1118,33 +1172,45 @@ def _risky_report(
 def _format_flagged_lines(
     display: str, hits: list[dict], tier: str
 ) -> list[str]:
-    """``file:line: <the line, truncated>`` for every flagged hit.
+    """One printed line for every flagged hit, each naming its source.
 
-    Prose hits are shown only in the secure tier, where they block, and their
-    line states that prose counts. One line is emitted per ``(line, text)`` so
-    a line matching several deny patterns is printed once.
+    A normal hit prints ``file:line: <the line, truncated>``. Two kinds of hit
+    have no single line: a recipe spec check prints ``file: spec check: <the
+    check string>``, and a pattern found only by the whole-file pass prints
+    ``file: <pattern> (spans lines; no single line contains it)``. Prose hits
+    are shown only where they block, and their line states that prose counts.
+    Identical renders are printed once.
     """
     out: list[str] = []
-    shown: set[tuple[str, int, str]] = set()
+    shown: set[str] = set()
     for hit in hits:
         lineno = hit.get("line")
-        if lineno is None:
-            continue
+        pattern = hit["pattern"]
         text = hit.get("text") or ""
-        if hit.get("prose"):
+        check = hit.get("check")
+        if check is not None:
+            # A spec check is free text and may carry newlines. Collapse all
+            # whitespace so it stays one review line and cannot forge extra
+            # lines in the report.
+            check_text = " ".join(str(check).split())
+            rendered = f"{display}: spec check: {check_text[:160]}"
+        elif lineno is None:
+            rendered = (
+                f"{display}: {pattern} "
+                "(spans lines; no single line contains it)"
+            )
+        elif hit.get("prose"):
             if tier != "secure":
                 continue
             rendered = (
-                f"{display}:{lineno}: prose mentions {hit['pattern']} "
+                f"{display}:{lineno}: prose mentions {pattern} "
                 f"(prose counts in the secure tier): {text[:160]}"
             )
-            key = ("prose", lineno, rendered)
         else:
             rendered = f"{display}:{lineno}: {text[:160]}"
-            key = ("code", lineno, rendered)
-        if key in shown:
+        if rendered in shown:
             continue
-        shown.add(key)
+        shown.add(rendered)
         out.append(rendered)
     return out
 
@@ -1165,8 +1231,9 @@ def render_review(
     lines.append(f"Tier: {tier}")
     if tier == "secure":
         lines.append(
-            "Markdown rule: whole-file — any risky hit in a .md "
-            "(code or prose) blocks"
+            "Markdown rule: code blocks on every deny pattern; prose blocks "
+            "only on a compound command pattern (a single-word mention such "
+            "as sudo, ssh or curl is an advisory note)"
         )
     else:
         lines.append(
@@ -1207,6 +1274,20 @@ def render_review(
             lines.append(f"  --- {display} ---")
             for line in body[:40]:
                 lines.append(f"  | {line}")
+        lines.append("")
+
+    # A top-level verifier installs to <home>/verifiers/, but recipe execution
+    # resolves a node's verifier_ref relative to the recipe directory only, so
+    # a recipe can never reach a top-level verifier. Say so once per verifier;
+    # install behaviour itself is unchanged.
+    for verifier in manifest.verifiers:
+        display = verifier.relative_to(manifest.root).as_posix()
+        lines.append(
+            f"note: {display} installs to <home>/verifiers/; recipe "
+            "verifier_ref resolves inside the recipe directory, so put a "
+            "verifier a recipe uses under that recipe"
+        )
+    if manifest.verifiers:
         lines.append("")
 
     risky, notes = _risky_report(manifest, verifier_map, tier)
