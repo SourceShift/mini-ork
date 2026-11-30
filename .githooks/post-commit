@@ -50,6 +50,13 @@
 # HEAD==sha precondition — it exists precisely for the HEAD-moved case — but it
 # does stand down while a sequencer operation is in flight.
 #
+# A rebase can also start after a poll has already begun iterating files, so
+# the two preconditions and the stop file are re-checked immediately before
+# every restore; a failure abandons the rest of that poll. `make
+# worktree-merge` additionally touches a per-worktree `reversion-guard.stop`
+# marker (mtime-gated to this process's start) to stand the watchdog down
+# entirely before it rebases.
+#
 # Escape hatches:
 #   MO_REVERSION_GUARD_DISABLED=1 git commit ...   → skip the hook
 #   MO_REVERSION_GUARD_WATCH_S=N                   → tune watch window (default 60s)
@@ -72,6 +79,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 _ENV_PREFIX = "_MO_RG_"
+
+# Per-worktree stop marker. `make worktree-merge` touches it before it rebases
+# so a watchdog spawned by the commit that landed moments earlier stands down:
+# a rebase that starts mid-poll would otherwise have its checkout "healed" over.
+# Resolved with `git rev-parse --git-path` so a linked worktree has its own.
+_STOP_MARKER = "reversion-guard.stop"
 
 
 def _git(repo_root: str, *args: str) -> subprocess.CompletedProcess:
@@ -116,6 +129,40 @@ def _operation_in_progress(repo_root: str) -> bool:
     return any(_git_path(repo_root, m).exists() for m in _IN_PROGRESS_MARKERS)
 
 
+def _stop_requested(stop_path: Path, started: float) -> bool:
+    """True when *stop_path* was touched at or after this watchdog started.
+
+    The mtime gate is what makes the marker safe to leave behind: a stop file
+    written for an earlier commit is older than a later watchdog's start and is
+    ignored, so it can never silence a watchdog it was not meant for. The
+    comparison is ``>=`` because a same-second touch must still count.
+    """
+    try:
+        return stop_path.stat().st_mtime >= started
+    except OSError:
+        return False
+
+
+def _may_restore(repo_root: str, sha: str, stop_path: Path,
+                 started: float) -> bool:
+    """Re-evaluate the restore preconditions immediately before a heal.
+
+    The poll-top checks alone race a rebase that begins while this poll is
+    already iterating files: each restore below issues several git calls, so a
+    rebase can start between the poll-top probe and the restore. Re-checking
+    the three conditions (stop file, in-progress operation, HEAD still the
+    watched sha) right before the checkout closes that window. A failure means
+    "abandon the rest of this poll", never "restore anyway".
+    """
+    if _stop_requested(stop_path, started):
+        return False
+    if _operation_in_progress(repo_root):
+        return False
+    return _git(
+        repo_root, "rev-parse", "--verify", "--quiet", "HEAD"
+    ).stdout.strip() == sha
+
+
 def _index_modes(repo_root: str, files: list) -> dict:
     """Index modes for *files*, keyed by path (RB-40).
 
@@ -152,7 +199,9 @@ def _restored_matches_head(repo_root: str, sha: str, f: str) -> bool:
 
 def _watchdog(repo_root: str, sha: str, branch: str, files: list,
               watch_s: int, poll_s: int, log_path: str) -> None:
-    end = time.time() + watch_s
+    started = time.time()
+    end = started + watch_s
+    stop_path = _git_path(repo_root, _STOP_MARKER)
     # A path healed but still not matching HEAD is not retried in this process.
     # This must be local, not module-level: the hook re-execs itself as a fresh
     # process for ``__watchdog__``, so a module-level set would be empty on
@@ -162,6 +211,14 @@ def _watchdog(repo_root: str, sha: str, branch: str, files: list,
     with open(log_path, "a", encoding="utf-8") as log:
         while time.time() < end:
             time.sleep(poll_s)
+
+            # ── stop-file guard ───────────────────────────────────────────
+            # `make worktree-merge` touches this marker before it rebases. Stop
+            # outright (not merely skip) so no further poll can heal the rebase
+            # checkout. A marker older than `started` belongs to an earlier
+            # commit and is ignored.
+            if _stop_requested(stop_path, started):
+                return
 
             # ── in-progress-operation guard ───────────────────────────────
             # A rebase / am / cherry-pick / revert / merge rewrites the tree on
@@ -245,7 +302,10 @@ def _watchdog(repo_root: str, sha: str, branch: str, files: list,
                 if modes.get(f) == "160000" or (Path(repo_root) / f).is_dir():
                     continue
                 if not (Path(repo_root) / f).is_file():
-                    # File deleted — restore from HEAD.
+                    # File deleted — re-check immediately before the restore:
+                    # a rebase may have started since the top of this poll.
+                    if not _may_restore(repo_root, sha, stop_path, started):
+                        break
                     if _git(repo_root, "checkout", "HEAD", "--", f).returncode == 0:
                         if _restored_matches_head(repo_root, sha, f):
                             log.write(
@@ -268,28 +328,33 @@ def _watchdog(repo_root: str, sha: str, branch: str, files: list,
                     # the drifted content matches a PARENT commit (i.e. someone
                     # reverted to an earlier state); otherwise it's a
                     # legitimate user edit and we leave it alone.
+                    reverted_to = ""
                     for parent_ref in (f"{sha}^", f"{sha}^^", f"{sha}^^^"):
                         r = _git(repo_root, "rev-parse", f"{parent_ref}:{f}")
                         if r.returncode != 0:
                             continue
                         parent_blob = r.stdout.strip()
                         if file_blob == parent_blob:
-                            if (
-                                _git(repo_root, "checkout", "HEAD", "--", f).returncode
-                                == 0
-                            ):
-                                if _restored_matches_head(repo_root, sha, f):
-                                    parent_sha = _git(
-                                        repo_root, "rev-parse", parent_ref
-                                    ).stdout.strip()
-                                    log.write(
-                                        f"{_utc_now()}\t{sha}\t{f}\t"
-                                        f"restored-reverted-to-{parent_sha}\n"
-                                    )
-                                    log.flush()
-                                else:
-                                    noop_healed.add(f)
+                            reverted_to = _git(
+                                repo_root, "rev-parse", parent_ref
+                            ).stdout.strip()
                             break
+                    if not reverted_to:
+                        continue
+                    # Re-check immediately before the restore: a rebase may
+                    # have started since the top of this poll. Abandon the rest
+                    # of the poll, writing no ledger row, if it did.
+                    if not _may_restore(repo_root, sha, stop_path, started):
+                        break
+                    if _git(repo_root, "checkout", "HEAD", "--", f).returncode == 0:
+                        if _restored_matches_head(repo_root, sha, f):
+                            log.write(
+                                f"{_utc_now()}\t{sha}\t{f}\t"
+                                f"restored-reverted-to-{reverted_to}\n"
+                            )
+                            log.flush()
+                        else:
+                            noop_healed.add(f)
 
 
 def main() -> int:

@@ -445,6 +445,53 @@ def test_push_env_has_no_prechecked_key_when_prereview_empty(driver, monkeypatch
     assert env is None or "MO_REVIEW_PRECHECKED_PATCH" not in env
 
 
+def test_merge_touches_guard_stop_and_disables_guard_for_rebases(
+    driver, monkeypatch, tmp_path,
+):
+    """The merge stands the reversion watchdog down before it rebases.
+
+    A watchdog spawned by the commit right before the merge is still polling.
+    The driver touches its per-worktree stop marker before the first rebase and
+    runs both rebases with `MO_REVERSION_GUARD_DISABLED=1` so replayed commits
+    cannot spawn a fresh watchdog — but never leaks that into the push.
+    """
+    wt = tmp_path / "worktrees" / "sluggy"
+    wt.mkdir(parents=True)
+    monkeypatch.setenv("MINI_ORK_TEST_CMD", "true")
+    monkeypatch.setenv("MO_REVERSION_GUARD_POLL_S", "0")
+    monkeypatch.setattr(driver, "_prereview", lambda wt_arg: "")
+    monkeypatch.setattr(driver, "_oss_guard", lambda wt_arg, slug_arg: None)
+    monkeypatch.setattr(driver, "_gaming_guard", lambda wt_arg: None)
+    monkeypatch.setattr(driver, "_risk_guard", lambda wt_arg, slug_arg: False)
+    monkeypatch.setattr(driver, "_supersede_gates", lambda target_dir, note: [])
+
+    stop = wt / "reversion-guard.stop"
+    rebases = []
+
+    def fake_git(*args, cwd=None, check=True, capture=False, env=None):
+        argv = [str(a) for a in args]
+        out = str(stop) if "--git-path" in argv else ""
+        if "rebase" in argv:
+            rebases.append({"stop_exists": stop.exists(), "env": env})
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(driver, "git", fake_git)
+    driver.merge_worktree(["sluggy"])
+
+    assert rebases, "the merge never ran a rebase"
+    assert rebases[0]["stop_exists"], (
+        "the stop file did not exist when the first rebase ran"
+    )
+    assert stop.exists(), "the merge left no stop file behind"
+    for record in rebases:
+        assert isinstance(record["env"], dict), (
+            f"a rebase ran without an env: {record['env']!r}"
+        )
+        assert record["env"].get("MO_REVERSION_GUARD_DISABLED") == "1", (
+            "a rebase ran with the reversion guard still enabled"
+        )
+
+
 # ── _prereview records the reviewed patch only on a clean exit ─────────────
 
 

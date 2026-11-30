@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 DEFAULT_WORKTREES_DIR = "/Volumes/docker-ssd/ps/mini-ork-worktrees"
 DEFAULT_TEST_CMD = "python3 -m pytest -q"
@@ -809,6 +810,31 @@ def _push_env(reviewed: str) -> dict:
     return env
 
 
+def _touch_reversion_stop(wt: str) -> None:
+    """Touch *wt*'s per-worktree reversion-guard stop marker.
+
+    The commit that lands just before a merge spawns a 60 s file-reversion
+    watchdog, which is usually still polling when this merge rebases. Its
+    per-file guard sees the rebase checkout as a reversion and restores the
+    committed blobs over it, wedging the next ``pick``. The merge therefore
+    touches the marker the watchdog watches; the watchdog is mtime-gated, so a
+    stale marker from an earlier commit is ignored and this must be a *touch*
+    (fresh mtime), not merely a create.
+
+    ``git rev-parse --git-path`` resolves the marker per worktree — a linked
+    worktree's state lives under the main repo's ``.git/worktrees/<name>/``. A
+    relative answer is joined to *wt*.
+    """
+    out = git("-C", wt, "rev-parse", "--git-path", "reversion-guard.stop",
+              capture=True).stdout.strip()
+    if not out:
+        stop = Path(wt, "reversion-guard.stop")
+    else:
+        stop = Path(out) if os.path.isabs(out) else Path(wt, out)
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    stop.write_text("", encoding="utf-8")
+
+
 def merge_worktree(args: list[str]) -> None:
     if args:
         slug = sanitize_slug(args[0])
@@ -825,10 +851,20 @@ def merge_worktree(args: list[str]) -> None:
         die(f"worktree is dirty: commit or stash before merging: {wt}")
     branch = git("-C", wt, "rev-parse", "--abbrev-ref", "HEAD", capture=True).stdout.strip()
 
+    # Stand down the reversion watchdog spawned by the commit that landed just
+    # before this merge, then give a poll already in flight time to reach its
+    # next stop check before the rebase rewrites the tree.
+    _touch_reversion_stop(wt)
+    time.sleep(int(os.environ.get("MO_REVERSION_GUARD_POLL_S", "5")))
+    # Commits the rebase replays run post-commit; without this each would spawn
+    # a fresh watchdog that could heal over the very checkout we are writing.
+    # Scoped to the rebase subprocesses — never to the push or the gate.
+    rebase_env = {**os.environ, "MO_REVERSION_GUARD_DISABLED": "1"}
+
     git("-C", wt, "fetch", "origin", "main")
     pre_rebase = git("-C", wt, "rev-parse", "HEAD", capture=True).stdout.strip()
     base_before = git("-C", wt, "merge-base", "HEAD", "origin/main", capture=True).stdout.strip()
-    git("-C", wt, "rebase", "origin/main")
+    git("-C", wt, "rebase", "origin/main", env=rebase_env)
     # Fail fast before the (slower) green gate and before anything is pushed:
     # the branch must stay inside its claims, carry nothing confidential, add
     # no production test-gaming, and — if it is high tier — hold a person's
@@ -870,7 +906,7 @@ def merge_worktree(args: list[str]) -> None:
     with _merge_lock(_merge_lock_path()):
         for attempt in range(1, attempts + 1):
             git("-C", wt, "fetch", "origin", "main")
-            git("-C", wt, "rebase", "origin/main")
+            git("-C", wt, "rebase", "origin/main", env=rebase_env)
             # An approval is bound to the patch. A rebase that changed the
             # branch's own patch (a conflict resolution, a replayed commit)
             # must be approved again; a clean rebase leaves the patch-id alone.

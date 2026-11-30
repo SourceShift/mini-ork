@@ -152,6 +152,68 @@ def _git_path_exists(repo: Path, name: str) -> bool:
     return bool(p) and (repo / p).exists()
 
 
+_STOP_MARKER = "reversion-guard.stop"
+
+
+def _stop_file(repo: Path) -> Path:
+    """Where the watchdog resolves its per-worktree stop marker for *repo*."""
+    p = _git(repo, "rev-parse", "--git-path", _STOP_MARKER).stdout.strip()
+    path = Path(p)
+    return path if path.is_absolute() else repo / path
+
+
+class _StillRunning(Exception):
+    """The in-process watchdog never stopped on its own."""
+
+
+class _InprocClock:
+    """A module ``time`` stand-in that drives ``_watchdog`` poll by poll."""
+
+    def __init__(self, on_sleep=None, max_polls: int = 6):
+        self._on_sleep = on_sleep
+        self._max_polls = max_polls
+        self.polls = 0
+
+    def sleep(self, seconds):
+        if self.polls >= self._max_polls:
+            raise _StillRunning()
+        self.polls += 1
+        if self._on_sleep is not None:
+            self._on_sleep(self.polls)
+
+    def time(self):
+        return time.time()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _drive_watchdog_inproc(monkeypatch, module, repo: Path, sha: str,
+                           files: list, log: Path, *, on_sleep=None,
+                           max_polls: int = 6) -> int:
+    """Run the hook's ``_watchdog`` in-process under a controlled clock.
+
+    Unlike ``_run_watchdog`` (a real subprocess), this lets a test act
+    *between* polls — the only way to exercise "a rebase / stop file arrives
+    while the watchdog is already running".
+    """
+    clock = _InprocClock(on_sleep, max_polls)
+    monkeypatch.setattr(module, "time", clock)
+    try:
+        module._watchdog(
+            repo_root=str(repo),
+            sha=sha,
+            branch="",
+            files=list(files),
+            watch_s=30,
+            poll_s=0.05,
+            log_path=str(log),
+        )
+    except _StillRunning:
+        pass
+    return clock.polls
+
+
 def _call_main(mod, stdin_text: str, monkeypatch) -> int:
     """Invoke an imported hook's main() with fixture stdin, restoring cwd."""
     cwd = os.getcwd()
@@ -674,3 +736,102 @@ def test_post_commit_watchdog_fires_in_linked_worktree(tmp_path: Path):
     assert _log_rows(_log_path(repo)) == [], (
         "the operation is worktree-local — the main checkout's log stays empty"
     )
+
+
+def test_post_commit_watchdog_stops_when_stop_file_appears_mid_run(
+    tmp_path: Path, monkeypatch,
+):
+    """A stop file touched after the watchdog starts makes it stand down.
+
+    This is the merge-driver handoff: `make worktree-merge` touches the marker
+    before it rebases. The watchdog must exit without restoring the file and
+    without writing a ledger row (a skip is not a recovery).
+    """
+    repo = _init_repo(tmp_path / "stopmid")
+    _commit_file(repo, "keep.txt", "one\n", "c1")
+    sha = _commit_file(repo, "keep.txt", "two\n", "c2")
+    (repo / "keep.txt").unlink()  # a heal would restore it from HEAD
+    log = tmp_path / "guard.log"
+    stop = _stop_file(repo)
+
+    def on_sleep(poll):
+        if poll == 1:
+            stop.parent.mkdir(parents=True, exist_ok=True)
+            stop.write_text("stop\n")
+            os.utime(stop, None)
+
+    mod = _load_module(POST_COMMIT, "githooks_post_commit_stopmid")
+    polls = _drive_watchdog_inproc(
+        monkeypatch, mod, repo, sha, ["keep.txt"], log, on_sleep=on_sleep
+    )
+
+    assert not (repo / "keep.txt").exists(), (
+        "the watchdog restored the deleted file although its stop file appeared"
+    )
+    assert _log_rows(log) == [], "a stop-file skip must write no ledger row"
+    assert polls < 6, "the watchdog kept polling instead of stopping"
+
+
+def test_post_commit_watchdog_ignores_stop_file_older_than_its_start(
+    tmp_path: Path, monkeypatch,
+):
+    """A stale marker from an earlier commit must not disable a later watchdog."""
+    repo = _init_repo(tmp_path / "stopstale")
+    _commit_file(repo, "keep.txt", "one\n", "c1")
+    sha = _commit_file(repo, "keep.txt", "two\n", "c2")
+    (repo / "keep.txt").unlink()
+    log = tmp_path / "guard.log"
+    stop = _stop_file(repo)
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    stop.write_text("stale\n")
+    stale = time.time() - 3600
+    os.utime(stop, (stale, stale))
+
+    mod = _load_module(POST_COMMIT, "githooks_post_commit_stopstale")
+    _drive_watchdog_inproc(monkeypatch, mod, repo, sha, ["keep.txt"], log)
+
+    assert (repo / "keep.txt").read_text() == "two\n", (
+        "an older stop file disabled a watchdog it was not meant for"
+    )
+    assert "keep.txt" in "\n".join(_log_rows(log)), (
+        "the genuine reversion wrote no ledger row"
+    )
+
+
+def test_post_commit_watchdog_rechecks_operation_before_each_restore(
+    tmp_path: Path, monkeypatch,
+):
+    """A rebase starting mid-poll must block every restore in that poll.
+
+    `_operation_in_progress` is False on the poll-top probe and True on every
+    later call, so only the per-file re-check can stop the two reverts.
+    """
+    repo = _init_repo(tmp_path / "recheck")
+    (repo / "a.txt").write_text("a1\n")
+    (repo / "b.txt").write_text("b1\n")
+    _commit_all(repo, "base")
+    (repo / "a.txt").write_text("a2\n")
+    (repo / "b.txt").write_text("b2\n")
+    sha = _commit_all(repo, "c2")
+    (repo / "a.txt").write_text("a1\n")  # genuine reversions to the parent
+    (repo / "b.txt").write_text("b1\n")
+    log = tmp_path / "guard.log"
+
+    mod = _load_module(POST_COMMIT, "githooks_post_commit_recheck")
+    calls = {"n": 0}
+
+    def fake_operation_in_progress(repo_root):
+        calls["n"] += 1
+        return calls["n"] > 1  # False at the poll top, True from re-checks on
+
+    monkeypatch.setattr(mod, "_operation_in_progress", fake_operation_in_progress)
+    _drive_watchdog_inproc(monkeypatch, mod, repo, sha, ["a.txt", "b.txt"], log)
+
+    assert (repo / "a.txt").read_text() == "a1\n", (
+        "the first reverted file was restored although an operation started"
+    )
+    assert (repo / "b.txt").read_text() == "b1\n", (
+        "the second reverted file was restored although an operation started"
+    )
+    assert _log_rows(log) == [], "a mid-poll skip must write no ledger row"
+    assert calls["n"] >= 2, "the per-file re-check never re-evaluated the probe"
