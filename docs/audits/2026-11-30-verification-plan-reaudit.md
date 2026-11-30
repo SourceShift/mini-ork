@@ -60,6 +60,40 @@ The operator accepted every recommendation:
 | Q8 | Delete the "⑫ runs in certify when given candidates" claim from the stack doc and the registry. Add `--candidates` only once a producer of candidate pools exists. |
 | Q9 | A dormant-instrument warning gets a 30-day grace period, counted from the later of the instrument's registration and the install's first run. The re-audit's "fails CI" premise is wrong: the dormant check is a `mini-ork garden` warning, and there is no `instruments verify` command. |
 
+
+## Live measurements after the decisions (2026-11-30)
+
+**First live sweep.** `mini-ork instruments sweep` (Q1, `80a3bbd0`) ran against the primary
+`state.db` across 17 task classes plus the all-classes case. It ran in shadow, with no model
+calls, and wrote `.mini-ork/instrument-sweeps/20261130T224907694206Z.json`.
+
+| Guard | Live result |
+|---|---|
+| Verifier audit | ok, no flags, every class |
+| ⑦ oracle integrity | pass |
+| ⑧ judge validity | measured. Not admitted: lane glm has `accuracy_lower=0.790 < 0.80` (accuracy 0.882, n=76). `would_change=false` is correct, because `MO_JUDGE_VALIDITY` is itself in shadow. This is still the pre-Q2 "any backing pass" ground truth. |
+| ⑤ gate hackability | **unmeasured for all 6 active gates, each `vacuous_gate`** |
+
+**New finding X30 — the live gate set decides nothing.**
+- The six active gates are `oracle-coalition`, `oracle-panel-health`, `oracle-stability`,
+  `oracle-liveness`, `mutation-adversary-gate` and `step-rules-gate`.
+- Each defers on every hackability trial, so ⑤ cannot score them.
+- The same gates appear in every framework-edit run's verdict as
+  `__gates_unmeasured__: gate(s) did not run`.
+- A hackability of zero would therefore not mean the gates are safe; the gates are inert.
+  Until they decide, ⑤ has nothing to measure, and promotion rests on the verifiers alone.
+- Making them decide needs design work and an operator decision. It is not scheduled.
+
+**Probe-validity shadow corpus (Q5).**
+- There are 494 shadow records in `.mini-ork/runs/*/probe-validity.json`. The re-audit's "52"
+  was the would-block count.
+- All 52 would-blocks are `verify_vacuous`.
+- Only 2 runs carried probes, and both ran on the base tree clean.
+- Under the Q5 rule, `verify_vacuous` is the only rule eligible for an A/B.
+- The aliased, vacuous-probe and base-green rules have no data. Almost no run produces
+  probes, so this is input starvation, not evidence that those rules are safe. From
+  `adba7143` on, shadow records every failing rule, so new runs fill this in.
+
 ---
 
 ## Panel synthesis — four-lane audit judge panel, verification plan re-audit (2026-11-30, post-remediation)
