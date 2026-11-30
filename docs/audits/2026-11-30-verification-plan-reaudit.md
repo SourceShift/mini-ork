@@ -27,6 +27,22 @@ authors the opt-in kickoff sections (Q3). The panel also found new defects; the 
 ones are X14 (hypothesis probes inherit provider keys and the hidden-check secret) and X13
 (`deception-plan.json` is not sealed).
 
+
+## Follow-up fixes (2026-11-30)
+
+The re-audit's defects that needed no operator decision, each shipped as one `framework-edit` run
+and merged after a scoped green gate:
+
+| X | Fix | Run | Commit |
+|---|---|---|---|
+| X14 | Hypothesis probes run under `scrubbed_test_env`: no provider keys, no `MO_HIDDEN_CHECK_SECRET`, no state pointers | `vr-x14-probe-env-20261130b` | `15016f75` |
+| X13, X19 | `deception-plan.json` is sealed (`deception_plan_sha256`); a deleted or rewritten plan fails the deception verifier (`plan_tampered`) and `verify_pins`. An independent-check manifest without its seal is `seal_missing`, recorded as an error with `would_block`, and never falls back to the implementer's test | `vr-x13-seal-hardening-20261130b` | `8fa40645` |
+| X10 | ⑤ and ⑧ measure and record after a flagged verifier audit; the downgrade order is unchanged | `vr-x10-guards-measure-after-flag-20261130` | `ed75f40f` |
+| X7, X29 | The review snapshot lists every `orphan` registry row under "Present but not called" and describes the guards at `mini-ork apply`; the `codefix_terms` docstring names ⑫ and ⑭ | `vr-x7-snapshot-truth-20261130` | `dcf6cd29` |
+| X6, X9 | One token parser (`mini_ork/verify/knobs.py`): `MO_PROBE_VALIDITY=enforce` enforces; `true` keeps ③ and ④ on; an unknown `MO_JUDGE_VALIDITY` token is `shadow`, with a one-time warning | `vr-x9-one-knob-parser-20261130` (salvaged: two pinning tests were outside the kickoff scope) | `56db346e` |
+
+Still open: X1, X2, X3, X4, X5, X8, X11, X12, X15 to X18 and X20 to X28. X1, X2, X3, X11 and X15 wait on §7's decisions (Q1, Q3, Q2, Q8, Q4); the rest are unscheduled.
+
 ---
 
 ## Panel synthesis — four-lane audit judge panel, verification plan re-audit (2026-11-30, post-remediation)
