@@ -6,7 +6,7 @@
 
 image:
   repository: mini-ork/server
-  tag: "0.10.0"
+  tag: "0.11.0"
   pullPolicy: IfNotPresent
 
 # The run store is SQLite: a single writer on a single filesystem, and Postgres

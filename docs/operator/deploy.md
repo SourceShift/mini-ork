@@ -170,7 +170,7 @@ helm install mini-ork deploy/helm/mini-ork \
   --namespace mini-ork --create-namespace \
   --set existingSecret=mini-ork-secrets \
   --set image.repository=registry.example.com/mini-ork/server \
-  --set image.tag=0.10.0
+  --set image.tag=0.11.0
 ```
 
 The Secret is consumed only through `envFrom.secretRef`. It must carry

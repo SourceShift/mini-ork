@@ -133,7 +133,7 @@ rule that a vacuous check is not a pass.
 - **Reflection** shrinks its batch on a deadline hit instead of wedging the window, and grows it
   back only after a pass with room to spare. (0455b028, 584aac23)
 - **Lessons are reranked on measured effect**, from the arm rather than the population gap, and
-  carry a deterministic holdout slice. (189, b812c86f)
+  carry a deterministic holdout slice. (e9869d4b, b812c86f)
 - **`task_class:` inline in `workflow.yaml`** is a valid spelling; a `partition_key` is refused
   rather than silently dropped. (c9513650, 6b418723)
 
