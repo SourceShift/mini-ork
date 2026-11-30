@@ -89,11 +89,19 @@ installed pack is picked up with no extra wiring.
 
 ### Review before install
 
-Install always prints a read-only review first: pack name, version, source and
-commit; the recipes and their `verifier_ref`s; and each verifier's first 40
-lines. Risky commands (the same deny patterns as the recipe builder's
+Install always prints a read-only review first: pack name, version, source,
+commit and tier; the recipes and their `verifier_ref`s; and each verifier's
+first 40 lines. Risky commands (the same deny patterns as the recipe builder's
 `risky_checks`, imported from `mini_ork.recipe_builder` — never copied) are
-listed per file. **No pack code is executed** during review or install.
+listed per file with the flagged `file:line: <the line>` so the warning refers
+to lines that exist. **No pack code is executed** during review or install.
+
+Markdown files (`.md`) under a provided recipe or skill are reviewed per tier:
+in the **secure** tier a risky hit anywhere in the file — code *or* **prose**
+— blocks the install (the whole-file rule). The whole file is scanned as one
+string, so a phrase split by a soft line break (`rm -rf` / `/`) still blocks.
+In the **simple** tier risky code warns and prose mentions are advisory
+`note:` lines; a code command split across fenced lines is still a warning.
 
 ### Confirmation tiers
 
@@ -105,7 +113,8 @@ unreadable file, or a tier other than `simple`/`secure`, is a config error
 **Simple** (laptop tier, no server or account):
 
 - `--yes` confirms, or a TTY `y`;
-- risky commands are printed as warnings and the install proceeds.
+- risky code is printed as warnings and the install proceeds; risky prose in a
+  markdown file is an advisory `note:` and never blocks.
 
 **Secure** (shared or hostile deployments):
 
@@ -117,9 +126,10 @@ unreadable file, or a tier other than `simple`/`secure`, is a config error
 - the typed pack **name** confirms;
 - any risky command **blocks** the install (exit 1). The scan covers every
   verifier, every file under a provided recipe whose name ends in `.py`,
-  `.sh` or `.bash` (or which carries an executable bit), and every `check:`
-  string in a recipe's `recipe.spec.json`. Markdown prompts (`.md`) are
-  documentation, not executable content, and are **not** scanned.
+  `.sh` or `.bash` (or which carries an executable bit), every `check:`
+  string in a recipe's `recipe.spec.json`, and every markdown file (`.md`)
+  under a provided recipe or skill **whole** — code *and* prose (the
+  whole-file rule; see "Review before install").
 
 The canonical digest used by `sha256` is the SHA-256 of sorted
 `<posix-relative-path>\0<sha256-of-file>\n` lines over exactly the files the
@@ -141,14 +151,14 @@ provides = (
     .get("provides")
     or {}
 )
-files = []
+files = set()
 for kind in ("recipes", "verifiers", "skills"):
     for entry in provides.get(kind) or []:
         base = root / entry
         if base.is_file():
-            files.append(base)
+            files.add(base)
         elif base.is_dir():
-            files.extend(p for p in base.rglob("*") if p.is_file())
+            files.update(p for p in base.rglob("*") if p.is_file())
 lines = sorted(
     (p.relative_to(root).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest())
     for p in files

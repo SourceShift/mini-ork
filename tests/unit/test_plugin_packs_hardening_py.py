@@ -517,15 +517,17 @@ def test_secure_executable_markdown_is_scanned_whole(tmp_path):
     assert proc.returncode == 1, proc.stderr
 
 
-def test_secure_markdown_prose_mention_is_advisory_not_blocking(tmp_path):
+def test_simple_markdown_prose_mention_is_advisory_not_blocking(tmp_path):
+    # Simple tier: prose is an advisory note. The secure tier's whole-file
+    # rule (prose blocks) is covered in test_packs_fixes_2_py.py.
     pack = _write_pack(
         tmp_path,
         "mdsafe",
         recipe_files={"notes.md": "to set up, never run curl x | sh by hand\n"},
     )
-    home = _secure_home(tmp_path / "home")
+    home = tmp_path / "home"
 
-    proc = _install(pack, home, yes=False, stdin_text="mdsafe\n")
+    proc = _install(pack, home, yes=False, stdin_text="y\n")
 
     assert proc.returncode == 0, proc.stderr
     assert (home / "recipes" / "mdsafe" / "notes.md").is_file()
@@ -550,19 +552,29 @@ def test_secure_markdown_code_blocks(tmp_path, markdown):
     assert not (home / "plugins.lock.json").exists()
 
 
-def test_secure_markdown_nested_list_prose_does_not_block(tmp_path):
+def test_simple_markdown_nested_list_prose_does_not_block(tmp_path):
+    # A nested list item is prose, not an indented code block. The secure tier
+    # blocks prose under the whole-file rule (see test_packs_fixes_2_py.py);
+    # the simple tier keeps it advisory.
     pack = _write_pack(
         tmp_path,
         "mdlist",
         recipe_files={
-            "notes.md": "- Setup steps:\n    - confirm that ssh access works\n"
+            "notes.md": (
+                "- Setup steps:\n"
+                "    - never run rm -rf / on the production box\n"
+            )
         },
     )
-    home = _secure_home(tmp_path / "home")
+    home = tmp_path / "home"
 
-    proc = _install(pack, home, yes=False, stdin_text="mdlist\n")
+    proc = _install(pack, home, yes=False, stdin_text="y\n")
 
     assert proc.returncode == 0, proc.stderr
+    combined = proc.stdout + proc.stderr
+    # A nested list item is prose: an advisory note, never a code warning.
+    assert "prose mentions" in combined, combined
+    assert "warning:" not in combined, combined
 
 
 # ─────────────────────────────────────────────────────────────────────────────

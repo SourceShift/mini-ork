@@ -107,12 +107,22 @@ def scan_text_for_risky(text: str) -> list[dict]:
 
 
 # Markdown *code* — fenced blocks (any language), indented blocks, and inline
-# spans. Prose is deliberately excluded: a prompt that says "never run
-# `rm -rf /`" documents a pattern instead of executing it, so it must not block
-# an install. Only the code an agent could copy out and run is treated as risky.
+# spans. In the simple tier prose is deliberately excluded: a prompt that says
+# "never run `rm -rf /`" documents a pattern instead of executing it, so it is
+# an advisory note, not a warning. The secure tier applies a whole-file rule
+# instead — any risky hit, code or prose, blocks — because prose that tells an
+# agent to pipe a remote installer into a shell must not install unattended.
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
 _LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+#: A leading blockquote marker chain (`>`, `>>`, `> >`, …). Stripped before the
+#: line is classified, so a fence or an indented block inside a quote is code.
+_BLOCKQUOTE_RE = re.compile(r"^(?: {0,3}> ?)+")
+
+
+def _strip_blockquote(line: str) -> str:
+    """Remove one leading chain of ``>`` markers, keeping the quoted content."""
+    return _BLOCKQUOTE_RE.sub("", line, count=1)
 
 
 def _find_closing_ticks(line: str, start: int, ticks: int) -> int | None:
@@ -157,49 +167,65 @@ def _split_inline_code(line: str) -> tuple[list[str], str]:
     return spans, "".join(remainder)
 
 
-def _markdown_code_and_prose(text: str) -> tuple[list[str], list[tuple[int, str]]]:
-    """The code fragments and the prose lines (with their 1-based line numbers).
+def _markdown_code_and_prose(
+    text: str,
+) -> tuple[list[tuple[int, str, str]], list[tuple[int, str, str]]]:
+    """``(code, prose)`` entries as ``(line, fragment, displayed line)``.
+
+    ``fragment`` is the text matched against the deny patterns (an inline span,
+    or a fenced/indented line). ``displayed`` is the original line, so a review
+    can print ``file:line: <the line>`` even when only part of it was code.
 
     Fences are tracked by their marker character and run length so a shorter
     run inside a longer fence does not close it early. Inline spans are pulled
     out of prose, so a pattern is reported once, as code, not also as prose.
 
-    An indented block counts as code only when it starts after a blank line and
-    is not a list continuation: a nested list item or a wrapped paragraph
-    indented by four spaces is prose, and prose never blocks. Once an indented
-    code block starts, following indented and blank lines stay in it until a
-    non-indented line ends it.
+    Blockquote markers are stripped before a line is classified, so a fence or
+    an indented block inside a quote is code. Inside a fence that was *not*
+    opened in a quote they are literal content, so a ``> ``` `` line cannot
+    close an ordinary code block early. An indented block directly after a
+    closing fence is code too: the fence already ended the paragraph, so no
+    blank line is needed. Otherwise an indented block counts as code only when
+    it starts after a blank line and is not a list continuation — a nested list
+    item or a wrapped paragraph indented by four spaces is prose.
     """
-    code: list[str] = []
-    prose: list[tuple[int, str]] = []
-    fence: tuple[str, int] | None = None
+    code: list[tuple[int, str, str]] = []
+    prose: list[tuple[int, str, str]] = []
+    fence: tuple[str, int, bool] | None = None
     in_list = False
     indented_code = False
     previous_blank = True  # a document may open with an indented code block
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         if fence is not None:
-            char, length = fence
+            char, length, quoted = fence
+            # Blockquote markers are literal inside a fence opened outside a
+            # quote, so ``> ``` `` is code, not a fence close.
+            line = _strip_blockquote(raw) if quoted else raw
             closing = re.match(
                 r"^ {0,3}(" + re.escape(char) + "{" + str(length) + r",})\s*$",
                 line,
             )
             if closing:
                 fence = None
+                # A closing fence ends the paragraph, so an indented block may
+                # follow it directly (no separating blank line required).
+                previous_blank = True
             else:
-                code.append(line)
-            previous_blank = False
+                code.append((lineno, line, raw))
+                previous_blank = False
             continue
+        line = _strip_blockquote(raw)
         opening = _FENCE_OPEN_RE.match(line)
         if opening:
             run = opening.group(1)
-            fence = (run[0], len(run))
+            fence = (run[0], len(run), bool(_BLOCKQUOTE_RE.match(raw)))
             previous_blank = False
             continue
         blank = not line.strip()
         if indented_code:
             if blank or _INDENTED_CODE_RE.match(line):
                 if not blank:
-                    code.append(line)
+                    code.append((lineno, line, raw))
                 previous_blank = blank
                 continue
             indented_code = False
@@ -213,13 +239,14 @@ def _markdown_code_and_prose(text: str) -> tuple[list[str], list[tuple[int, str]
             in_list = False
         if indented and previous_blank and not in_list:
             indented_code = True
-            code.append(line)
+            code.append((lineno, line, raw))
             previous_blank = False
             continue
         spans, remainder = _split_inline_code(line)
-        code.extend(spans)
+        for span in spans:
+            code.append((lineno, span, raw))
         if remainder.strip():
-            prose.append((lineno, remainder))
+            prose.append((lineno, remainder, raw))
         previous_blank = False
     return code, prose
 
@@ -231,15 +258,94 @@ def scan_markdown_for_risky(
 
     ``code_hits`` are risky-command hits inside code (the blocking surface);
     ``prose_mentions`` are ``(line, pattern)`` pairs found in prose, which the
-    review reports as advisory notes and which never block.
+    review reports as advisory notes in the simple tier and treats as blocking
+    in the secure tier.
     """
     code, prose = _markdown_code_and_prose(text)
-    code_hits = scan_text_for_risky("\n".join(code))
+    code_hits = scan_text_for_risky(
+        "\n".join(fragment for _lineno, fragment, _display in code)
+    )
     mentions: list[tuple[int, str]] = []
-    for lineno, segment in prose:
+    for lineno, segment, _display in prose:
         for hit in scan_text_for_risky(segment):
             mentions.append((lineno, hit["pattern"]))
     return code_hits, mentions
+
+
+def _markdown_hits(text: str, tier: str) -> tuple[list[dict], list[dict]]:
+    """Per-line ``{"pattern", "line", "text"}`` code and prose hits.
+
+    Each fragment is matched on its own so the review can name the line, then a
+    whole-text pass adds any pattern the fragments missed. A code phrase split
+    across fenced lines is caught in both tiers; in the secure tier the raw
+    file is scanned as one string too, so a phrase split by a soft line break
+    (``rm -rf`` / ``/``, ``chmod`` / ``777``) still blocks. A missed pattern is
+    kept with no line, because no single line contains it.
+    """
+    code, prose = _markdown_code_and_prose(text)
+    code_hits = _fragment_hits(code)
+    prose_hits = _fragment_hits(prose)
+
+    matched = {hit["pattern"] for hit in code_hits}
+    joined_code = "\n".join(fragment for _lineno, fragment, _display in code)
+    for hit in scan_text_for_risky(joined_code):
+        if hit["pattern"] not in matched:
+            matched.add(hit["pattern"])
+            code_hits.append({"pattern": hit["pattern"], "line": None, "text": ""})
+
+    if tier == "secure":
+        matched |= {hit["pattern"] for hit in prose_hits}
+        for hit in scan_text_for_risky(text):
+            if hit["pattern"] not in matched:
+                matched.add(hit["pattern"])
+                prose_hits.append(
+                    {
+                        "pattern": hit["pattern"],
+                        "line": None,
+                        "text": "",
+                        "prose": True,
+                    }
+                )
+    return code_hits, prose_hits
+
+
+def _fragment_hits(fragments: Iterable[tuple[int, str, str]]) -> list[dict]:
+    """Risky hits in ``(line, fragment, displayed)`` entries, one per pattern."""
+    hits: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+    for lineno, fragment, display in fragments:
+        for hit in scan_text_for_risky(fragment):
+            key = (lineno, hit["pattern"])
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append(
+                {"pattern": hit["pattern"], "line": lineno, "text": display}
+            )
+    return hits
+
+
+def _text_hits(text: str) -> list[dict]:
+    """Per-line risky hits for a script, verifier or whole-file markdown scan.
+
+    Each line is matched on its own so the review can name it, then any pattern
+    the whole-text scan finds that no single line did is kept (with no line) so
+    blocking semantics never regress.
+    """
+    hits: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for hit in scan_text_for_risky(line):
+            key = (lineno, hit["pattern"])
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append({"pattern": hit["pattern"], "line": lineno, "text": line})
+    matched = {hit["pattern"] for hit in hits}
+    for hit in scan_text_for_risky(text):
+        if hit["pattern"] not in matched:
+            hits.append({"pattern": hit["pattern"], "line": None, "text": ""})
+    return hits
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -897,36 +1003,43 @@ def _recipe_spec_check_hits(path: Path) -> list[dict]:
 
 
 def _risky_report(
-    manifest: Manifest, verifier_map: list[tuple[Path, str]]
+    manifest: Manifest, verifier_map: list[tuple[Path, str]], tier: str
 ) -> tuple[list[tuple[str, list[dict]]], list[str]]:
     """Risky hits over verifiers, recipe scripts, spec checks and skills.
 
     Returns ``(report, notes)``. ``report`` is the blocking/warning surface:
     risky hits in code (verifier bodies, recipe scripts, recipe spec checks,
-    skill scripts, and the *code* of every ``.md`` under a recipe or skill).
-    ``notes`` is advisory only — prose in a markdown file that merely mentions
-    a deny pattern is reported as ``note: <file>:<line>: prose mentions
-    <pattern>`` and never blocks, in either tier.
+    skill scripts) and in the *code* of every ``.md`` under a recipe or skill.
+    Each hit carries ``line`` and ``text`` so the review can print the flagged
+    line.
 
-    Markdown is no longer scanned whole: a prompt's fenced/indented/inline
-    code is code an agent may run, while its prose is documentation.
+    ``tier`` selects the markdown rule. In **simple**, prose that merely
+    mentions a deny pattern is an advisory ``note:`` and never blocks. In
+    **secure**, the whole-file rule applies: a risky hit anywhere in a markdown
+    file, code *or* prose, is blocking (flagged ``prose`` so the review can say
+    prose counts in the secure tier).
     """
     seen: dict[str, list[dict]] = {}
     notes: list[str] = []
     noted: set[tuple[str, int, str]] = set()
 
     def add(display: str, hits: list[dict]) -> None:
-        if hits:
-            seen.setdefault(display, []).extend(hits)
+        for hit in hits:
+            if hit:
+                seen.setdefault(display, []).append(hit)
 
-    def note(display: str, mentions: list[tuple[int, str]]) -> None:
-        for lineno, pattern in mentions:
+    def note(display: str, mentions: list[dict]) -> None:
+        for hit in mentions:
+            lineno = hit.get("line")
+            pattern = hit["pattern"]
             key = (display, lineno, pattern)
             if key in noted:
                 continue
             noted.add(key)
+            text = (hit.get("text") or "").strip()
+            suffix = f": {text[:160]}" if text else ""
             notes.append(
-                f"note: {display}:{lineno}: prose mentions {pattern}"
+                f"note: {display}:{lineno}: prose mentions {pattern}{suffix}"
             )
 
     def read(path: Path) -> str:
@@ -936,16 +1049,20 @@ def _risky_report(
             return ""
 
     def scan_markdown(display: str, path: Path) -> None:
-        code_hits, mentions = scan_markdown_for_risky(read(path))
+        code_hits, prose_hits = _markdown_hits(read(path), tier)
         add(display, code_hits)
-        note(display, mentions)
+        if tier == "secure":
+            # The whole-file rule: prose counts too, and blocks.
+            add(display, [dict(hit, prose=True) for hit in prose_hits])
+        else:
+            note(display, prose_hits)
 
     for path, display in verifier_map:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        add(display, scan_text_for_risky(text))
+        add(display, _text_hits(text))
 
     for recipe in manifest.recipes:
         for path in manifest.files:
@@ -961,9 +1078,14 @@ def _risky_report(
                 continue
             hits: list[dict] = []
             if path.name.endswith(_SCRIPT_SUFFIXES) or executable:
-                hits.extend(scan_text_for_risky(read(path)))
+                hits.extend(_text_hits(read(path)))
             if path.name == "recipe.spec.json":
-                hits.extend(_recipe_spec_check_hits(path))
+                # A spec check is a command string, not a source line; keep the
+                # pattern but no line so the review shows the file-level entry.
+                hits.extend(
+                    {"pattern": hit["pattern"], "line": None, "text": ""}
+                    for hit in _recipe_spec_check_hits(path)
+                )
             add(display, hits)
 
     for skill in manifest.skills:
@@ -976,26 +1098,80 @@ def _risky_report(
                 scan_markdown(display, path)
                 continue
             if path.name.endswith(_SCRIPT_SUFFIXES) or executable:
-                add(display, scan_text_for_risky(read(path)))
+                add(display, _text_hits(read(path)))
 
     report: list[tuple[str, list[dict]]] = []
     for display in sorted(seen):
-        by_pattern: dict[str, dict] = {}
+        by_key: dict[tuple, dict] = {}
         for hit in seen[display]:
-            by_pattern[hit["pattern"]] = hit
-        report.append((display, list(by_pattern.values())))
+            key = (
+                hit["pattern"],
+                hit.get("line"),
+                hit.get("text"),
+                hit.get("prose", False),
+            )
+            by_key[key] = hit
+        report.append((display, list(by_key.values())))
     return report, notes
 
 
+def _format_flagged_lines(
+    display: str, hits: list[dict], tier: str
+) -> list[str]:
+    """``file:line: <the line, truncated>`` for every flagged hit.
+
+    Prose hits are shown only in the secure tier, where they block, and their
+    line states that prose counts. One line is emitted per ``(line, text)`` so
+    a line matching several deny patterns is printed once.
+    """
+    out: list[str] = []
+    shown: set[tuple[str, int, str]] = set()
+    for hit in hits:
+        lineno = hit.get("line")
+        if lineno is None:
+            continue
+        text = hit.get("text") or ""
+        if hit.get("prose"):
+            if tier != "secure":
+                continue
+            rendered = (
+                f"{display}:{lineno}: prose mentions {hit['pattern']} "
+                f"(prose counts in the secure tier): {text[:160]}"
+            )
+            key = ("prose", lineno, rendered)
+        else:
+            rendered = f"{display}:{lineno}: {text[:160]}"
+            key = ("code", lineno, rendered)
+        if key in shown:
+            continue
+        shown.add(key)
+        out.append(rendered)
+    return out
+
+
 def render_review(
-    manifest: Manifest, source: ResolvedSource
+    manifest: Manifest, source: ResolvedSource, tier: str
 ) -> tuple[str, list[tuple[str, list[dict]]]]:
-    """Human-readable review plus ``[(display, risky_hits)]`` for the CLI."""
+    """Human-readable review plus ``[(display, risky_hits)]`` for the CLI.
+
+    ``tier`` states the markdown rule the install will apply, so the review and
+    the outcome agree on which hits block and which are advisory.
+    """
     lines: list[str] = []
     lines.append(f"Pack: {manifest.name}")
     lines.append(f"Version: {manifest.version}")
     lines.append(f"Source: {source.display}")
     lines.append(f"Commit: {source.commit or '(local directory)'}")
+    lines.append(f"Tier: {tier}")
+    if tier == "secure":
+        lines.append(
+            "Markdown rule: whole-file — any risky hit in a .md "
+            "(code or prose) blocks"
+        )
+    else:
+        lines.append(
+            "Markdown rule: code hits warn; prose mentions are advisory notes"
+        )
     if manifest.description:
         lines.append(f"Description: {manifest.description}")
     lines.append("")
@@ -1033,13 +1209,14 @@ def render_review(
                 lines.append(f"  | {line}")
         lines.append("")
 
-    risky, notes = _risky_report(manifest, verifier_map)
+    risky, notes = _risky_report(manifest, verifier_map, tier)
 
     if risky:
         lines.append("Risky commands:")
         for display, hits in risky:
             patterns = ", ".join(sorted({hit["pattern"] for hit in hits}))
             lines.append(f"  - {display}: {patterns}")
+            lines.extend(_format_flagged_lines(display, hits, tier))
     else:
         lines.append("Risky commands: none detected")
 
@@ -1325,7 +1502,7 @@ def install(
                 )
                 return EXIT_BLOCKED
 
-        review, risky = render_review(manifest, resolved)
+        review, risky = render_review(manifest, resolved, tier)
         review_stream.write(review)
         review_stream.flush()
         if risky:
@@ -1340,8 +1517,14 @@ def install(
                 "review the flagged lines above\n"
             )
 
-        # Confirmation.
+        # Confirmation. The prompt goes to the review stream before stdin is
+        # read, so a user at a terminal knows what to type and a piped install
+        # still reaches the read with the prompt already emitted.
         if tier == "secure":
+            review_stream.write(
+                f"Type the pack name ({manifest.name}) to install: "
+            )
+            review_stream.flush()
             answer = _read_line(stdin)
             if answer.strip() != manifest.name:
                 err.write(
@@ -1350,6 +1533,10 @@ def install(
                 )
                 return EXIT_USAGE
         elif not assume_yes:
+            review_stream.write(
+                f"Install {manifest.name} {manifest.version}? [y/N] "
+            )
+            review_stream.flush()
             answer = _read_line(stdin)
             if answer.strip().lower() not in ("y", "yes"):
                 err.write("mini-ork plugin: aborted (not confirmed)\n")

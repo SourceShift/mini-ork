@@ -498,9 +498,10 @@ def test_fenced_risky_code_by_tier(tmp_path, tier):
 
 
 def test_prose_only_skill_md_does_not_block_and_notes(tmp_path):
+    # Simple tier: prose is advisory. (The secure tier's whole-file rule is
+    # covered by tests/unit/test_packs_fixes_2_py.py.)
     home = tmp_path / "home"
     home.mkdir()
-    secure_home(home)
     pack = build_pack(
         tmp_path / "src",
         "skillpack",
@@ -508,7 +509,7 @@ def test_prose_only_skill_md_does_not_block_and_notes(tmp_path):
         files={"skills/demo/SKILL.md": "# Demo skill\n\n" + PROSE_RISKY_TEXT},
     )
 
-    code, out, err = run_install(str(pack), home, stdin_text="skillpack\n")
+    code, out, err = run_install(str(pack), home, assume_yes=True)
 
     assert code == packs.EXIT_OK, out + err
     assert "blocked" not in (out + err).lower()
@@ -518,9 +519,9 @@ def test_prose_only_skill_md_does_not_block_and_notes(tmp_path):
 
 
 def test_prose_only_recipe_prompt_does_not_block(tmp_path):
+    # Simple tier: prose is advisory. (The secure tier blocks it.)
     home = tmp_path / "home"
     home.mkdir()
-    secure_home(home)
     pack = build_pack(
         tmp_path / "src",
         "prosepack",
@@ -531,10 +532,14 @@ def test_prose_only_recipe_prompt_does_not_block(tmp_path):
         },
     )
 
-    code, out, err = run_install(str(pack), home, stdin_text="prosepack\n")
+    code, out, err = run_install(str(pack), home, assume_yes=True)
 
     assert code == packs.EXIT_OK, out + err
     assert "blocked" not in (out + err).lower()
+    # The risky phrase is prose, so it must be an advisory note, not code that
+    # raises a warning: that is what proves the classification.
+    assert "prose mentions" in out + err
+    assert "warning:" not in out + err
 
 
 # ── Done When 7: the digest doc formula ─────────────────────────────────────
