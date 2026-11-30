@@ -174,6 +174,8 @@ def _pin_learning_env(monkeypatch):
     monkeypatch.setenv("MO_LEARNING_SHRINKAGE_K", "5")
     monkeypatch.delenv("MO_REWARD_EVIDENCE_PAIRING", raising=False)
     monkeypatch.delenv("MO_REWARD_DIVERGENCE_ENQUEUE_LIMIT", raising=False)
+    # An operator's exported value must not decide what these probes measure.
+    monkeypatch.delenv("MO_REWARD_NON_BACKING_VERIFIERS", raising=False)
 
 
 @pytest.fixture(autouse=True)

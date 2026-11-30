@@ -146,12 +146,19 @@ def _abstain(reason: str) -> dict:
     }
 
 
-def _vacuous(reason: str) -> dict:
-    """Nothing to confirm: green, but claiming no coverage at all."""
+def _vacuous(reason: str, findings: list | None = None) -> dict:
+    """Nothing to confirm: green, but claiming no coverage at all.
+
+    ``status: "vacuous"`` is the vocabulary the engine's readers already use
+    (``eval_judge._verifier_passed``, ``execute_handlers``) to say "this
+    examined nothing"; the recorded verdict must not be a pass just because
+    ``pass`` is true.
+    """
     return {
         "verifier": "hypothesis",
         "pass": True,
         "verdict": "vacuous",
+        "status": "vacuous",
         "evidence_path": None,
         "checks_run": list(CHECK_NAMES),
         "failed_checks": [],
@@ -162,7 +169,7 @@ def _vacuous(reason: str) -> dict:
         "reasons": [],
         "checked_criteria": list(CHECK_NAMES),
         "error_summary": reason,
-        "findings": [],
+        "findings": list(findings) if findings else [],
     }
 
 
@@ -290,6 +297,20 @@ def main() -> int:
         entry for entry in entries
         if entry.get("outcome") == cascade.ABSTAINED
     ]
+    # A pass is only a judgement when a probe actually ran. No entry at all,
+    # or every entry abstained, means the cascade examined nothing — record
+    # that honestly (``status: "vacuous"``) while staying green and exit 0.
+    executed = [
+        entry for entry in entries
+        if entry.get("outcome") in (cascade.CONFIRMED, cascade.CLEARED)
+    ]
+    if not executed:
+        _emit(_vacuous(
+            "no hypothesis probe was executed — nothing examined",
+            [_finding(entry, False) for entry in abstained],
+        ))
+        sys.stderr.write("[hypothesis] vacuous: no executed probe\n")
+        return 0
     _emit(_pass(abstained, detail))
     sys.stderr.write(
         f"[hypothesis] {len(abstained)} unconfirmed hypothesis(es), "

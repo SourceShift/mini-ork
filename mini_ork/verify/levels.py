@@ -178,6 +178,25 @@ def read_single_verifier_payload(path):
     return found
 
 
+def is_vacuous_envelope(obj):
+    """True when ``obj`` declares that it examined nothing.
+
+    The verifiers publish the no-signal case under either ``status`` or
+    ``verdict`` (deception/security_oracle say ``status: "vacuous"``, hypothesis
+    says both); the value is compared lowercased and trimmed so a padded or
+    upper-case marker is the same declaration. Anything else — including a
+    missing field — is not a vacuous declaration, so callers keep their existing
+    reading of the envelope.
+    """
+    if not isinstance(obj, dict):
+        return False
+    for key in ("status", "verdict"):
+        value = obj.get(key)
+        if isinstance(value, str) and value.strip().lower() == "vacuous":
+            return True
+    return False
+
+
 def _read_json_dict(path):
     """The JSON object at ``path``, or None when absent/unparsable/not a dict."""
     try:
@@ -334,7 +353,10 @@ def _contract_from_recipe_verifiers(run_dir):
     vs UNVERIFIED from the task class). Any demonstrated failure (envelope
     ``pass:false`` or a failed gating check) REFUTES; an envelope that declares
     it could not run its tool (:func:`abstain_kind`) and an unparsable evidence
-    file with no refutation are both UNVERIFIED (abstain — never a pass)."""
+    file with no refutation are both UNVERIFIED (abstain — never a pass). A
+    vacuous envelope (:func:`is_vacuous_envelope`) contributes nothing at all:
+    when every considered envelope was vacuous the level is UNVERIFIED, and a
+    mix is decided by its non-vacuous envelopes only."""
     if not run_dir:
         return None, ""
     try:
@@ -346,10 +368,16 @@ def _contract_from_recipe_verifiers(run_dir):
     except OSError:
         return None, ""
     verdicts = {}
+    vacuous = []
     for name in names:
         obj = _read_verifier_evidence(os.path.join(run_dir, name))
         if obj is None:
             verdicts[name] = "unparsable"
+            continue
+        if is_vacuous_envelope(obj):
+            # The verifier examined nothing: its ``pass: true`` is not a proof
+            # of the contract level, so it contributes nothing to the decision.
+            vacuous.append(name)
             continue
         if abstain_kind(obj):
             # The tool could not run, so its checks say nothing about the code:
@@ -378,6 +406,9 @@ def _contract_from_recipe_verifiers(run_dir):
             "refuted" if (obj.get("pass") is False or gating_failed) else "proven"
         )
     if not verdicts:
+        if vacuous:
+            return UNVERIFIED, (
+                "every recipe verifier was vacuous (" + ", ".join(vacuous) + ")")
         return None, ""
     if "refuted" in verdicts.values():
         bad = ", ".join(n for n, v in verdicts.items() if v == "refuted")

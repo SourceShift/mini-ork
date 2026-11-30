@@ -547,7 +547,9 @@ def test_node_vacuous_when_no_dangerous_line(tmp_path):
     assert rc == 0
     assert envelope["pass"] is True
     assert envelope["verdict"] == "vacuous"
-    assert "status" not in envelope
+    # The vacuous envelope declares itself: a node that examined nothing must
+    # not be recorded as a pass just because ``pass`` is true.
+    assert envelope["status"] == "vacuous"
     assert envelope.get("error_summary")
 
 
@@ -555,10 +557,12 @@ def test_node_vacuous_when_no_dangerous_line(tmp_path):
 def test_node_fails_only_when_a_probe_confirms(tmp_path):
     repo = _repo_with_added_line(tmp_path, "repo_f", "eval(payload_node)\n")
     run_dir = tmp_path / "rd_f"
-    # Without a probe the pattern alone must not fail the node.
+    # Without a probe the pattern alone must not fail the node — and with
+    # nothing executed the envelope says so: vacuous, not pass.
     rc_clean, envelope_clean = _run_node(repo, run_dir)
     assert rc_clean == 0
-    assert envelope_clean["verdict"] == "pass"
+    assert envelope_clean["verdict"] == "vacuous"
+    assert envelope_clean["status"] == "vacuous"
     assert envelope_clean["findings"]
     assert all(f.get("gating") is False for f in envelope_clean["findings"])
 

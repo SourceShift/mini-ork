@@ -9,10 +9,12 @@ from that row trains the loop on the claim instead of the measurement.
 This module is the measurement half:
 
 * :func:`classify_run` reads ``verifier_results`` for one run id and returns
-  ``"backed"`` (at least one genuine pass), ``"contradicted"`` (rows exist but
-  none is a genuine pass), or ``"unmeasured"`` (no rows — or a database that
-  predates migration 0025). Only ``"contradicted"`` is evidence of
-  disagreement; absence of evidence is never treated as evidence of failure.
+  ``"backed"`` (at least one backing pass), ``"contradicted"`` (rows exist, but
+  none is a backing pass and not every row is a non-backing pass), or
+  ``"unmeasured"`` (no rows, a database that predates migration 0025, or only
+  non-backing passes — hazard scanners saying "found nothing"). Only
+  ``"contradicted"`` is evidence of disagreement; absence of evidence is never
+  treated as evidence of failure.
 * :func:`pair` applies that rule to a reward: a positive reward
   (``>= DEFAULT_POSITIVE``) with contradicted evidence is dropped (``None``);
   everything else passes through unchanged.
@@ -42,6 +44,7 @@ __all__ = [
     "CONTRADICTED_REASON",
     "DIVERGENCE_GATE_ID",
     "DEFAULT_ENQUEUE_LIMIT",
+    "NON_BACKING_VERIFIERS",
     "classify_run",
     "pair",
     "audit",
@@ -56,6 +59,36 @@ UNMEASURED = "unmeasured"
 BACKED = "backed"
 CONTRADICTED = "contradicted"
 
+#: Verifiers whose ``pass`` says "I found no hazard / had nothing to check",
+#: never "the change works". A row from one of these is not independent
+#: evidence for a reward. ``MO_REWARD_NON_BACKING_VERIFIERS`` — a comma list —
+#: replaces this set when present (an empty string means "back everything").
+NON_BACKING_VERIFIERS = {
+    "hypothesis",
+    "deception",
+    "security_oracle",
+    "security",
+    "dep_guard",
+    "fallback_guard",
+    "kickoff-contract",
+}
+
+_ENV_NON_BACKING = "MO_REWARD_NON_BACKING_VERIFIERS"
+
+
+def _non_backing_verifiers() -> set[str]:
+    """The non-backing verifier names in force for this call.
+
+    Read at call time — never at import time — so an operator can change the
+    classification between runs without reimporting the module. When the env
+    var is present it replaces the default set entirely; ``""`` yields the
+    empty set (every genuine pass backs again).
+    """
+    raw = os.environ.get(_ENV_NON_BACKING)
+    if raw is None:
+        return set(NON_BACKING_VERIFIERS)
+    return {name.strip() for name in raw.split(",") if name.strip()}
+
 #: Why a run classified as contradicted.
 CONTRADICTED_REASON = "run has verifier rows and none is a pass"
 
@@ -69,13 +102,18 @@ DEFAULT_ENQUEUE_LIMIT = 50
 def classify_run(con: sqlite3.Connection, run_id: Any) -> str:
     """Classify one run's independent verifier evidence.
 
-    ``"backed"`` — at least one row has ``verdict='pass'`` AND
-    ``is_false_positive=0``. An operator-marked false positive overrides the
-    verdict, so such a row is not a pass.
-    ``"contradicted"`` — rows exist for the run, but none is a genuine pass.
-    ``"unmeasured"`` — no rows for the run, or no ``verifier_results`` table
-    (legacy DBs predate migration 0025). This never raises: a writeback running
-    against a pre-0025 database must keep working.
+    ``"backed"`` — at least one *backing* pass: ``verdict='pass'``,
+    ``is_false_positive=0``, and ``verifier_name`` not in
+    :data:`NON_BACKING_VERIFIERS` (or its env override). A hazard scanner's
+    "found nothing" pass is not evidence the change works.
+    ``"contradicted"`` — rows exist for the run, but none is a backing pass and
+    not every row is a non-backing pass (a fail, an indeterminate, a vacuous,
+    a flagged row, or any mix).
+    ``"unmeasured"`` — no rows for the run, no ``verifier_results`` table
+    (legacy DBs predate migration 0025), or the run's only rows are non-backing
+    passes: nothing measured anything, so there is no disagreement to record.
+    This never raises: a writeback running against a pre-0025 database must
+    keep working.
 
     Read-only. The caller owns ``con``; this function neither commits nor
     closes it.
@@ -85,25 +123,34 @@ def classify_run(con: sqlite3.Connection, run_id: Any) -> str:
     key = str(run_id)
     if not key:
         return UNMEASURED
+    non_backing = _non_backing_verifiers()
     try:
-        row = con.execute(
-            "SELECT COUNT(*) AS total, "
-            "COALESCE(SUM(CASE WHEN verdict='pass' AND is_false_positive=0 "
-            "THEN 1 ELSE 0 END), 0) AS passes "
+        rows = con.execute(
+            "SELECT verdict, is_false_positive, verifier_name "
             "FROM verifier_results WHERE run_id=?",
             (key,),
-        ).fetchone()
+        ).fetchall()
     except sqlite3.OperationalError:
         return UNMEASURED
-    if row is None:
+    if not rows:
         return UNMEASURED
-    total = int(row[0] or 0)
-    passes = int(row[1] or 0)
-    if passes > 0:
+    backing = 0
+    only_non_backing_passes = True
+    for verdict, is_false_positive, verifier_name in rows:
+        genuine_pass = (
+            str(verdict) == "pass" and int(is_false_positive or 0) == 0
+        )
+        if not genuine_pass:
+            only_non_backing_passes = False
+            continue
+        if str(verifier_name) in non_backing:
+            continue
+        backing += 1
+    if backing > 0:
         return BACKED
-    if total > 0:
-        return CONTRADICTED
-    return UNMEASURED
+    if only_non_backing_passes:
+        return UNMEASURED
+    return CONTRADICTED
 
 
 def pair(reward: float | None, evidence: str) -> tuple[float | None, str]:

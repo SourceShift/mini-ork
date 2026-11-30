@@ -2924,6 +2924,44 @@ def _record_verifier_result(ctx: NodeDispatch, verdict: str) -> None:
         print(f"  [warn] verifier_results write lost: {exc}", file=sys.stderr)
 
 
+def _verifier_envelope_is_vacuous(ctx: NodeDispatch) -> bool:
+    """True when this node's verifier envelope says it examined nothing.
+
+    A declared verifier writes its merged stdout+stderr evidence at the run
+    root as ``verifier_<stem>.json`` (``<stem>`` is its ref basename without
+    ``.py``/``.sh``; the canonical verifier has no such file). Reuse the two
+    readers the engine already applies to that file: the single-payload reader
+    first, then the recipe-envelope reader for a merged log holding several
+    objects. A missing, unparsable or non-vacuous envelope returns False, so the
+    row keeps recording ``pass`` exactly as today.
+
+    Only the RECORDED verdict changes; a vacuous envelope keeps ``pass: true``
+    and exit 0, so the node's rc, retries and publish decision are untouched.
+    """
+    ref = (ctx.verifier_ref or "").strip()
+    if ref:
+        stem = ref[len("verifiers/"):] if ref.startswith("verifiers/") else ref
+        for suffix in (".sh", ".py"):
+            if stem.endswith(suffix):
+                stem = stem[:-3]
+                break
+    else:
+        stem = (ctx.node_id or "").strip()
+    run_dir = context_env("MINI_ORK_RUN_DIR", ctx.run_dir)
+    if not stem or not run_dir:
+        return False
+    path = os.path.join(run_dir, f"verifier_{stem}.json")
+    if not os.path.isfile(path):
+        return False
+    try:
+        obj = _levels.read_single_verifier_payload(path)
+        if obj is None:
+            obj = _levels._read_verifier_evidence(path)
+    except Exception:  # noqa: BLE001 — a broken envelope records 'pass' as today
+        return False
+    return _levels.is_vacuous_envelope(obj)
+
+
 def _handle_verifier(ctx: NodeDispatch):
     post_impl = not _verifier_runs_before_implementer(ctx.workflow, ctx.node_id)
 
@@ -2936,7 +2974,10 @@ def _handle_verifier(ctx: NodeDispatch):
             _record_verifier_result(ctx, "fail")
             return 1, "error"
         if ctx.publish_declared_outputs():
-            _record_verifier_result(ctx, "pass")
+            _record_verifier_result(
+                ctx,
+                "vacuous" if _verifier_envelope_is_vacuous(ctx) else "pass",
+            )
             return 0, "done"
         _record_verifier_result(ctx, "fail")
         return 1, "artifact_contract"
