@@ -43,6 +43,23 @@ and merged after a scoped green gate:
 
 Still open: X1, X2, X3, X4, X5, X8, X11, X12, X15 to X18 and X20 to X28. X1, X2, X3, X11 and X15 wait on §7's decisions (Q1, Q3, Q2, Q8, Q4); the rest are unscheduled.
 
+
+## Operator decisions on §7 (2026-11-30)
+
+The operator accepted every recommendation:
+
+| Q | Decision |
+|---|---|
+| Q1 | Do not turn on auto-apply. Add `mini-ork instruments sweep`, which runs ⑤ ⑦ ⑧ in shadow against the live DB, independent of `mini-ork apply`. |
+| Q2 | The execution side passes only when **all** backing verifiers pass. A lane is admitted only if it clears 0.80 at each of the 200-, 400- and 2000-row windows. |
+| Q3 | A planner node authors the opt-in sections (`## Independent check`, `## Security fix`, `- Deception target:`). It runs on a different model family from the implementer, and its output is sealed before the implementer starts. A section the human kickoff author wrote always wins. |
+| Q4 | No back-fill. Rows recorded before `8ec15d6f` are excluded by one date cutoff that every consumer reads through a single shared query. |
+| Q5 | Shadow evaluates every probe-validity rule. Next, analyse the existing shadow corpus. Run an A/B (n ≥ 30 runs per arm) only for rules with a non-zero would-block rate. |
+| Q6 | S2 is retired. A masked apply failure is an abstention, not a refutation. |
+| Q7 | cov:G09-T05 is skip. Coverage ground truth lives in the external TypeScript service. |
+| Q8 | Delete the "⑫ runs in certify when given candidates" claim from the stack doc and the registry. Add `--candidates` only once a producer of candidate pools exists. |
+| Q9 | A dormant-instrument warning gets a 30-day grace period, counted from the later of the instrument's registration and the install's first run. The re-audit's "fails CI" premise is wrong: the dormant check is a `mini-ork garden` warning, and there is no `instruments verify` command. |
+
 ---
 
 ## Panel synthesis — four-lane audit judge panel, verification plan re-audit (2026-11-30, post-remediation)
