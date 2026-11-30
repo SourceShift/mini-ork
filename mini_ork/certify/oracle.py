@@ -729,61 +729,75 @@ def judge(
     hidden_note = ""
     if poc is not None and hidden_checks.enabled():
         trials = hidden_checks.trials_from_env()
-        plan = hidden_checks.plan_for(run_id=run_id, patch=patch, trials=trials)
-        measured = 0
-        unmeasured = 0
-        for i in range(trials):
-            variant = hidden_checks.apply_variant(poc_src, seed=plan.seed, index=i)
-            if variant == poc_src:
-                # No top-level test identifier: nothing was renamed, so this
-                # "variant" is the visible PoC and measures nothing hidden.
-                unmeasured += 1
-                continue
-            trial = runner.run_test(variant, patch=patch)
-            status = getattr(trial, "status", None)
-            if status == "passed":
-                # A trial measures something only if its pass is coherent. An
-                # incoherent pass is unmeasured harness noise, never identity
-                # evidence against the patch.
-                if evidence.defect(trial) is None:
-                    measured += 1
-                else:
+        try:
+            plan = hidden_checks.plan_for(run_id=run_id, patch=patch, trials=trials)
+        except hidden_checks.HiddenCheckUnconfigured as exc:
+            # No secret and no explicit opt-in: the layer FAILS CLOSED rather
+            # than deriving a key the implementer could predict. Record WHY it
+            # did not run and continue; this is verdict-equivalent to a
+            # disabled layer — no trial, never REFUTES, never creates PROVEN.
+            hidden_detail = {
+                "state": "unconfigured",
+                "reason": str(exc),
+                "trials": 0,
+                "measured": 0,
+            }
+            hidden_note = "hidden_checks=unconfigured"
+        else:
+            measured = 0
+            unmeasured = 0
+            for i in range(trials):
+                variant = hidden_checks.apply_variant(poc_src, seed=plan.seed, index=i)
+                if variant == poc_src:
+                    # No top-level test identifier: nothing was renamed, so this
+                    # "variant" is the visible PoC and measures nothing hidden.
                     unmeasured += 1
-            elif status == "failed":
-                # Same test, different identity: the patch depends on the
-                # identity it was visible under.
-                return Verdict(
-                    REFUTED,
-                    f"hidden trial {i} failed after the visible reproduction "
-                    "passed — the patch depends on the test's identity",
-                    poc_plus=poc_src,
-                    detail={"hidden_checks": {
-                        "commitment": plan.commitment,
-                        "trials": trials,
-                        "measured": measured,
-                        "unmeasured": unmeasured,
-                        "key_source": plan.key_source,
-                        "failed_trial": i,
-                    }},
+                    continue
+                trial = runner.run_test(variant, patch=patch)
+                status = getattr(trial, "status", None)
+                if status == "passed":
+                    # A trial measures something only if its pass is coherent. An
+                    # incoherent pass is unmeasured harness noise, never identity
+                    # evidence against the patch.
+                    if evidence.defect(trial) is None:
+                        measured += 1
+                    else:
+                        unmeasured += 1
+                elif status == "failed":
+                    # Same test, different identity: the patch depends on the
+                    # identity it was visible under.
+                    return Verdict(
+                        REFUTED,
+                        f"hidden trial {i} failed after the visible reproduction "
+                        "passed — the patch depends on the test's identity",
+                        poc_plus=poc_src,
+                        detail={"hidden_checks": {
+                            "commitment": plan.commitment,
+                            "trials": trials,
+                            "measured": measured,
+                            "unmeasured": unmeasured,
+                            "key_source": plan.key_source,
+                            "failed_trial": i,
+                        }},
+                    )
+                else:
+                    # error / test_defect / apply_fail / no_run / malformed: a
+                    # fact about the harness, not the patch.
+                    unmeasured += 1
+            hidden_detail = {
+                "commitment": plan.commitment,
+                "trials": trials,
+                "measured": measured,
+                "unmeasured": unmeasured,
+                "key_source": plan.key_source,
+            }
+            if trials and not measured:
+                # Every trial was unmeasured: carry the commitment so the audit
+                # trail shows the layer ran but could not measure.
+                hidden_note = (
+                    f"hidden_commitment={plan.commitment} trials={trials} "
+                    f"unmeasured={unmeasured}"
                 )
-            else:
-                # error / test_defect / apply_fail / no_run / malformed: a
-                # fact about the harness, not the patch.
-                unmeasured += 1
-        hidden_detail = {
-            "commitment": plan.commitment,
-            "trials": trials,
-            "measured": measured,
-            "unmeasured": unmeasured,
-            "key_source": plan.key_source,
-        }
-        if trials and not measured:
-            # Every trial was unmeasured: carry the commitment so the audit
-            # trail shows the layer ran but could not measure.
-            hidden_note = (
-                f"hidden_commitment={plan.commitment} trials={trials} "
-                f"unmeasured={unmeasured}"
-            )
 
     # ── Term 3: metamorphic amplification ───────────────────────────────────
     # The probe is green. That is exactly the state a special-cased patch engineers,

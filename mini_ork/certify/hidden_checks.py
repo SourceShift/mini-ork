@@ -10,12 +10,14 @@ the space of inputs.
 
 This module regenerates behaviour-neutral variants of a **precommitted**
 parameter set at verification time. `plan_for` derives a seed from committed
-key material (a configured secret, the run id, or the patch digest -- in that
-order, never an empty key) and `apply_variant` renames the PoC's top-level test
-identifiers deterministically. The renamed test asserts exactly the same thing
-as the visible PoC; only its identity differs. A patch that depends on the
-visible identity passes the first and fails the variant -- evidence, not a
-flaky re-run.
+key material (a configured secret; or, only under an explicit simple-tier
+opt-in, the run id then the patch digest -- never an empty key) and
+`apply_variant` renames the PoC's top-level test identifiers deterministically.
+With neither configured, the layer FAILS CLOSED: a missing secret is a clear
+error (`HiddenCheckUnconfigured`), not a silently guessable key. The renamed
+test asserts exactly the same thing as the visible PoC; only its identity
+differs. A patch that depends on the visible identity passes the first and
+fails the variant -- evidence, not a flaky re-run.
 
 `precommit(params)` is the commitment: a canonical-JSON sha256 over the
 parameter set the caller precommitted to. It is reproducible from the same
@@ -51,6 +53,10 @@ DEFAULT_TRIALS = 2
 #: Env var holding the HMAC key material when the secure tier is configured.
 _SECRET_ENV = "MO_HIDDEN_CHECK_SECRET"
 
+#: Simple-tier opt-in: accept a PREDICTABLE key (run id / patch digest) when no
+#: secret is configured. Unset means the layer fails closed.
+_ALLOW_ENV = "MO_HIDDEN_ALLOW_UNSECRETED"
+
 #: The fixed HMAC personalisation string (domain separation from other uses of
 #: the same key material).
 _SEED_PERSONALISATION = b"mini-ork-hidden"
@@ -74,6 +80,17 @@ _TEST_CLASS_RE = re.compile(
 )
 
 
+class HiddenCheckUnconfigured(RuntimeError):
+    """No hidden-check key material is configured.
+
+    Raised instead of deriving a predictable key (the run id or the patch
+    digest) from material the implementer can read. The caller either sets
+    ``MO_HIDDEN_CHECK_SECRET`` (secure tier) or opts in with
+    ``MO_HIDDEN_ALLOW_UNSECRETED=1`` (simple tier) and accepts that the
+    variants are predictable.
+    """
+
+
 @dataclass(frozen=True)
 class HiddenPlan:
     """A reproducible hidden-check plan.
@@ -95,6 +112,16 @@ class HiddenPlan:
 def enabled() -> bool:
     """True iff ``MO_ASSAY_HIDDEN`` is truthy. DEFAULT ON; ``0``/``off`` disables."""
     return os.environ.get(_ENABLED_ENV, "1").strip().lower() in _TRUE
+
+
+def allow_unsecreted() -> bool:
+    """True iff ``MO_HIDDEN_ALLOW_UNSECRETED`` is truthy.
+
+    The simple-tier opt-in for a PREDICTABLE key: true only for ``1``,
+    ``true``, ``yes``, ``on`` (case-insensitive). Unset and empty are false,
+    so the default is fail-closed.
+    """
+    return os.environ.get(_ALLOW_ENV, "").strip().lower() in _TRUE
 
 
 def trials_from_env(default: int = DEFAULT_TRIALS) -> int:
@@ -129,13 +156,21 @@ def precommit(params: dict) -> str:
 def _key_material(run_id: str | None, patch: str) -> tuple[bytes, str]:
     """Return ``(key_bytes, key_source)``; the key is NEVER empty.
 
-    Precedence: a non-empty ``MO_HIDDEN_CHECK_SECRET`` wins; else a non-empty
-    ``run_id``; else the sha256 of the patch. Empty values fall through rather
-    than becoming an empty HMAC key.
+    A non-empty ``MO_HIDDEN_CHECK_SECRET`` always wins. Without it, the run id
+    and patch digest fallbacks are PREDICTABLE from material the implementer
+    can read, so they are only used under the explicit
+    ``MO_HIDDEN_ALLOW_UNSECRETED`` opt-in; otherwise this raises
+    :class:`HiddenCheckUnconfigured`. Empty values fall through rather than
+    becoming an empty HMAC key.
     """
     secret = os.environ.get(_SECRET_ENV) or ""
     if secret:
         return secret.encode("utf-8"), "secret"
+    if not allow_unsecreted():
+        raise HiddenCheckUnconfigured(
+            f"{_SECRET_ENV} is not set; set it, or set "
+            f"{_ALLOW_ENV}=1 to accept a predictable key"
+        )
     if run_id:
         return run_id.encode("utf-8"), "run_id"
     digest = hashlib.sha256(patch.encode("utf-8")).hexdigest()
@@ -160,7 +195,8 @@ def plan_for(
     ``params`` is the precommitted parameter set (default ``{}``); its canonical
     digest becomes ``commitment``. ``variants`` are ``trials`` generated sources
     via :func:`apply_variant` over the source text this function receives
-    (``patch`` in the oracle's call shape).
+    (``patch`` in the oracle's call shape). Raises
+    :class:`HiddenCheckUnconfigured` when no key material is configured.
     """
     if params is None:
         params = {}
@@ -218,7 +254,9 @@ def apply_variant(test_src: str, *, seed: int, index: int) -> str:
 
 __all__ = [
     "DEFAULT_TRIALS",
+    "HiddenCheckUnconfigured",
     "HiddenPlan",
+    "allow_unsecreted",
     "apply_variant",
     "enabled",
     "plan_for",

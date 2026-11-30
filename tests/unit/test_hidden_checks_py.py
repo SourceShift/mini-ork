@@ -81,9 +81,16 @@ SUFFIX_RE = re.compile(r"_h[0-9a-f]{8}_\d+\Z")
 
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch):
-    """No leaked hiding config; downstream assay terms off for determinism."""
-    for var in ("MO_HIDDEN_CHECK_SECRET", "MO_ASSAY_HIDDEN", "MO_HIDDEN_TRIALS"):
+    """No leaked hiding config; downstream assay terms off for determinism.
+
+    The simple-tier opt-in is ON here so the pre-existing tests keep exercising
+    today's ``run_id``/``patch_digest`` fallback; the fail-closed tests below
+    delete it explicitly. No secret is ever configured.
+    """
+    for var in ("MO_HIDDEN_CHECK_SECRET", "MO_HIDDEN_ALLOW_UNSECRETED",
+                "MO_ASSAY_HIDDEN", "MO_HIDDEN_TRIALS"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("MO_HIDDEN_ALLOW_UNSECRETED", "1")
     monkeypatch.setenv("MO_ASSAY_RELATIONS", "0")
     monkeypatch.setenv("MO_ASSAY_DIFFERENTIAL", "0")
     monkeypatch.setenv("MO_ASSAY_DISCRIMINATION", "0")
@@ -118,6 +125,75 @@ def test_precommit_changes_with_any_value():
 
 def test_default_trials_is_two():
     assert hidden_checks.DEFAULT_TRIALS == 2
+
+
+# ── 1b. fail-closed key material (Done When 1-3) ────────────────────────────
+
+UNCONFIGURED_MESSAGE = (
+    "MO_HIDDEN_CHECK_SECRET is not set; set it, or set "
+    "MO_HIDDEN_ALLOW_UNSECRETED=1 to accept a predictable key"
+)
+
+
+@pytest.mark.parametrize("raw", ["1", "true", "yes", "on", "TRUE", "Yes", "ON"])
+def test_allow_unsecreted_truthy_values(monkeypatch, raw):
+    monkeypatch.setenv("MO_HIDDEN_ALLOW_UNSECRETED", raw)
+    assert hidden_checks.allow_unsecreted()
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "no", "off", "false", "2", "maybe"])
+def test_allow_unsecreted_falsy_values(monkeypatch, raw):
+    if raw is None:
+        monkeypatch.delenv("MO_HIDDEN_ALLOW_UNSECRETED", raising=False)
+    else:
+        monkeypatch.setenv("MO_HIDDEN_ALLOW_UNSECRETED", raw)
+    assert not hidden_checks.allow_unsecreted()
+
+
+def test_unconfigured_exception_is_exported():
+    assert "HiddenCheckUnconfigured" in hidden_checks.__all__
+    assert issubclass(hidden_checks.HiddenCheckUnconfigured, RuntimeError)
+
+
+def test_key_material_raises_when_unconfigured(monkeypatch):
+    monkeypatch.delenv("MO_HIDDEN_CHECK_SECRET", raising=False)
+    monkeypatch.delenv("MO_HIDDEN_ALLOW_UNSECRETED", raising=False)
+    with pytest.raises(hidden_checks.HiddenCheckUnconfigured) as caught:
+        hidden_checks._key_material("run-1", PATCH)
+    assert str(caught.value) == UNCONFIGURED_MESSAGE
+    with pytest.raises(hidden_checks.HiddenCheckUnconfigured):
+        hidden_checks._key_material(None, PATCH)
+    # An explicit "no" is still no opt-in.
+    monkeypatch.setenv("MO_HIDDEN_ALLOW_UNSECRETED", "0")
+    with pytest.raises(hidden_checks.HiddenCheckUnconfigured):
+        hidden_checks._key_material("run-1", PATCH)
+
+
+def test_plan_for_propagates_unconfigured(monkeypatch):
+    monkeypatch.delenv("MO_HIDDEN_CHECK_SECRET", raising=False)
+    monkeypatch.delenv("MO_HIDDEN_ALLOW_UNSECRETED", raising=False)
+    with pytest.raises(hidden_checks.HiddenCheckUnconfigured):
+        hidden_checks.plan_for(run_id="run-1", patch=PATCH, trials=0)
+
+
+def test_opt_in_keeps_run_id_and_patch_digest_fallbacks(monkeypatch):
+    monkeypatch.delenv("MO_HIDDEN_CHECK_SECRET", raising=False)
+    monkeypatch.setenv("MO_HIDDEN_ALLOW_UNSECRETED", "1")
+    key, source = hidden_checks._key_material("run-1", PATCH)
+    assert (key, source) == (b"run-1", "run_id")
+    key, source = hidden_checks._key_material(None, PATCH)
+    digest = hashlib.sha256(PATCH.encode("utf-8")).hexdigest().encode("utf-8")
+    assert (key, source) == (digest, "patch_digest")
+
+
+def test_secret_takes_precedence_over_the_opt_in(monkeypatch):
+    monkeypatch.setenv("MO_HIDDEN_CHECK_SECRET", "s3cret-key")
+    with_opt_in = hidden_checks.plan_for(run_id="run-1", patch=PATCH, trials=0)
+    monkeypatch.delenv("MO_HIDDEN_ALLOW_UNSECRETED", raising=False)
+    without_opt_in = hidden_checks.plan_for(run_id="run-1", patch=PATCH, trials=0)
+    assert with_opt_in.key_source == "secret"
+    assert without_opt_in.key_source == "secret"
+    assert with_opt_in.seed == without_opt_in.seed == _seed_for(b"s3cret-key")
 
 
 # ── 2. plan_for ──────────────────────────────────────────────────────────────
@@ -390,6 +466,52 @@ def test_hidden_variants_are_neutral_variants_of_the_poc():
         body = "\n".join(lines[1:])
         assert re.sub(r"_h[0-9a-f]{8}_\d+\b", "", body) == POC
         assert not re.search(r"^def test_repro\(", body, re.M)
+
+
+# ── 4b. unconfigured layer (Done When 1) ────────────────────────────────────
+
+
+def _close_hidden_checks(monkeypatch):
+    monkeypatch.delenv("MO_HIDDEN_CHECK_SECRET", raising=False)
+    monkeypatch.delenv("MO_HIDDEN_ALLOW_UNSECRETED", raising=False)
+
+
+def test_judge_unconfigured_records_state_and_runs_no_trial(monkeypatch):
+    _close_hidden_checks(monkeypatch)
+    runner = HiddenRunner()
+    verdict = _judge(runner)
+    assert runner.hidden_calls() == []
+    record = verdict.detail["hidden_checks"]
+    assert record["state"] == "unconfigured"
+    assert record["reason"] == UNCONFIGURED_MESSAGE
+    assert record["trials"] == 0
+    assert record["measured"] == 0
+    # No key was derived, so none is recorded.
+    assert "commitment" not in record
+    assert "key_source" not in record
+    assert "hidden_checks=unconfigured" in verdict.reason
+
+
+def test_judge_unconfigured_is_verdict_equivalent_to_disabled(monkeypatch):
+    _close_hidden_checks(monkeypatch)
+    verdict = _judge(HiddenRunner())
+    monkeypatch.setenv("MO_ASSAY_HIDDEN", "0")
+    disabled = _judge(HiddenRunner())
+    assert verdict.verdict == disabled.verdict
+    assert verdict.verdict not in (PROVEN, REFUTED)
+    assert disabled.reason in verdict.reason
+    assert "hidden_checks" not in disabled.detail
+
+
+def test_judge_only_swallows_the_unconfigured_exception(monkeypatch):
+    """An unconfigured layer must not mask a genuine key-material failure."""
+
+    def _genuine_failure(*_args, **_kwargs):
+        raise ValueError("genuine key-material failure")
+
+    monkeypatch.setattr(hidden_checks, "plan_for", _genuine_failure)
+    with pytest.raises(ValueError, match="genuine key-material failure"):
+        _judge(HiddenRunner())
 
 
 # ── 5. certificate ───────────────────────────────────────────────────────────

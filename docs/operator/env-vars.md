@@ -34,9 +34,15 @@ The command writes local credentials to
 `$MINI_ORK_HOME/config/secrets.local.sh`, which is ignored by Git. See
 [provider triage](provider-triage.md) for provider-specific diagnosis.
 
-`MO_HIDDEN_CHECK_SECRET` belongs in `$MINI_ORK_HOME/config/secrets.local.sh`;
-when unset, hidden checks fall back to `run_id` then the patch digest and say
-so in the certificate (`key_source`).
+`MO_HIDDEN_CHECK_SECRET` belongs in `$MINI_ORK_HOME/config/secrets.local.sh`.
+The hidden-check layer fails closed without it: when the secret is unset and
+the opt-in below is not given, the layer records `unconfigured` in the oracle
+verdict's `hidden_checks` detail and runs no trials instead of deriving a predictable key.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MO_HIDDEN_CHECK_SECRET` | *(unset)* | HMAC key material for the hidden-check variants. This is the secure tier: set it in `secrets.local.sh`. |
+| `MO_HIDDEN_ALLOW_UNSECRETED` | *(unset)* | Simple-tier opt-in for a **predictable** key. Accepts `1`, `true`, `yes`, `on` (case-insensitive); any other value — and unset — leaves the layer fail-closed. When set, the key falls back to the run id (then the patch digest, when no run id is given), so the variants are predictable from the run id and `key_source` says so in the certificate. Prefer `MO_HIDDEN_CHECK_SECRET` wherever the run id is visible to the implementer. |
 
 ## Cost
 
