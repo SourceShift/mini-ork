@@ -165,10 +165,13 @@ paths:
               required: [q]
               properties:
                 q: {type: string}
+                collection: {type: string}      # what --param-default fills below
 ```
 
-- `x-mini-ork-read-only: true` exposes the operation without `--allow-writes`.
-  Without the flag (or the extension) a POST stays hidden.
+- `x-mini-ork-read-only: true` exposes a read-only `POST` without `--allow-writes`.
+  The flag is honoured on `POST` only: on any other write verb it is ignored and
+  one stderr line records the refusal, so a spec cannot reclassify a `DELETE` or
+  `PUT` as a read. Without the flag (or the extension) a POST stays hidden.
 - `x-mini-ork-extract` compacts the JSON response. `items` points at a list;
   `text`, `score` and `source` are dotted paths inside each item. An optional
   `error_code` path turns any value that is not a numeric zero (a missing or
@@ -190,5 +193,8 @@ mini-ork mcp import-openapi docs \
 
 `--param-default NAME=VALUE` fills a path, query or body field when the caller
 omits it and removes it from the tool's `inputSchema.required`; an array-typed
-body field is split on commas. Then `mini-ork mcp test docs` before the first
+body field is split on commas. A name that matches no declared parameter and no
+top-level body property is dropped rather than sent — one stderr line records
+`[openapi-mcp] ignoring --param-default <name> for <tool>`, so a typo cannot
+silently change the request. Then `mini-ork mcp test docs` before the first
 run, exactly as above.

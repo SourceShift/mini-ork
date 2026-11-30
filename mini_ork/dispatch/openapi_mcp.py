@@ -115,6 +115,12 @@ def load_spec(path: str | Path) -> dict[str, Any]:
         raise OpenApiError(f"cannot read spec {target}: {exc}") from exc
     try:
         document = yaml.safe_load(text)
+    except RecursionError as exc:
+        # PyYAML recurses while constructing nested flow collections, so a
+        # deeply nested (but acyclic) document escapes its own error type and
+        # surfaces here as a bare interpreter fault. Present it like any other
+        # unparseable spec instead of letting the server die with a traceback.
+        raise OpenApiError(f"spec {target} is nested too deeply to parse") from exc
     except yaml.YAMLError as exc:
         raise OpenApiError(f"cannot parse spec {target}: {exc}") from exc
     if not isinstance(document, dict):
@@ -411,6 +417,20 @@ def _build_tool(
     if not isinstance(body_properties, dict):
         body_properties = {}
 
+    # A default must name something the operation actually accepts: a declared
+    # path/query/header parameter or a top-level body property. A typo would
+    # otherwise be silently sent — on a flattened-body tool it lands in the
+    # JSON body and changes the call — so drop it and record why exactly once.
+    known_fields = {str(param["name"]) for param in parameters} | set(body_properties)
+    for default_name in list(defaults):
+        if default_name not in known_fields:
+            print(
+                f"[openapi-mcp] ignoring --param-default {default_name} for "
+                f"{name}: no such parameter or body field",
+                file=sys.stderr,
+            )
+            del defaults[default_name]
+
     # Coerce defaults aimed at array-typed body fields: `dataset_ids=a,b` means
     # the two-element list, not one id literally named "a,b".
     coerced_defaults: dict[str, Any] = {}
@@ -616,6 +636,14 @@ def validate_base_url(base_url: str, *, allow_insecure_http: bool = False) -> No
     parts = urllib.parse.urlsplit(base_url)
     if parts.scheme not in {"http", "https"}:
         raise OpenApiError(f"--base-url must be http(s), got {base_url!r}")
+    # A scheme without a host (``https://``, ``https:///v1``, ``https://:443``)
+    # parses cleanly but can never serve a request, so refuse it at startup
+    # instead of failing opaquely at the first call. Name the scheme only: the
+    # URL may carry userinfo we must keep out of logs.
+    if not (parts.hostname or "").strip():
+        raise OpenApiError(
+            f"--base-url {parts.scheme}:// has no host; name the API host explicitly"
+        )
     if parts.scheme == "http" and not allow_insecure_http:
         host = (parts.hostname or "").lower()
         if host not in _LOOPBACK_HOSTS:
