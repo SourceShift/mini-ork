@@ -43,6 +43,14 @@ def env(tmp_path, monkeypatch):
     # The inert-mechanism check resolves MINI_ORK_DB before $home/state.db, so an
     # ambient value would point the fixture at a real database.
     monkeypatch.delenv("MINI_ORK_DB", raising=False)
+    # The drift checks describe an *established* install: its instruments were
+    # registered before the 30-day grace window opened and it has a first run,
+    # so dormancy is judged exactly as it was before the grace window shipped.
+    # The window itself is exercised by the dedicated dormant tests below.
+    from mini_ork.verify import instrument_registry
+
+    monkeypatch.setattr(instrument_registry, "REGISTRY_EPOCH", "2020-01-01")
+    _task_runs(home, [time.time() - 400 * 86400])
     return root, home, target
 
 
@@ -74,6 +82,29 @@ def _db(home: Path, rows: list[tuple]) -> None:
                     (task_class, lane, margin, pred, source, created, "success"))
     con.commit()
     con.close()
+
+
+def _task_runs(home: Path, created_ats: list[float]) -> None:
+    """Replace ``home/state.db``'s ``task_runs`` rows with one per timestamp.
+
+    ``created_at`` is a unix timestamp (db/migrations/0013), which is what the
+    dormant check's install-age probe reads. An empty list means the install
+    has never run a task.
+    """
+    con = sqlite3.connect(home / "state.db")
+    try:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS task_runs (id TEXT PRIMARY KEY, "
+            "task_class TEXT, kickoff_path TEXT, created_at INTEGER, "
+            "updated_at INTEGER)")
+        con.execute("DELETE FROM task_runs")
+        for index, when in enumerate(created_ats):
+            con.execute("INSERT INTO task_runs VALUES (?,?,?,?,?)",
+                        (f"run-{index}", "spec", "/tmp/kickoff.md",
+                         int(when), int(when)))
+        con.commit()
+    finally:
+        con.close()
 
 
 # ── usage / arg parsing ───────────────────────────────────────────────────────
@@ -282,13 +313,17 @@ def test_orphan_stash_prints_but_does_not_count(env, capsys, tmp_path):
 # ── check 6: installed-but-inert mechanisms (DB-backed) ───────────────────────
 
 def test_absent_db_is_silent(env, capsys):
-    """No state.db: the DB check reports nothing. Every other check is
-    filesystem-only, so an empty home stays a clean tree apart from the
-    (uncounted) dormant-instrument advisories."""
+    """No state.db: the DB checks report nothing. The dormant check cannot date
+    an install that never ran, so every dormant instrument is inside its grace
+    window — one info line, never a warning."""
+    _root, home, _target = env
+    (home / "state.db").unlink()
     assert garden.main([]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "garden: clean\n"
-    assert _without_dormant_warnings(captured.err) == ""
+    assert captured.out != "garden: clean\n"
+    assert "[warning] verification instrument dormant:" not in captured.err
+    assert "instrument(s) inside their 30-day grace window" in captured.err
+    assert captured.err.endswith("garden: 0 error(s), 0 warning(s), 1 info\n")
 
 
 def test_ucci_inert_below_floor_is_info_not_warning(env, capsys, monkeypatch):
@@ -477,3 +512,94 @@ def test_dormant_check_warns_even_when_nothing_ever_fired(env, capsys):
         assert f"dormant: {key} " not in captured.err, key
     # counted=False: the advisories do not turn the summary red.
     assert captured.out == "garden: clean\n"
+
+
+# ── dormant instruments: the 30-day grace window ────────────────────────────
+
+def _install_spec_instruments(monkeypatch, *specs) -> None:
+    """Point the dormant check at synthetic rows instead of the real registry.
+
+    Each spec is ``(key, state, assessment, since)``. The check reads traces
+    through ``instrument_traces.report`` and registration dates through
+    ``instrument_registry.by_key``, so both seams are patched.
+    """
+    from mini_ork.verify import instrument_registry, instrument_traces
+
+    instruments = {
+        key: instrument_registry.Instrument(
+            key=key, name=f"Spec {key}",
+            module="mini_ork/verify/spec_instrument.py", symbol="check",
+            state=state, since=since)
+        for key, state, _assessment, since in specs
+    }
+    rows = [
+        {"key": key, "state": state, "traces": 0, "newest": None,
+         "assessment": assessment}
+        for key, state, assessment, _since in specs
+    ]
+    monkeypatch.setattr(instrument_registry, "by_key",
+                        lambda key: instruments.get(key))
+    monkeypatch.setattr(instrument_traces, "report", lambda *args, **kwargs: rows)
+
+
+def _dormant_warnings(err: str) -> list[str]:
+    return [line for line in err.splitlines()
+            if line.startswith("[warning] verification instrument dormant:")]
+
+
+def _grace_infos(err: str) -> list[str]:
+    return [line for line in err.splitlines()
+            if line.startswith("[info]") and "grace window" in line]
+
+
+def _date_days_ago(days: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+
+
+def test_empty_task_runs_keeps_every_instrument_inside_its_grace_window(
+        env, capsys, monkeypatch):
+    """(a) An install that never ran cannot call anything dormant — even an
+    instrument registered long ago, because no run has had a chance to fire."""
+    _root, home, _target = env
+    _task_runs(home, [])
+    _install_spec_instruments(
+        monkeypatch, ("spec:grace", "live", "dormant", _date_days_ago(400)))
+
+    findings = garden.Findings()
+    garden._check_dormant_instruments(str(home), findings)
+    err = capsys.readouterr().err
+    assert _dormant_warnings(err) == []
+    assert len(_grace_infos(err)) == 1
+    assert findings.infos == 1
+
+
+def test_an_instrument_registered_inside_the_window_is_not_dormant(
+        env, capsys, monkeypatch):
+    """(b) First run 40 days ago, registration 10 days ago: still in grace."""
+    _root, home, _target = env
+    _task_runs(home, [time.time() - 40 * 86400])
+    _install_spec_instruments(
+        monkeypatch, ("spec:grace", "live", "dormant", _date_days_ago(10)))
+
+    findings = garden.Findings()
+    garden._check_dormant_instruments(str(home), findings)
+    err = capsys.readouterr().err
+    assert _dormant_warnings(err) == []
+    assert len(_grace_infos(err)) == 1
+
+
+def test_the_warning_fires_forty_days_after_registration_and_first_run(
+        env, capsys, monkeypatch):
+    """(c) Both clocks are 40 days old: the warning fires as it did before."""
+    _root, home, _target = env
+    _task_runs(home, [time.time() - 40 * 86400])
+    _install_spec_instruments(
+        monkeypatch, ("spec:grace", "live", "dormant", _date_days_ago(40)))
+
+    findings = garden.Findings()
+    garden._check_dormant_instruments(str(home), findings)
+    err = capsys.readouterr().err
+    warnings = _dormant_warnings(err)
+    assert len(warnings) == 1 and "spec:grace" in warnings[0]
+    assert _grace_infos(err) == []
+    assert findings.warnings == 0  # counted=False, as today

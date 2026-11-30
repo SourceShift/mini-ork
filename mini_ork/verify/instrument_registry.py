@@ -50,6 +50,11 @@ STATES = (
 #: The instruments whose rows appear in the doc's state table (①–⑭).
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭"
 
+#: The ISO date the registry was created.  Every row registered so far dates
+#: from it, so a row that does not name its own :attr:`Instrument.since` is
+#: treated as registered then.
+REGISTRY_EPOCH = "2026-11-30"
+
 #: The host every ``host-uncalled`` instrument hangs off.
 HOST_MODULE = "mini_ork/gates/promotion_gate.py"
 HOST_ENTRY = "mini_ork/gates/promotion_gate.py::promotion_evaluate"
@@ -75,6 +80,9 @@ class Instrument:
     #: must exist and be reachable, but the module-reference rule cannot hold
     #: for them: there is no import to find.
     reimplementations: tuple[str, ...] = ()
+    #: ISO date (``YYYY-MM-DD``) the instrument was registered.  ``None`` means
+    #: it has been there since :data:`REGISTRY_EPOCH`.
+    since: str | None = None
     doc_state: str | None = None
     note: str | None = None
     override: str | None = None
@@ -100,7 +108,7 @@ _DOC_STATE = {
 
 
 def _inst(key, name, module, symbol, state, entries=(), reimplementations=(),
-          note=None, override=None):
+          note=None, override=None, since=None):
     return Instrument(
         key=key,
         name=name,
@@ -109,6 +117,7 @@ def _inst(key, name, module, symbol, state, entries=(), reimplementations=(),
         state=state,
         entries=tuple(entries),
         reimplementations=tuple(reimplementations),
+        since=since,
         doc_state=_DOC_STATE.get(key),
         note=note,
         override=override,
@@ -377,6 +386,15 @@ def by_key(key: str) -> Instrument | None:
         if instrument.key == key:
             return instrument
     return None
+
+
+def registered_on(instrument: Instrument) -> str:
+    """The ISO date ``instrument`` was registered.
+
+    A row with no :attr:`Instrument.since` has been in the registry since
+    :data:`REGISTRY_EPOCH`, so that is its registration date.
+    """
+    return instrument.since or REGISTRY_EPOCH
 
 
 def doc_states() -> dict[str, str]:

@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -499,17 +500,54 @@ def _check_reviewer_eval(root: str, home: str, findings: Findings) -> None:
 DORMANT_INSTRUMENT_WINDOW_DAYS = 30
 
 
+def _install_first_run_epoch(db: str) -> float | None:
+    """The install's first task run in epoch seconds, or ``None``.
+
+    ``task_runs.created_at`` is a unix timestamp (``db/migrations/0013``), so
+    its minimum is the install's age. A missing, unreadable or pre-migration
+    database means "this install has not run a task yet" — the caller treats
+    that as every instrument still being in its grace window. Read-only; never
+    raises.
+    """
+    try:
+        from mini_ork.sqlite_read import connect_readonly
+
+        con = connect_readonly(db, timeout=2.0)
+    except Exception:  # noqa: BLE001 — a missing/foreign DB is not an error here
+        # fallback-guard: allow: an unknown first run only widens the grace
+        # window; a broken or absent state.db must not break garden.
+        return None
+    try:
+        row = con.execute("SELECT MIN(created_at) FROM task_runs").fetchone()
+    except Exception:  # noqa: BLE001 — a pre-migration DB has no task_runs
+        # fallback-guard: allow: no task_runs table means the install never
+        # ran; that is the grace-window default, not drift.
+        return None
+    finally:
+        con.close()
+    if not row or row[0] is None:
+        return None
+    try:
+        return float(row[0])
+    except (TypeError, ValueError):
+        return None
+
+
 def _check_dormant_instruments(home: str, findings: Findings) -> None:
     db = os.environ.get("MINI_ORK_DB") or os.path.join(home, "state.db")
-    since_epoch = time.time() - DORMANT_INSTRUMENT_WINDOW_DAYS * 86400
+    now = time.time()
+    since_epoch = now - DORMANT_INSTRUMENT_WINDOW_DAYS * 86400
+    window_seconds = DORMANT_INSTRUMENT_WINDOW_DAYS * 86400
+    first_run = _install_first_run_epoch(db)
     try:
-        from mini_ork.verify import instrument_traces
+        from mini_ork.verify import instrument_registry, instrument_traces
 
         rows = instrument_traces.report(home, db, since_epoch=since_epoch)
     except Exception:  # noqa: BLE001 — drift detection must never break garden
         # fallback-guard: allow: trace collection is advisory and already
         # never-raises per probe; a failure must not suppress garden's report.
         return
+    in_grace = 0
     for row in rows:
         if row["assessment"] != "dormant":
             continue
@@ -520,12 +558,41 @@ def _check_dormant_instruments(home: str, findings: Findings) -> None:
             # [warning] lines, three per cycle) with a known state every cycle,
             # ahead of real drift. Garden reports only the unexpected case.
             continue
+        if first_run is None:
+            # The install has never run a task, so nothing has had a chance to
+            # fire: every row is inside its grace window.
+            in_grace += 1
+            continue
+        instrument = instrument_registry.by_key(row["key"])
+        registered = (instrument_registry.registered_on(instrument)
+                      if instrument is not None
+                      else instrument_registry.REGISTRY_EPOCH)
+        try:
+            # An ISO date names UTC midnight of that day.
+            registered_epoch = datetime.fromisoformat(registered).replace(
+                tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            registered_epoch = first_run
+        grace_start = max(registered_epoch, first_run)
+        if now - grace_start < window_seconds:
+            in_grace += 1
+            continue
         findings.warn(
             f"verification instrument dormant: {row['key']} ({row['state']}) "
             f"left no trace in {DORMANT_INSTRUMENT_WINDOW_DAYS} days",
             "run a recipe that exercises it, or record in "
             "mini_ork/verify/instrument_registry.py why it cannot fire",
             counted=False,
+        )
+    if in_grace:
+        # Info, never a warning: the RSI garden source harvests every
+        # [warning] line, and an instrument inside its grace window has not had
+        # the chance to fire yet.
+        findings.info(
+            f"{in_grace} instrument(s) inside their "
+            f"{DORMANT_INSTRUMENT_WINDOW_DAYS}-day grace window",
+            "no action; the dormancy clock starts at the later of the row's "
+            "registration date and the install's first run",
         )
 
 
