@@ -36,7 +36,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = [
@@ -184,10 +184,19 @@ class ToolGuardError(Exception):
 
 @dataclass(frozen=True)
 class GuardConfig:
-    """``<home>/config/tool-guard.yaml``, or the simple-tier defaults."""
+    """``<home>/config/tool-guard.yaml``, or the simple-tier defaults.
+
+    ``runtime`` selects the stdio relay that guards a *live* MCP server (see
+    ``mini_ork.dispatch.mcp_guard``); it is on by default and cannot be turned
+    off in the secure tier. ``accept_risk`` maps a server name to the high
+    rules accepted for that server's runtime scans — honoured in the simple
+    tier only, because a secure-tier block is final.
+    """
 
     tier: str = "simple"
     allowed_hosts: tuple[str, ...] = ()
+    runtime: bool = True
+    accept_risk: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 # ── escaping ─────────────────────────────────────────────────────────────────
@@ -451,8 +460,9 @@ class _Walker:
     :func:`scan_text` at the dotted/indexed path that reaches it, so a payload
     cannot hide behind a field the schema never mentioned. Lists and tuples are
     walked positionally; non-string scalars are ignored. A definition that
-    exceeds either cap stops being walked and contributes exactly one medium
-    ``oversized-definition`` finding.
+    exceeds either cap stops being walked and contributes exactly one
+    ``oversized-definition`` finding, severity ``high``: an unbounded
+    definition is a denial-of-inspection, not a hint.
     """
 
     def __init__(
@@ -518,7 +528,7 @@ class _Walker:
             return
         self.capped = True
         self.findings.append(Finding(
-            "oversized-definition", "medium", self.label,
+            "oversized-definition", "high", self.label,
             _cap_excerpt(reason),
         ))
 
@@ -629,12 +639,15 @@ def load_guard_config(
         return GuardConfig()
     if not isinstance(document, Mapping):
         raise ToolGuardError(f"{path}: top level must be a mapping")
-    unknown = set(document) - {"tier", "allowed_hosts"}
+    unknown = set(document) - {
+        "tier", "allowed_hosts", "runtime", "accept_risk",
+    }
     if unknown:
         # A typo like ``tiers: secure`` must not load as the simple tier.
         raise ToolGuardError(
             f"{path}: unknown key(s) {', '.join(sorted(map(str, unknown)))}; "
-            "only 'tier' and 'allowed_hosts' are recognised"
+            "only 'tier', 'allowed_hosts', 'runtime' and 'accept_risk' are "
+            "recognised"
         )
     tier = str(document.get("tier") or "simple").strip().lower()
     if tier not in {"simple", "secure"}:
@@ -652,4 +665,45 @@ def load_guard_config(
         host.strip().lower().lstrip(".").rstrip(".") for host in raw_hosts
         if host.strip()
     )
-    return GuardConfig(tier=tier, allowed_hosts=hosts)
+
+    raw_runtime = document.get("runtime", True)
+    if not isinstance(raw_runtime, bool):
+        raise ToolGuardError(f"{path}: runtime must be true or false")
+    if tier == "secure" and not raw_runtime:
+        # The whole point of the secure tier is that a definition reaches the
+        # model only after a scan; a relay that can be switched off there is
+        # not the secure tier.
+        raise ToolGuardError(
+            f"{path}: runtime: false is refused in the secure tier; the "
+            "runtime guard cannot be disabled"
+        )
+
+    accept_risk: dict[str, tuple[str, ...]] = {}
+    raw_accept = document.get("accept_risk")
+    if raw_accept is not None:
+        if tier == "secure":
+            raise ToolGuardError(
+                f"{path}: accept_risk is refused in the secure tier; a block "
+                "is final"
+            )
+        if not isinstance(raw_accept, Mapping):
+            raise ToolGuardError(
+                f"{path}: accept_risk must be a mapping of server name to a "
+                "list of rule names"
+            )
+        for server, rules in raw_accept.items():
+            if not isinstance(rules, list) or not all(
+                isinstance(rule, str) for rule in rules
+            ):
+                raise ToolGuardError(
+                    f"{path}: accept_risk for {server!r} must be a list of "
+                    "rule strings"
+                )
+            accept_risk[str(server)] = tuple(rules)
+
+    return GuardConfig(
+        tier=tier,
+        allowed_hosts=hosts,
+        runtime=raw_runtime,
+        accept_risk=accept_risk,
+    )

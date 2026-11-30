@@ -55,6 +55,7 @@ _USAGE = """Usage:
   mini-ork mcp test <name> [--tool <tool> [--args <json>]]
       [--accept-risk RULE[,RULE]] [--json] [--timeout N]
   mini-ork mcp scan <name> [--json] [--timeout N]
+  mini-ork mcp guard --server <name> [--log <path>] -- <command> [args...]
 
 Options for `add` (repeatable):
   --header K=V     HTTP header, e.g. --header 'Authorization=Bearer ${ARXIV_TOKEN}'
@@ -981,6 +982,46 @@ def _cmd_scan(argv: list[str]) -> int:
     return 1 if blocked else 0
 
 
+def _cmd_guard(argv: list[str]) -> int:
+    """Relay a stdio MCP server through the runtime tool-poisoning guard.
+
+    Invoked as a spawned *server*, not by a human: stdout is the JSON-RPC
+    transport, so every diagnostic goes to stderr. The real server is whatever
+    follows ``--``; it is spawned and relayed line by line by
+    :mod:`mini_ork.dispatch.mcp_guard`.
+    """
+    server = ""
+    log_path = ""
+    command: list[str] = []
+    rest = list(argv)
+    index = 0
+    while index < len(rest):
+        flag = rest[index]
+        if flag == "--":
+            command = rest[index + 1:]
+            break
+        if flag in {"--server", "--log"}:
+            index += 1
+            if index >= len(rest):
+                raise ValueError(f"{flag} requires a value")
+            if flag == "--server":
+                server = rest[index]
+            else:
+                log_path = rest[index]
+        else:
+            raise ValueError(f"unknown option for `mcp guard`: {flag}")
+        index += 1
+    if not server:
+        raise ValueError("`mcp guard` requires --server <name>")
+    if not command:
+        raise ValueError("`mcp guard` requires a server command after `--`")
+    from mini_ork.dispatch.mcp_guard import run_guard
+
+    return run_guard(
+        server, command, log_path=log_path or None, environ=dict(os.environ)
+    )
+
+
 def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> int:
     """Run ``mini-ork mcp`` without exposing credential material."""
     del root  # the registry is resolved from MINI_ORK_HOME/ROOT in the environment
@@ -1006,6 +1047,8 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
             return _cmd_test(args)
         if action == "scan":
             return _cmd_scan(args)
+        if action == "guard":
+            return _cmd_guard(args)
         if action == "proxy":
             if not args:
                 raise ValueError("`mcp proxy` requires a server name")
@@ -1025,7 +1068,7 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
         print(f"mini-ork mcp: {exc}", file=sys.stderr)
         # `launch` and `proxy` are spawned as stdio servers: stdout IS the
         # transport, so a usage block written there would be read as protocol.
-        if not (rest and rest[0] in {"launch", "proxy"}):
+        if not (rest and rest[0] in {"launch", "proxy", "guard"}):
             sys.stdout.write(_USAGE)
         return 2
 

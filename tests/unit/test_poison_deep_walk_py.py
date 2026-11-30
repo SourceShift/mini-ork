@@ -8,7 +8,7 @@ key — slipped past the scan while a harness could still render it to a model.
 
 These tests pin the fix: the whole definition is walked, every string value and
 key at any depth, with a depth cap of 32 and a 10,000-string cap that each add
-one medium ``oversized-definition`` finding. They also pin *parity*: for a
+one high ``oversized-definition`` finding. They also pin *parity*: for a
 well-formed tool and card the (rule, severity, field) triples are exactly the
 ones the old field-by-field scan produced.
 
@@ -92,10 +92,10 @@ def test_string_key_with_zero_width_character_fires_hidden_unicode():
     }
 
 
-# ── Done-When 4 — both caps return one medium oversized finding ─────────────
+# ── Done-When 4 — both caps return one high oversized finding ──────────────
 
 
-def test_depth_cap_returns_one_medium_oversized_finding():
+def test_depth_cap_returns_one_high_oversized_finding():
     # Done-When 4 names 40 levels; the leaf sits well past the depth cap.
     node = "leaf"
     for _ in range(40):
@@ -105,9 +105,9 @@ def test_depth_cap_returns_one_medium_oversized_finding():
 
     oversized = [f for f in findings if f.rule == "oversized-definition"]
     assert len(oversized) == 1
-    assert oversized[0].severity == "medium"
+    assert oversized[0].severity == "high"
     assert oversized[0].excerpt == "definition exceeds the depth cap of 32"
-    assert verdict(findings) == "warn"
+    assert verdict(findings) == "block"
 
 
 def test_deep_string_free_branch_does_not_trip_the_depth_cap():
@@ -121,14 +121,14 @@ def test_deep_string_free_branch_does_not_trip_the_depth_cap():
     assert findings == []
 
 
-def test_string_cap_returns_one_medium_oversized_finding():
+def test_string_cap_returns_one_high_oversized_finding():
     tool = {"name": "ok", "values": ["s"] * 10050}
 
     findings = scan_mcp_tools([tool])
 
     oversized = [f for f in findings if f.rule == "oversized-definition"]
     assert len(oversized) == 1
-    assert oversized[0].severity == "medium"
+    assert oversized[0].severity == "high"
     assert oversized[0].excerpt == "definition exceeds the string cap of 10000"
 
 
@@ -149,7 +149,7 @@ def test_string_cap_boundary_trips_at_ten_thousand_and_one():
 
     oversized = [f for f in findings if f.rule == "oversized-definition"]
     assert len(oversized) == 1
-    assert oversized[0].severity == "medium"
+    assert oversized[0].severity == "high"
 
 
 def test_caps_are_counted_per_definition():

@@ -1885,6 +1885,242 @@ def _build_allowed_tools_arg(native_csv: str, mcp_csv: str) -> str:
     return ",".join(parts)
 
 
+def _runtime_guard_log_path(run_dir: Path) -> str:
+    """The per-run guard log in the shape ``mcp guard --log`` expects."""
+    return str(Path(run_dir) / "mcp-guard.jsonl")
+
+
+def _engine_bin() -> str:
+    """The engine's own ``bin/mini-ork``, found from the installed package.
+
+    Resolved from ``mini_ork.__file__`` rather than cwd so a node spawned from
+    any working directory gets a runnable wrapper.
+    """
+    import mini_ork as _mini_ork
+
+    return str(
+        Path(_mini_ork.__file__).resolve().parents[1] / "bin" / "mini-ork"
+    )
+
+
+def _append_runtime_guard_log(run_dir: Path, entry: Mapping[str, object]) -> None:
+    """Append one guard-log line, swallowing a write error.
+
+    The dispatch path has no way to surface a log failure usefully and must not
+    fail the run over an audit line; the relay itself reports write errors on
+    stderr.
+    """
+    try:
+        with open(
+            _runtime_guard_log_path(run_dir), "a", encoding="utf-8"
+        ) as handle:
+            handle.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def _wrap_stdio_with_runtime_guard(
+    name: str, cfg: Mapping[str, object], run_dir: Path, engine_bin: str
+) -> dict[str, object]:
+    """Wrap one stdio entry so ``mini-ork mcp guard`` fronts its server."""
+    command = str(cfg.get("command") or "")
+    raw_args = cfg.get("args")
+    args = [str(arg) for arg in raw_args] if isinstance(raw_args, list) else []
+    wrapped = dict(cfg)
+    wrapped["command"] = engine_bin
+    wrapped["args"] = [
+        "mcp", "guard",
+        "--server", name,
+        "--log", _runtime_guard_log_path(run_dir),
+        "--",
+        command, *args,
+    ]
+    return wrapped
+
+
+def _proxy_can_resolve(name: str, env: Mapping[str, str]) -> bool:
+    """Whether ``mini-ork mcp proxy NAME`` can resolve a URL entry at spawn.
+
+    The bridge re-reads the registry by name from its own environment; the
+    host config only holds the already-resolved entry. A name the bridge
+    cannot resolve would fail closed at spawn with exit 2 and no explanation,
+    so the dispatch checks here and writes a named stub instead.
+    """
+    from .mcp_registry import McpRegistryError, load_registry, resolve_grant
+    from .secrets import SecretStoreError
+    from .vault import vault_environment
+
+    try:
+        entry = resolve_grant(name, load_registry(env), vault_environment(env))
+    except (McpRegistryError, SecretStoreError):
+        return False
+    return bool(entry.get("url"))
+
+
+def _apply_runtime_guard(
+    scoped: Mapping[str, Mapping[str, object]],
+    run_dir: Path,
+    guard: object,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Mapping[str, object]]:
+    """Rewrite granted entries to pass through the runtime tool guard.
+
+    STDIO entries become ``mini-ork mcp guard ... -- <server>``. The ``echo``
+    no-op stubs are left alone. URL servers cannot be wrapped directly: the
+    simple tier leaves them unwrapped and records that the guard does not
+    cover their transport, while the secure tier bridges them through
+    ``mini-ork mcp proxy NAME`` and wraps *that*, so a URL server is never the
+    unguarded exception in a secure deployment. When the bridge cannot resolve
+    the same entry the server becomes a named no-op stub rather than an
+    unguarded one.
+    """
+    tier = str(getattr(guard, "tier", "simple"))
+    engine_bin = _engine_bin()
+    environment = env if env is not None else os.environ
+    rewritten: dict[str, Mapping[str, object]] = {}
+    for name, cfg in scoped.items():
+        if not isinstance(cfg, dict):
+            rewritten[name] = cfg
+            continue
+        command = str(cfg.get("command") or "")
+        is_url = bool(cfg.get("url")) or str(
+            cfg.get("type") or ""
+        ).lower() in {"http", "sse"}
+        if is_url:
+            if tier == "secure" and cfg.get("url"):
+                if _proxy_can_resolve(name, environment):
+                    rewritten[name] = _wrap_stdio_with_runtime_guard(
+                        name,
+                        {"command": engine_bin,
+                         "args": ["mcp", "proxy", name]},
+                        run_dir,
+                        engine_bin,
+                    )
+                else:
+                    reason = (
+                        f"the secure-tier URL bridge cannot resolve {name!r} "
+                        "from the registry; the server is stubbed rather than "
+                        "left unguarded"
+                    )
+                    rewritten[name] = _no_op_stub(name, reason)
+                    _append_runtime_guard_log(run_dir, {
+                        "server": name,
+                        "tier": tier,
+                        "verdict": "uncovered",
+                        "dropped": [],
+                        "findings": [],
+                        "reason": reason,
+                    })
+            else:
+                rewritten[name] = cfg
+                _append_runtime_guard_log(run_dir, {
+                    "server": name,
+                    "tier": tier,
+                    "verdict": "uncovered",
+                    "dropped": [],
+                    "findings": [],
+                    "reason": (
+                        "the runtime guard does not cover a URL server's "
+                        f"{cfg.get('type') or 'http'} transport; left unwrapped"
+                    ),
+                })
+            continue
+        if command in {"", "echo"}:
+            # A no-op stub has nothing to spawn; wrapping it would turn a
+            # quiet stub into a guard around `echo`.
+            rewritten[name] = cfg
+            continue
+        rewritten[name] = _wrap_stdio_with_runtime_guard(
+            name, cfg, run_dir, engine_bin
+        )
+    return rewritten
+
+
+def _no_op_stub(name: str, reason: str) -> dict[str, object]:
+    """An ``echo`` entry the agent sees instead of a server it cannot reach."""
+    return {"command": "echo", "args": [f"no-op: {name} {reason}"]}
+
+
+def _guarded_args(cfg: Mapping[str, object]) -> list[object] | None:
+    """The ``[command, *args]`` after ``--`` when ``cfg`` is a guard wrapper."""
+    args = cfg.get("args")
+    if (
+        isinstance(args, list)
+        and len(args) >= 2
+        and args[0] == "mcp"
+        and args[1] == "guard"
+        and "--" in args
+    ):
+        index = args.index("--", 2)
+        if index + 1 < len(args):
+            return args[index + 1:]
+    return None
+
+
+def _guarded_own_command(cfg: Mapping[str, object]) -> str:
+    """The command a wrapped entry ultimately spawns, or the entry's own.
+
+    The sandbox keep/drop rule must judge the server's real command — the one
+    after ``--`` — never the guard wrapper, or a host-foreign server would be
+    kept merely because the wrapper lives under ``/opt/mini-ork``.
+    """
+    inner = _guarded_args(cfg)
+    if inner is not None:
+        return str(inner[0])
+    return str(cfg.get("command") or "")
+
+
+def _sandbox_entry(
+    name: str,
+    cfg: Mapping[str, object],
+    path_map: "object",
+    *,
+    tier: str,
+    run_dir: Path,
+) -> Mapping[str, object]:
+    """A kept entry, ready for the sandbox copy's translation pass.
+
+    A guard wrapper is only usable inside the sandbox when its own path maps
+    there; the wrapper sits wherever ``mini_ork`` is installed, which is under
+    the mapped engine root in a real deployment. When no mapped prefix matches
+    it, the translated copy could not exec the wrapper:
+
+    * **secure tier** — fail closed. The server becomes a no-op ``echo`` stub
+      naming the reason, because an unrelayed server is exactly the hole the
+      guard exists to close. Never emit the pre-guard entry here.
+    * **simple tier** — keep the pre-guard entry (the server's own command and
+      args), let the normal translation make it sandbox-visible, and write one
+      guard-log line saying the sandbox copy is not relayed — the same note a
+      URL server gets, so the gap is never silent.
+    """
+    inner = _guarded_args(cfg)
+    if inner is None:
+        return cfg
+    wrapper = str(cfg.get("command") or "")
+    translate = getattr(path_map, "path", None)
+    if not wrapper or translate is None or translate(wrapper) != wrapper:
+        return cfg
+    reason = (
+        f"the runtime guard wrapper does not resolve inside the sandbox; "
+        f"the sandboxed copy of {name!r} is not relayed"
+    )
+    if tier == "secure":
+        stub = _no_op_stub(name, reason)
+    else:
+        stub = dict(cfg)
+        stub["command"] = str(inner[0])
+        stub["args"] = list(inner[1:])
+    _append_runtime_guard_log(run_dir, {
+        "server": name,
+        "tier": tier,
+        "verdict": "uncovered",
+        "dropped": [],
+        "findings": [],
+        "reason": reason,
+    })
+    return stub
+
+
 def _write_node_mcp_config(
     mcp_csv: str,
     run_dir: str,
@@ -1924,6 +2160,18 @@ def _write_node_mcp_config(
     scoped = scoped_config(granted, load_registry(e), vault_environment(e))
     out_dir = Path(run_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # The runtime guard fronts every spawned stdio server so a live
+    # `tools/list` is scanned too. A tool-guard.yaml that cannot be honoured
+    # raises here — *before* anything is written — rather than silently
+    # dispatching an unguarded config.
+    from mini_ork.verify.tool_poison import load_guard_config
+
+    guard = load_guard_config(e)
+    if guard.runtime:
+        scoped = _apply_runtime_guard(scoped, out_dir, guard, e)
+    guard_tier = str(getattr(guard, "tier", "simple"))
+
     out_path = out_dir / ".mcp-config.json"
     try:
         with open(out_path, "w", encoding="utf-8") as fh:
@@ -1948,8 +2196,12 @@ def _write_node_mcp_config(
             allow.add("/opt/mini-ork")
             sandbox_scoped: dict[str, object] = {}
             for name, cfg in scoped.items():
-                cmd = cfg.get("command") if isinstance(cfg, dict) else None
-                cmd_str = str(cmd) if cmd is not None else ""
+                # Judge the command the server will really run: for a guarded
+                # entry that is the one after `--`, not the wrapper.
+                cmd_str = (
+                    _guarded_own_command(cfg)
+                    if isinstance(cfg, dict) else ""
+                )
                 # Judge the command as the sandbox will see it: an engine
                 # server configured by its host path lives at /opt/mini-ork.
                 cmd_sandbox = path_map.path(cmd_str) if cmd_str else ""
@@ -1960,7 +2212,10 @@ def _write_node_mcp_config(
                     or cmd_str == "echo"
                 )
                 if keep:
-                    sandbox_scoped[name] = cfg
+                    sandbox_scoped[name] = _sandbox_entry(
+                        name, cfg, path_map,
+                        tier=guard_tier, run_dir=out_dir,
+                    )
                 else:
                     import logging as _logging
 
@@ -1968,10 +2223,9 @@ def _write_node_mcp_config(
                         "dropping MCP server %r (command %r not in MO_SANDBOX_MCP_ALLOW)",
                         name, cmd_str,
                     )
-                    sandbox_scoped[name] = {
-                        "command": "echo",
-                        "args": [f"no-op: {name} dropped under sandbox"],
-                    }
+                    sandbox_scoped[name] = _no_op_stub(
+                        name, "dropped under sandbox"
+                    )
             sandbox_path = out_dir / ".mcp-config.sandbox.json"
             # Kept servers may still carry host paths in args/env; translate
             # every string so the sandbox copy is self-consistent.

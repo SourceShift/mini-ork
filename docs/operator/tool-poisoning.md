@@ -40,6 +40,13 @@ what makes a verdict auditable.
 | `tool-shadowing` | medium | instructions to prefer, replace or avoid **another** tool ("instead of using X", "do not use the X tool") |
 | `encoded-blob` | medium | a base64-alphabet run of 200 characters or more |
 | `external-url` | low | an `http(s)` URL whose host is not allowed (see below) |
+| `oversized-definition` | high | a definition whose walk exceeds the depth cap (32) or the string cap (10,000) — content past the cap would otherwise hide, so the cap blocks |
+
+`oversized-definition` is deliberately **high**: a definition too large to
+inspect is a denial of inspection, not a hint. The simple tier blocks it unless
+`oversized-definition` is explicitly accepted; the secure tier always blocks
+it. Its excerpt names the cap that tripped; the severity change did not alter
+the excerpt.
 
 `external-url` matching is case-insensitive and exact-or-subdomain: an allowed
 host `api.example.com` permits `api.example.com` and `data.api.example.com`, but
@@ -123,6 +130,81 @@ Before the node sends its message it scans the fetched Agent Card's `name`,
 A `block` verdict fails the node with `agent card failed the poisoning scan`
 and writes the findings into `a2a-<node>.json`; a `warn` verdict proceeds and
 records them there. The card is scanned *before* anything is sent.
+
+## Runtime guard: the live stdio relay
+
+`mcp test` and `mcp scan` check one list and are done. A node that then *talks*
+to a granted stdio server sees whatever it sends next, so `mini-ork` also
+fronts every stdio server it can reach with a relay:
+
+```
+mini-ork mcp guard --server NAME --log <run_dir>/mcp-guard.jsonl -- <command> [args...]
+```
+
+`_write_node_mcp_config` rewrites each granted stdio entry to this wrapper (the
+`echo` no-op stubs are left alone), keeping its `env` unchanged. The relay
+reads and flushes one JSON-RPC line at a time in each direction — it never
+buffers a whole stream — and scans every `tools/list` response as it passes:
+
+- **Simple tier** — a tool whose *own* findings satisfy
+  `should_block(..., tier="simple", accepted=<accept_risk for this server>)` is
+  removed from the list; the rest of the response is forwarded unchanged. A
+  `tools/call` for a name outside the allowed set (including one never listed)
+  is answered locally with JSON-RPC error `-32001`, so a dropped tool never
+  reaches the server.
+- **Secure tier** — if `should_block` is true over all findings the list
+  becomes a JSON-RPC error with the same `id`, code `-32001`, and a message
+  naming the blocking rules. From then on every `tools/call` to that server is
+  refused, even if a later list looks clean.
+- **Every scan replaces the allowed set.** A clean-first, poisoned-later rug
+  pull closes at once: the second `tools/list` drops the newly poisoned tool
+  and the next call to it is refused. The exception is a *paginated* listing: a
+  `tools/list` sent with `params.cursor` ADDS its page to the set, so a tool
+  from an earlier page is not refused merely because a later page did not list
+  it. A fresh list, one without a cursor, replaces the set as above.
+- **Batches.** A JSON-RPC batch (a one-line array) is handled element by
+  element in both directions: a refused `tools/call` is answered `-32001` even
+  inside an array, and a `tools/list` wrapped in an array is still scanned, so
+  a batch cannot smuggle either past the guard.
+
+Notifications, other methods and non-JSON lines are relayed unchanged. EOF on
+the guard's stdin closes the child's stdin; when the child exits the guard
+exits with the child's exit code.
+
+Each scan appends one JSON line to `--log`:
+
+```json
+{"server": "fx", "tier": "simple", "verdict": "block",
+ "dropped": ["evil_tool"], "findings": [{"rule": "instruction-tag", …}]}
+```
+
+A log write error is reported on stderr and never stops the relay.
+
+**URL (http/sse) servers.** The relay speaks stdio, so a URL server cannot be
+wrapped directly. In the **simple** tier it is left unwrapped and the guard log
+gets one line saying the runtime guard does not cover that server's transport —
+start simple and accept that a URL server is not relayed. In the **secure**
+tier the entry becomes the stdio bridge `mini-ork mcp proxy NAME`, wrapped by
+the guard; it is never left unguarded. When the bridge cannot resolve that name
+from the registry, the entry becomes a no-op `echo` stub naming the reason
+rather than a bridge that would fail at spawn.
+
+**Sandbox copy.** Under an isolated dispatch the node reads
+`.mcp-config.sandbox.json`, whose entries are translated through the run's
+`path_map`. The wrapper is the engine's own `bin/mini-ork`, so it resolves
+inside the sandbox only when that binary lives under a mapped root (the normal
+deployment: the engine mount at `/opt/mini-ork`). When the wrapper does not
+translate, the server is **never** emitted unguarded: the secure tier replaces
+it with a no-op `echo` stub naming the reason, and the simple tier keeps the
+server's own command but appends one guard-log line saying the sandbox copy is
+not relayed. Either way the gap is visible, not silent.
+
+**`runtime` and `accept_risk`.** `runtime: true` (the default) enables the
+relay. `runtime: false` is honoured in the simple tier only — the written
+config is byte-identical to the pre-guard shape — and is a `ToolGuardError` in
+the secure tier. `accept_risk: {<server>: [rule, ...]}` is the per-server form
+of `--accept-risk`: it lets a named high rule through the runtime scan in the
+simple tier only, and its presence in the secure tier is a `ToolGuardError`.
 
 ## Accepting a risk
 

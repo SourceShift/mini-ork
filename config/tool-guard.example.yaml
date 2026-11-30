@@ -25,6 +25,23 @@
 # call site changes.
 tier: simple
 
+# Front every spawned stdio MCP server with the runtime guard relay, which
+# scans each live `tools/list` response as it crosses (see
+# docs/operator/tool-poisoning.md, "Runtime guard"). Default: true.
+#
+# `runtime: false` is honoured in the simple tier only: the written config is
+# then byte-identical to the pre-guard shape. In the secure tier it is a
+# ToolGuardError — a secure deployment may not silently run a server unguarded.
+runtime: true
+
+# Per-server version of `--accept-risk` for the runtime scan: a mapping of
+# server name to the high rule names accepted for that server. Honoured in the
+# simple tier only; its presence in the secure tier is a ToolGuardError because
+# a secure-tier block is final.
+#
+# accept_risk:
+#   pets: [instruction-tag, override]
+
 # Hosts an external URL in a tool or card description may point at. A URL whose
 # host is not one of these (or a subdomain of one) raises an `external-url`
 # finding. Matching is case-insensitive and exact-or-subdomain, so
