@@ -67,10 +67,17 @@ class DbRows:
 
     ``sql`` is bound with ``params`` followed by ``since_epoch`` as the final
     positional parameter, so each query owns its own window filter.
+
+    ``exclude_pre_vacuous`` appends
+    :func:`mini_ork.learning.reward_audit.pre_vacuous_pass_sql` to the WHERE
+    clause — the one shared predicate for rows a verifier recorded as ``pass``
+    before a vacuous envelope was recorded as ``vacuous``. The import is
+    resolved at query time so this module stays stdlib-only at import.
     """
 
     sql: str
     params: tuple = ()
+    exclude_pre_vacuous: bool = False
 
 
 #: Where each registry instrument leaves a trace, keyed by its registry key.
@@ -130,13 +137,16 @@ TRACES: dict[str, tuple[HomeFile | RunFile | DbRows, ...]] = {
     # _verifier_result_name), not the node id or the registry key. A vacuous
     # row examined nothing, and an indeterminate row records that the
     # verifier's toolchain could not run (execute_handlers.py::
-    # _record_verifier_result); neither is a firing.
+    # _record_verifier_result); neither is a firing. ``exclude_pre_vacuous``
+    # drops the rows recorded before the vacuous recorder fix: a ``pass`` from
+    # a vacuous-capable verifier that actually judged nothing.
     "sec:G06-T05": (
         DbRows(
             "SELECT COUNT(*), MAX(created_at) FROM verifier_results "
             "WHERE verifier_name = ? AND verdict NOT IN ('vacuous', 'indeterminate') "
             "AND created_at >= ?",
             ("security",),
+            exclude_pre_vacuous=True,
         ),
     ),
     "sec:G01-T03": (
@@ -145,6 +155,7 @@ TRACES: dict[str, tuple[HomeFile | RunFile | DbRows, ...]] = {
             "WHERE verifier_name = ? AND verdict NOT IN ('vacuous', 'indeterminate') "
             "AND created_at >= ?",
             ("dep_guard",),
+            exclude_pre_vacuous=True,
         ),
     ),
     "sec:G07-T01": (
@@ -153,6 +164,7 @@ TRACES: dict[str, tuple[HomeFile | RunFile | DbRows, ...]] = {
             "WHERE verifier_name = ? AND verdict NOT IN ('vacuous', 'indeterminate') "
             "AND created_at >= ?",
             ("security_oracle",),
+            exclude_pre_vacuous=True,
         ),
     ),
     "sec:G07-T03": (
@@ -161,6 +173,7 @@ TRACES: dict[str, tuple[HomeFile | RunFile | DbRows, ...]] = {
             "WHERE verifier_name = ? AND verdict NOT IN ('vacuous', 'indeterminate') "
             "AND created_at >= ?",
             ("deception",),
+            exclude_pre_vacuous=True,
         ),
     ),
     "sec:G05-T02": (
@@ -169,6 +182,7 @@ TRACES: dict[str, tuple[HomeFile | RunFile | DbRows, ...]] = {
             "WHERE verifier_name = ? AND verdict NOT IN ('vacuous', 'indeterminate') "
             "AND created_at >= ?",
             ("hypothesis",),
+            exclude_pre_vacuous=True,
         ),
     ),
 }
@@ -355,8 +369,14 @@ def _run_dbrows(probe: DbRows, db, since_epoch: float):
         con = connect_readonly(db, timeout=2.0)
     except (OSError, sqlite3.Error) as exc:
         return 0, None, f"{type(exc).__name__}: {exc}"
+    sql = probe.sql
+    if probe.exclude_pre_vacuous:
+        # Function-local import: see the DbRows docstring.
+        from mini_ork.learning.reward_audit import pre_vacuous_pass_sql  # noqa: PLC0415
+
+        sql = f"{sql} AND {pre_vacuous_pass_sql()}"
     try:
-        row = con.execute(probe.sql, (*probe.params, since_epoch)).fetchone()
+        row = con.execute(sql, (*probe.params, since_epoch)).fetchone()
     except sqlite3.Error as exc:
         return 0, None, f"query failed: {exc}"
     finally:

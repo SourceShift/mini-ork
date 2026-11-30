@@ -283,6 +283,10 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
     the change works. That set is read at call time from
     :func:`mini_ork.learning.reward_audit._non_backing_verifiers`, so an
     operator's ``MO_REWARD_NON_BACKING_VERIFIERS`` override applies here too.
+    A pre-cutoff ``pass`` from a vacuous-capable verifier is dropped in SQL by
+    :func:`mini_ork.learning.reward_audit.pre_vacuous_pass_sql` — the one
+    shared predicate for rows recorded before a vacuous envelope was recorded
+    as ``vacuous``.
 
     Of the rows that remain: any ``pass`` with ``is_false_positive=0`` means
     pass (``True``) — ``is_false_positive=1`` marks an operator-rejected pass,
@@ -291,16 +295,24 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
     the run is unmeasured (``None``), and the audit skips it rather than
     scoring the reviewer against a failure that never happened.
     """
+    # Lazy import at call time: reward_audit lives in the learning layer this
+    # module must not pull in at import, and the env override selects the set,
+    # so the answer can change between runs.
+    from mini_ork.learning.reward_audit import (
+        _non_backing_verifiers,
+        pre_vacuous_pass_sql,
+    )
+
     try:
         rows = con.execute(
             "SELECT verdict, is_false_positive, verifier_name FROM verifier_results "
-            "WHERE run_id = ?",
+            f"WHERE run_id = ? AND {pre_vacuous_pass_sql()}",
             (run_id,),
         ).fetchall()
     except sqlite3.OperationalError:
-        # A minimal or legacy table without ``verifier_name``: read it the way
-        # the audit did before the non-backing filter existed — no row is then
-        # treated as a hazard scanner's pass.
+        # A minimal or legacy table without ``verifier_name`` or ``created_at``:
+        # read it the way the audit did before the non-backing filter existed —
+        # no row is then treated as a hazard scanner's pass or a pre-vacuous one.
         rows = con.execute(
             "SELECT verdict, is_false_positive, NULL FROM verifier_results "
             "WHERE run_id = ?",
@@ -308,10 +320,6 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
         ).fetchall()
     if not rows:
         return None
-    # Lazy import at call time: reward_audit lives in the learning layer this
-    # module must not pull in at import, and the env override selects the set,
-    # so the answer can change between runs.
-    from mini_ork.learning.reward_audit import _non_backing_verifiers
 
     non_backing = _non_backing_verifiers()
     remaining = 0

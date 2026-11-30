@@ -259,6 +259,40 @@ def test_certify_record_that_did_not_run_is_not_a_firing(tmp_path):
         assert traces.collect(key, home, db, since_epoch=now - DAY)["traces"] == 0
 
 
+def _verifier_db(tmp_path, rows):
+    """A state.db whose ``verifier_results`` holds ``(name, verdict, created_at)``."""
+    db = tmp_path / "state.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute(
+            "CREATE TABLE verifier_results ("
+            "result_id TEXT PRIMARY KEY, run_id TEXT, verifier_name TEXT, "
+            "verdict TEXT, created_at INTEGER)")
+        for index, (name, verdict, created_at) in enumerate(rows):
+            con.execute(
+                "INSERT INTO verifier_results VALUES (?, 'run-1', ?, ?, ?)",
+                (f"vr-{index}", name, verdict, created_at))
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def test_probe_ignores_a_pre_cutoff_vacuous_recorded_pass(tmp_path):
+    """A ``pass`` recorded before 8ec15d6f may be a vacuous envelope: not a firing."""
+    from mini_ork.learning.reward_audit import VACUOUS_RECORDING_SINCE
+
+    home = _home(tmp_path)
+    pre = _verifier_db(
+        tmp_path / "pre", [("deception", "pass", VACUOUS_RECORDING_SINCE - 1)])
+    post = _verifier_db(
+        tmp_path / "post", [("deception", "pass", VACUOUS_RECORDING_SINCE)])
+
+    assert traces.collect("sec:G07-T03", home, pre, since_epoch=0)["traces"] == 0
+    assert traces.collect("sec:G07-T03", home, post, since_epoch=0)["traces"] == 1
+
+
 def test_homefile_counts_each_file_and_dates_by_mtime(tmp_path, monkeypatch):
     home = _home(tmp_path)
     db = tmp_path / "state.db"

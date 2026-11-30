@@ -45,6 +45,10 @@ __all__ = [
     "DIVERGENCE_GATE_ID",
     "DEFAULT_ENQUEUE_LIMIT",
     "NON_BACKING_VERIFIERS",
+    "VACUOUS_RECORDING_SINCE",
+    "VACUOUS_CAPABLE_VERIFIERS",
+    "pre_vacuous_pass",
+    "pre_vacuous_pass_sql",
     "classify_run",
     "pair",
     "audit",
@@ -75,6 +79,23 @@ NON_BACKING_VERIFIERS = {
 
 _ENV_NON_BACKING = "MO_REWARD_NON_BACKING_VERIFIERS"
 
+#: Before this epoch a verifier that declared ``vacuous`` was still recorded in
+#: ``verifier_results`` as ``verdict='pass'``. Commit 8ec15d6f (epoch
+#: 1796031016, 2026-11-30 09:30:16 UTC) fixed the recorder, so only rows
+#: *strictly* older than the fix can be such a mis-recorded pass. The live DB
+#: holds 15 of them; no back-fill rewrites them, they are excluded at read time
+#: by :func:`pre_vacuous_pass` / :func:`pre_vacuous_pass_sql`.
+VACUOUS_RECORDING_SINCE = 1796031016
+
+#: Verifiers that could ever publish a vacuous envelope — the ones whose
+#: pre-cutoff ``pass`` rows may be a "judged nothing" record. A verdict from any
+#: other verifier is a real measurement and is never excluded.
+VACUOUS_CAPABLE_VERIFIERS = frozenset({
+    "hypothesis",
+    "deception",
+    "security_oracle",
+})
+
 
 def _non_backing_verifiers() -> set[str]:
     """The non-backing verifier names in force for this call.
@@ -88,6 +109,92 @@ def _non_backing_verifiers() -> set[str]:
     if raw is None:
         return set(NON_BACKING_VERIFIERS)
     return {name.strip() for name in raw.split(",") if name.strip()}
+
+
+def _normalise_verifier_name(verifier_name) -> str:
+    """A verifier ref reduced to its bare stem.
+
+    ``verifier_results.verifier_name`` holds the ``verifier_ref`` basename
+    (``verifiers/hypothesis.py``), while the set above names the stems
+    (``hypothesis``). Strip a leading ``verifiers/`` and one trailing
+    ``.py``/``.sh``. A missing name normalises to the empty string, which is
+    in no set.
+    """
+    name = "" if verifier_name is None else str(verifier_name)
+    if name.startswith("verifiers/"):
+        name = name[len("verifiers/"):]
+    for suffix in (".py", ".sh"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def pre_vacuous_pass(verifier_name, verdict, created_at) -> bool:
+    """True for a pre-cutoff ``pass`` a vacuous-capable verifier mis-recorded.
+
+    Before :data:`VACUOUS_RECORDING_SINCE` (commit 8ec15d6f) a verifier that
+    declared ``vacuous`` was recorded as ``verdict='pass'``. Such a row says
+    the verifier *judged nothing*, not that the change works. True only when
+    the normalised name is in :data:`VACUOUS_CAPABLE_VERIFIERS`, the verdict is
+    exactly ``pass``, and ``created_at`` is a number strictly below the cutoff.
+
+    ``created_at`` that is ``NULL``, absent or non-numeric is **not**
+    pre-vacuous — the row keeps counting, so a database that never stores a
+    timestamp is never silently emptied. :func:`pre_vacuous_pass_sql` is the
+    branch-for-branch SQL twin of this predicate.
+    """
+    if _normalise_verifier_name(verifier_name) not in VACUOUS_CAPABLE_VERIFIERS:
+        return False
+    if verdict is None or str(verdict) != "pass":
+        return False
+    if not isinstance(created_at, (int, float)):
+        return False
+    return created_at < VACUOUS_RECORDING_SINCE
+
+
+def _normalised_name_sql(column: str) -> str:
+    """SQL mirror of :func:`_normalise_verifier_name` for ``column``.
+
+    ``GLOB`` rather than ``LIKE``: LIKE is ASCII-case-insensitive, while
+    ``str.startswith`` is case-sensitive, and the two must agree row for row.
+    """
+    stem = (
+        f"(CASE WHEN {column} GLOB 'verifiers/*' "
+        f"THEN substr({column}, {len('verifiers/') + 1}) ELSE {column} END)"
+    )
+    return (
+        f"(CASE WHEN {stem} GLOB '*.py' OR {stem} GLOB '*.sh' "
+        f"THEN substr({stem}, 1, length({stem}) - 3) ELSE {stem} END)"
+    )
+
+
+def pre_vacuous_pass_sql(alias: str = "") -> str:
+    """The SQL ``NOT (...)`` predicate equivalent to :func:`pre_vacuous_pass`.
+
+    A row survives the WHERE clause with this fragment exactly when
+    :func:`pre_vacuous_pass` returns False for it: a pre-cutoff pass from a
+    vacuous-capable verifier is dropped; a post-cutoff pass, a non-pass and any
+    other verifier's row are kept. ``alias`` names the table when the query
+    joins one (``pre_vacuous_pass_sql("vr")`` → ``vr.verifier_name``).
+
+    Built only from :data:`VACUOUS_CAPABLE_VERIFIERS` and
+    :data:`VACUOUS_RECORDING_SINCE` — never from caller input. ``COALESCE``
+    keeps a NULL name, verdict or timestamp on the *kept* side, matching the
+    Python predicate instead of letting SQL's NULL logic drop the row.
+    """
+    prefix = f"{alias}." if alias else ""
+    name = _normalised_name_sql(f"COALESCE({prefix}verifier_name, '')")
+    names = ", ".join(
+        f"'{n}'" for n in sorted(VACUOUS_CAPABLE_VERIFIERS)
+    )
+    return (
+        "NOT ("
+        f"{name} IN ({names}) "
+        f"AND COALESCE({prefix}verdict, '') = 'pass' "
+        f"AND {prefix}created_at IS NOT NULL "
+        f"AND {prefix}created_at < {VACUOUS_RECORDING_SINCE}"
+        ")"
+    )
 
 #: Why a run classified as contradicted.
 CONTRADICTED_REASON = "run has verifier rows and none is a pass"
@@ -115,6 +222,10 @@ def classify_run(con: sqlite3.Connection, run_id: Any) -> str:
     This never raises: a writeback running against a pre-0025 database must
     keep working.
 
+    Rows :func:`pre_vacuous_pass_sql` excludes never reach that judgement: a
+    pre-cutoff pass from a vacuous-capable verifier recorded a verifier that
+    judged nothing, so it is not evidence either way.
+
     Read-only. The caller owns ``con``; this function neither commits nor
     closes it.
     """
@@ -127,7 +238,8 @@ def classify_run(con: sqlite3.Connection, run_id: Any) -> str:
     try:
         rows = con.execute(
             "SELECT verdict, is_false_positive, verifier_name "
-            "FROM verifier_results WHERE run_id=?",
+            "FROM verifier_results WHERE run_id=? "
+            f"AND {pre_vacuous_pass_sql()}",
             (key,),
         ).fetchall()
     except sqlite3.OperationalError:

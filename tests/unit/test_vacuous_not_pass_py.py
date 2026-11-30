@@ -378,3 +378,65 @@ def test_non_backing_verifier_constant_is_the_kickoff_set():
         "hypothesis", "deception", "security_oracle", "security",
         "dep_guard", "fallback_guard", "kickoff-contract",
     }
+
+
+# ── X15: the 15 pre-cutoff "judged nothing" passes stop counting ────────────
+
+CUTOFF = reward_audit.VACUOUS_RECORDING_SINCE
+
+
+def test_pre_vacuous_pass_only_matches_a_pre_cutoff_pass_from_a_named_verifier():
+    """Done When 1a: the truth table, with the boundary strict at the top."""
+    assert reward_audit.pre_vacuous_pass("deception", "pass", CUTOFF - 1) is True
+    assert reward_audit.pre_vacuous_pass("verifiers/hypothesis.py", "pass", 1) is True
+    # The cutoff itself is not pre-cutoff.
+    assert reward_audit.pre_vacuous_pass("deception", "pass", CUTOFF) is False
+    # A non-pass recorded before the cutoff is a measurement.
+    assert reward_audit.pre_vacuous_pass("deception", "fail", CUTOFF - 1) is False
+    # A verifier that cannot record a vacuous envelope is never excluded.
+    assert reward_audit.pre_vacuous_pass("schema", "pass", CUTOFF - 1) is False
+
+
+def test_pre_vacuous_pass_sql_keeps_exactly_the_post_cutoff_row(state_db):
+    """Done When 1b: one pre- and one post-cutoff pass yield exactly one row."""
+    run_id = "run-pre-vacuous-sql"
+    con = sqlite3.connect(state_db)
+    try:
+        for result_id, created_at in (
+                ("vr-pre-cutoff", CUTOFF - 1), ("vr-post-cutoff", CUTOFF)):
+            con.execute(
+                "INSERT INTO verifier_results "
+                "(result_id, run_id, verifier_name, verdict, created_at) "
+                "VALUES (?, ?, 'security_oracle', 'pass', ?)",
+                (result_id, run_id, created_at))
+        con.commit()
+        kept = [row[0] for row in con.execute(
+            "SELECT result_id FROM verifier_results "
+            "WHERE run_id = ? AND " + reward_audit.pre_vacuous_pass_sql() +
+            " ORDER BY result_id", (run_id,)).fetchall()]
+    finally:
+        con.close()
+    assert kept == ["vr-post-cutoff"]
+
+
+# ── X16: a declared skip is an unmeasured envelope ──────────────────────────
+
+
+def test_is_unmeasured_envelope_covers_a_declared_skip_and_a_vacuous_one():
+    """Done When 1c: pass + status unverified is a skip; a fail is not."""
+    assert levels.is_unmeasured_envelope(
+        {"pass": True, "status": "unverified"}) is True
+    assert levels.is_unmeasured_envelope(
+        {"pass": False, "status": "unverified"}) is False
+    assert levels.is_unmeasured_envelope(_vacuous()) is True
+    # The vacuous predicate itself is unchanged: an unverified status alone is
+    # not a vacuous declaration.
+    assert levels.is_vacuous_envelope({"status": "unverified"}) is False
+
+
+def test_a_declared_skip_envelope_is_recorded_as_vacuous(make_node, state_db):
+    """Done When 1d: ``pass: true, status: unverified`` records ``vacuous``."""
+    ctx, run_id = make_node(envelope={"pass": True, "status": "unverified"})
+    rc, reason = _handle_verifier(ctx)
+    assert (rc, reason) == (0, "done"), "recording must not change the node outcome"
+    assert _recorded(state_db, run_id)[0][1] == "vacuous"

@@ -205,6 +205,27 @@ def is_vacuous_envelope(obj):
     return False
 
 
+def is_unmeasured_envelope(obj):
+    """True when ``obj`` measured nothing — vacuous, or a declared skip.
+
+    A verifier that could not do its work may publish ``pass: true`` with
+    ``status: "unverified"``: the envelope says the check did not fail, but it
+    also says nothing was measured, so recording it as ``pass`` would turn a
+    skip into evidence. :func:`is_vacuous_envelope` covers the ``vacuous``
+    marker; this adds the declared-skip case. The status is compared trimmed
+    and lowercased, and ``pass`` must be literally ``True`` — a failed envelope
+    is a measurement, never a skip.
+    """
+    if is_vacuous_envelope(obj):
+        return True
+    if not isinstance(obj, dict):
+        return False
+    return (
+        obj.get("pass") is True
+        and str(obj.get("status", "")).strip().lower() == "unverified"
+    )
+
+
 def _read_json_dict(path):
     """The JSON object at ``path``, or None when absent/unparsable/not a dict."""
     try:

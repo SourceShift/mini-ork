@@ -2931,17 +2931,22 @@ def _record_verifier_result(ctx: NodeDispatch, verdict: str) -> None:
 
 
 def _verifier_envelope_is_vacuous(ctx: NodeDispatch) -> bool:
-    """True when this node's verifier envelope says it examined nothing.
+    """True when this node's verifier envelope measured nothing.
 
     A declared verifier writes its merged stdout+stderr evidence at the run
     root as ``verifier_<stem>.json`` (``<stem>`` is its ref basename without
     ``.py``/``.sh``; the canonical verifier has no such file). Reuse the two
     readers the engine already applies to that file: the single-payload reader
     first, then the recipe-envelope reader for a merged log holding several
-    objects. A missing, unparsable or non-vacuous envelope returns False, so the
+    objects. A missing, unparsable or measured envelope returns False, so the
     row keeps recording ``pass`` exactly as today.
 
-    Only the RECORDED verdict changes; a vacuous envelope keeps ``pass: true``
+    "Measured nothing" is :func:`mini_ork.verify.levels.is_unmeasured_envelope`:
+    a ``vacuous`` marker, or a declared skip (``pass: true`` with
+    ``status: "unverified"``). Both are recorded as ``vacuous`` rather than
+    ``pass`` — a skip is not evidence.
+
+    Only the RECORDED verdict changes; such an envelope keeps ``pass: true``
     and exit 0, so the node's rc, retries and publish decision are untouched.
     """
     ref = (ctx.verifier_ref or "").strip()
@@ -2965,7 +2970,7 @@ def _verifier_envelope_is_vacuous(ctx: NodeDispatch) -> bool:
             obj = _levels._read_verifier_evidence(path)
     except Exception:  # noqa: BLE001 — a broken envelope records 'pass' as today
         return False
-    return _levels.is_vacuous_envelope(obj)
+    return _levels.is_unmeasured_envelope(obj)
 
 
 def _handle_verifier(ctx: NodeDispatch):
