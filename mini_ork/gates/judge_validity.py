@@ -275,28 +275,68 @@ def _judge_side(verdict: object) -> bool | None:
 
 
 def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
-    """Ground truth for a run: any genuine pass row means pass.
+    """Ground truth for a run: the reading of its *evidence* rows.
 
-    ``is_false_positive=1`` marks an operator-rejected pass, so it does not
-    count. No verifier rows at all means the run is unmeasured (``None``).
+    Rows that measured nothing are dropped instead of counting as a failure:
+    ``vacuous`` (the verifier examined nothing) and ``indeterminate`` (a
+    toolchain abstention) carry no evidence either way, and a ``pass`` from a
+    non-backing verifier (a hazard scanner's "found nothing") is not evidence
+    the change works. That set is read at call time from
+    :func:`mini_ork.learning.reward_audit._non_backing_verifiers`, so an
+    operator's ``MO_REWARD_NON_BACKING_VERIFIERS`` override applies here too.
+
+    Of the rows that remain: any ``pass`` with ``is_false_positive=0`` means
+    pass (``True``) — ``is_false_positive=1`` marks an operator-rejected pass,
+    so it does not count; any other remaining row (a ``fail``, or a flagged
+    pass) means fail (``False``). No rows at all, or no *evidence* rows, means
+    the run is unmeasured (``None``), and the audit skips it rather than
+    scoring the reviewer against a failure that never happened.
     """
-    rows = con.execute(
-        "SELECT verdict, is_false_positive FROM verifier_results "
-        "WHERE run_id = ?",
-        (run_id,),
-    ).fetchall()
+    try:
+        rows = con.execute(
+            "SELECT verdict, is_false_positive, verifier_name FROM verifier_results "
+            "WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # A minimal or legacy table without ``verifier_name``: read it the way
+        # the audit did before the non-backing filter existed — no row is then
+        # treated as a hazard scanner's pass.
+        rows = con.execute(
+            "SELECT verdict, is_false_positive, NULL FROM verifier_results "
+            "WHERE run_id = ?",
+            (run_id,),
+        ).fetchall()
     if not rows:
         return None
-    for verdict, is_false_positive in rows:
-        if str(verdict or "").strip().lower() != "pass":
+    # Lazy import at call time: reward_audit lives in the learning layer this
+    # module must not pull in at import, and the env override selects the set,
+    # so the answer can change between runs.
+    from mini_ork.learning.reward_audit import _non_backing_verifiers
+
+    non_backing = _non_backing_verifiers()
+    remaining = 0
+    for verdict, is_false_positive, verifier_name in rows:
+        token = str(verdict or "").strip().lower()
+        if token in ("vacuous", "indeterminate"):
+            continue
+        if token != "pass":
+            remaining += 1
             continue
         try:
             flagged = int(is_false_positive or 0)
         except (TypeError, ValueError):
             flagged = 0
-        if flagged == 0:
-            return True
-    return False
+        if flagged:
+            # An operator rejected this pass — for a hazard scanner that means
+            # it missed a real hazard. That is ground truth against the run
+            # whichever verifier wrote it (reward_audit reads it the same way).
+            remaining += 1
+            continue
+        if str(verifier_name) in non_backing:
+            continue
+        return True
+    return False if remaining else None
 
 
 def _usable_verdict_sql() -> tuple[str, tuple[str, ...]]:

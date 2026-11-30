@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import uuid
 
 import pytest
 
@@ -834,3 +835,155 @@ def test_gate_shadow_unmeasured_records_mode_and_promotes(
     assert result["decision"] == "promoted"
     assert result["judge_validity"]["status"] == "unmeasured"
     assert result["judge_validity"]["mode"] == "shadow"
+
+
+# ── (4) evidence vs. failure: vacuous/indeterminate and non-backing rows ────
+#
+# Kickoff: "judge validity: a run with only vacuous or indeterminate evidence
+# is unmeasured, not failed". A verifier that examined nothing is recorded
+# ``vacuous``; a toolchain abstention is ``indeterminate``; a hazard scanner's
+# "found nothing" pass is ``pass`` from a non-backing verifier. None of those
+# is evidence the change works, so none may be scored as an execution failure.
+
+_NON_BACKING_ENV = "MO_REWARD_NON_BACKING_VERIFIERS"
+
+
+@pytest.fixture()
+def evidence_db(tmp_path):
+    """A live connection to a throwaway history with the production schema."""
+    con = sqlite3.connect(str(tmp_path / "evidence.db"))
+    con.executescript(HISTORY_DDL)
+    con.commit()
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _insert_result(con, run_id, verifier_name, verdict,
+                   is_false_positive=0):
+    con.execute(
+        "INSERT INTO verifier_results (result_id, run_id, verifier_name,"
+        " verdict, is_false_positive) VALUES (?,?,?,?,?)",
+        (uuid.uuid4().hex, run_id, verifier_name, verdict, is_false_positive),
+    )
+    con.commit()
+
+
+def test_vacuous_and_indeterminate_rows_are_unmeasured(
+        evidence_db, monkeypatch):
+    """Done When 1: rows ``hypothesis: vacuous``, ``test: indeterminate``
+    leave the run unmeasured, not failed."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-1", "hypothesis", "vacuous")
+    _insert_result(evidence_db, "run-1", "test", "indeterminate")
+    assert judge_validity._execution_side(evidence_db, "run-1") is None
+
+
+def test_only_a_non_backing_pass_is_unmeasured_but_beside_a_fail_it_fails(
+        evidence_db, monkeypatch):
+    """Done When 2: only ``security: pass`` -> ``None``; with ``test: fail``
+    -> ``False`` (the non-backing set excuses passes, never failures)."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-2", "security", "pass")
+    assert judge_validity._execution_side(evidence_db, "run-2") is None
+
+    _insert_result(evidence_db, "run-3", "security", "pass")
+    _insert_result(evidence_db, "run-3", "test", "fail")
+    assert judge_validity._execution_side(evidence_db, "run-3") is False
+
+
+def test_a_genuine_pass_passes_and_a_flagged_pass_alone_fails(
+        evidence_db, monkeypatch):
+    """Done When 3: ``test: pass`` -> ``True``; a lone
+    ``test: pass, is_false_positive=1`` -> ``False``."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-4", "test", "pass")
+    assert judge_validity._execution_side(evidence_db, "run-4") is True
+
+    _insert_result(evidence_db, "run-5", "test", "pass", is_false_positive=1)
+    assert judge_validity._execution_side(evidence_db, "run-5") is False
+
+
+def test_empty_non_backing_env_makes_a_lone_security_pass_a_pass(
+        evidence_db, monkeypatch):
+    """Done When 4: ``MO_REWARD_NON_BACKING_VERIFIERS=`` (empty) means every
+    genuine pass backs, so a lone ``security: pass`` -> ``True``."""
+    _insert_result(evidence_db, "run-6", "security", "pass")
+    monkeypatch.setenv(_NON_BACKING_ENV, "")
+    assert judge_validity._execution_side(evidence_db, "run-6") is True
+
+
+def test_dropped_rows_do_not_turn_a_genuine_pass_into_a_failure(
+        evidence_db, monkeypatch):
+    """A vacuous or non-backing row beside a genuine pass is still a pass."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-7", "hypothesis", "vacuous")
+    _insert_result(evidence_db, "run-7", "security", "pass")
+    _insert_result(evidence_db, "run-7", "test", "pass")
+    assert judge_validity._execution_side(evidence_db, "run-7") is True
+
+
+def test_padded_vacuous_and_indeterminate_verdicts_are_dropped(
+        evidence_db, monkeypatch):
+    """The verdict token is normalized before the vacuous/indeterminate test."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-8", "hypothesis", " vacuous ")
+    _insert_result(evidence_db, "run-8", "test", " Indeterminate ".lower())
+    assert judge_validity._execution_side(evidence_db, "run-8") is None
+
+
+def test_audit_counts_forty_vacuous_only_runs_as_no_evidence(
+        tmp_path, monkeypatch):
+    """Done When 5: 40 approve verdicts on vacuous-only runs measure zero
+    pairs and count as 40 runs with no evidence."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    db = _history_db(tmp_path, name="vacuous.db")
+    _populate(db, [("claude-opus-4", "approve", [("vacuous", 0)])] * 40)
+
+    report = judge_validity.audit(db)
+    assert report["rows"] == 0
+    assert report["lanes"] == {}
+    assert report["skipped_no_evidence"] == 40
+    assert report["scanned"] == 40
+    assert report["admit"] is True
+
+
+def test_a_flagged_hazard_scanner_pass_is_evidence_against_the_run(
+        evidence_db, monkeypatch):
+    """An operator-rejected ``security: pass`` means the scanner missed a real
+    hazard: ground truth against the run, like reward_audit's reading."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-9", "security", "pass", is_false_positive=1)
+    assert judge_validity._execution_side(evidence_db, "run-9") is False
+
+
+def test_verdict_tokens_are_case_normalized(evidence_db, monkeypatch):
+    """A stored mixed-case ``Indeterminate`` is still a non-evidence row."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    evidence_db.execute(
+        "INSERT INTO verifier_results (result_id, run_id, verifier_name,"
+        " verdict, is_false_positive) VALUES (?,?,?,?,?)",
+        ("case-1", "run-10", "test", " Indeterminate ", 0))
+    evidence_db.commit()
+    assert judge_validity._execution_side(evidence_db, "run-10") is None
+
+
+def test_a_table_without_verifier_name_still_reads(tmp_path, monkeypatch):
+    """A minimal or legacy verifier_results (no verifier_name column) is read
+    as before the non-backing filter: a pass is a pass, a fail is a fail."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    con = sqlite3.connect(str(tmp_path / "minimal.db"))
+    con.executescript(
+        "CREATE TABLE verifier_results (run_id TEXT, verdict TEXT,"
+        " is_false_positive INTEGER);"
+        "INSERT INTO verifier_results VALUES ('r-pass', 'pass', 0);"
+        "INSERT INTO verifier_results VALUES ('r-fail', 'fail', 0);"
+        "INSERT INTO verifier_results VALUES ('r-vac', 'vacuous', 0);")
+    con.commit()
+    try:
+        assert judge_validity._execution_side(con, "r-pass") is True
+        assert judge_validity._execution_side(con, "r-fail") is False
+        assert judge_validity._execution_side(con, "r-vac") is None
+    finally:
+        con.close()
