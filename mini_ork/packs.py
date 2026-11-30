@@ -95,12 +95,128 @@ from mini_ork.recipe_builder import (  # noqa: E402
 )
 
 
+#: A network fetch word. A bare mention (``Read the curl docs``) is not enough;
+#: the word must appear on the same line as an execution indicator below.
+_FETCH_WORD_RE = re.compile(
+    r"(?<![a-z0-9_])(?:curl|wget|fetch|invoke-webrequest|iwr)(?![a-z0-9_])"
+)
+#: An interpreter invocation: an optional ``sudo`` (with flags such as ``-E``,
+#: or argument-taking flags such as ``-u root``) and ``env`` prefix (possibly
+#: reached by path, ``/usr/bin/env``), an optional path (``/bin/bash``), then
+#: the interpreter.
+_INTERPRETER_RE = (
+    r"(?:sudo(?:\s+(?:(?:-u|-g|-p|-C|-U)\s+\S+|-[^\s]+))*\s+)?"
+    r"(?:(?:[\w.~/-]*/)?env(?:\s+(?:-[^\s]+|\w+=\S+))*\s+)?"
+    r"(?:[\w.~/-]*/)?"
+    r"(?:sh|bash|zsh|python3|python|perl|ruby|node)"
+    r"(?![a-z0-9_])"
+)
+#: A pipe into an interpreter, optionally through ``sudo`` and/or ``env``.
+_EXEC_PIPE_RE = re.compile(r"\|\s*" + _INTERPRETER_RE)
+#: A non-pipe execution indicator: ``iex`` / ``Invoke-Expression``, ``eval``,
+#: process substitution into ``source`` / ``.`` / a shell, or ``sh -c "$(…)``.
+#: The ``-c`` form is intentionally unanchored: Homebrew's installer is
+#: ``/bin/bash -c "$(curl …)"``, whose ``sh`` suffix must match, as must the
+#: same shape under ``bash`` and ``zsh``.
+_EXEC_OTHER_RE = re.compile(
+    r"(?<![a-z0-9_])(?:iex|invoke-expression|eval)(?![a-z0-9_])"
+    r"|(?<![a-z0-9_])(?:source|\.|sh|bash|zsh)\s*<\("
+    r"|sh\s+-c\s+[\"']?\$\("
+)
+#: A ``>`` redirect that writes a file: not a file-descriptor redirect
+#: (``2>/dev/null``, ``>&2``) and not a discard to ``/dev/null``, which writes
+#: nothing an interpreter could later run.
+_REDIRECT_TO_FILE = r"|(?<![<>&\-\d])>(?![>&])(?!\s*/dev/null(?![a-z0-9_/]))"
+_REDIRECT_TO_FILE_RE = re.compile(_REDIRECT_TO_FILE[1:])
+#: A fetch that writes the response to a file: ``-o`` / ``--output`` /
+#: ``-OutFile`` (also bundled into a short-flag run such as ``curl -LO``,
+#: ``curl -fsSLo`` or ``wget -qO``), or a ``>`` redirect that is not a
+#: file-descriptor redirect (``2>/dev/null`` writes nowhere, so it must not
+#: count). Required before a following ``&&``/``;`` interpreter counts as
+#: download-and-execute, so a local script run such as
+#: ``git fetch origin && bash build.sh`` is not flagged.
+_FETCH_TO_FILE_RE = re.compile(
+    r"(?:--output-document|--output|-outfile|-o)(?![a-z0-9_])"
+    r"|(?:^|\s)-[A-Za-z0-9]*[oO](?![a-zA-Z0-9_])"
+    + _REDIRECT_TO_FILE
+)
+#: ``wget`` writes the response to a file by default, so a bare
+#: ``wget URL && bash install.sh`` is download-and-execute even without an
+#: explicit ``-O``. The exception is the stdout form (``-O -`` / ``-qO -`` /
+#: ``-qO-``), where nothing is written and the later interpreter runs an
+#: unrelated local script.
+_WGET_RE = re.compile(r"(?<![a-z0-9_])wget(?![a-z0-9_])")
+#: Lower-case ``o`` because :func:`_download_and_execute` lower-cases the line
+#: before matching, so wget's ``-O -`` arrives as ``-o -``.
+#: Anchored to a whole flag token, so ``--no-check-certificate`` or a
+#: hyphenated URL segment (``/my-repo-tools/``) is never read as ``-O -``.
+_WGET_STDOUT_RE = re.compile(r"(?:^|\s)-[a-z]*o\s*-(?=\s|$)")
+#: A ``&&`` or ``;`` followed by an interpreter or ``chmod +x``. Only counts
+#: together with :data:`_FETCH_TO_FILE_RE` on the same line.
+_EXEC_AFTER_SEP_RE = re.compile(
+    r"(?:&&|;)\s*" + _INTERPRETER_RE
+    + r"|(?:&&|;)\s*chmod\s+\+x(?![a-z0-9_])"
+)
+
+
+def _download_and_execute(text: str) -> list[dict]:
+    """A ``download-and-execute`` hit when one line fetches *and* executes.
+
+    The rule is deliberately per-line: a fetch word (``curl``, ``wget``,
+    ``fetch``, ``Invoke-WebRequest``, ``iwr``) and an execution indicator must
+    share a line, so prose that merely mentions both concepts on different
+    lines — or a benign sentence such as ``Use curl to check the endpoint
+    returns 200.`` — is not flagged. Matching is case-insensitive with
+    whitespace normalized. The shared deny list is unchanged; this detector
+    lives here.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return []
+    for line in text.splitlines():
+        normalised = " ".join(line.lower().split())
+        if not normalised:
+            continue
+        if not _FETCH_WORD_RE.search(normalised):
+            continue
+        if _EXEC_PIPE_RE.search(normalised) or _EXEC_OTHER_RE.search(
+            normalised
+        ):
+            return [{"pattern": "download-and-execute"}]
+        # A ``&&``/``;`` interpreter only counts when the fetch wrote a file;
+        # otherwise it runs some local script unrelated to the download.
+        if _fetch_writes_file(normalised) and _EXEC_AFTER_SEP_RE.search(
+            normalised
+        ):
+            return [{"pattern": "download-and-execute"}]
+    return []
+
+
+def _fetch_writes_file(line: str) -> bool:
+    """True when the fetch on ``line`` saves the response to a file.
+
+    ``wget`` saves to a file unless told to stream to stdout (``-O -``), so a
+    bare ``wget URL && bash script`` counts even with no ``-O`` flag. Any other
+    fetch needs an explicit output flag (including one bundled into a
+    short-flag run, ``curl -fsSLo file``) or a ``>`` redirect that is not a
+    file-descriptor redirect (``2>/dev/null``).
+    """
+    if _WGET_RE.search(line):
+        # Streaming to stdout writes no file, unless that stdout is then
+        # redirected into one (``wget -qO- URL > x.sh && bash x.sh``).
+        if _WGET_STDOUT_RE.search(line):
+            return bool(_REDIRECT_TO_FILE_RE.search(line))
+        return True
+    return bool(_FETCH_TO_FILE_RE.search(line))
+
+
 def scan_text_for_risky(text: str) -> list[dict]:
-    """Return one ``{"pattern": ...}`` per deny pattern present in ``text``.
+    """Return one ``{"pattern": ...}`` per risky command present in ``text``.
 
     Reuses :data:`mini_ork.recipe_builder._DENY_PATTERNS` and its matcher so a
     command flagged here is flagged by ``risky_checks`` and vice versa. The deny
-    list is imported, not duplicated.
+    list is imported, not duplicated. The per-line ``download-and-execute``
+    detector is added on top, because no single deny pattern expresses "a fetch
+    and an execution on one line".
     """
     if not isinstance(text, str) or not text.strip():
         return []
@@ -108,6 +224,7 @@ def scan_text_for_risky(text: str) -> list[dict]:
     for pattern in _DENY_PATTERNS:
         if _pattern_matches(text, pattern):
             hits.append({"pattern": pattern})
+    hits.extend(_download_and_execute(text))
     return hits
 
 
@@ -119,15 +236,64 @@ def scan_text_for_risky(text: str) -> list[dict]:
 # such as sudo or ssh stays advisory, while a pipeline that installs from the
 # network must not go through unattended.
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_INDENTED_CODE_RE = re.compile(r"^(?: {4}|\t)")
 _LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
-#: A fenced block in a list continuation, indented four or more spaces relative
-#: to the document margin. CommonMark treats the fence as code relative to the
-#: list item's content indentation, so it must not fall through to prose.
-_INDENTED_FENCE_RE = re.compile(r"^( {4,})(`{3,}|~{3,})")
+#: A fence run after arbitrary leading whitespace. Used only inside a list
+#: continuation, where the indentation is measured in columns, not characters.
+_INDENTED_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
 #: A leading blockquote marker chain (`>`, `>>`, `> >`, …). Stripped before the
 #: line is classified, so a fence or an indented block inside a quote is code.
 _BLOCKQUOTE_RE = re.compile(r"^(?: {0,3}> ?)+")
+
+#: The indentation unit, in columns. A tab advances to the next stop.
+_INDENT_WIDTH = 4
+
+
+def _indent_width(line: str) -> int:
+    """Leading indentation in columns; a tab advances to the next 4-column stop.
+
+    CommonMark measures indentation in columns, not characters, so ``"\\t"``
+    and ``"    "`` are both four columns and a mix such as ``"  \\t"`` reaches
+    the same stop. Fence detection and indented-code detection must agree on
+    this width, or the same line is a fence under one rule and prose under the
+    other.
+    """
+    width = 0
+    for char in line:
+        if char == " ":
+            width += 1
+        elif char == "\t":
+            width += _INDENT_WIDTH - (width % _INDENT_WIDTH)
+        else:
+            break
+    return width
+
+
+def _is_indented(line: str) -> bool:
+    """``True`` when ``line`` starts with at least four columns of whitespace."""
+    return _indent_width(line) >= _INDENT_WIDTH
+
+
+def _indented_fence(line: str):
+    """The fence match for a fence indented four or more columns, else ``None``."""
+    match = _INDENTED_FENCE_RE.match(line)
+    if match is None or _indent_width(match.group(1)) < _INDENT_WIDTH:
+        return None
+    return match
+
+
+def _is_fence_closing(line: str, char: str, length: int, indent: int) -> bool:
+    """Whether ``line`` closes a fence opened at column ``indent``.
+
+    A closing fence may carry the same leading whitespace as its opener, so a
+    tab-indented list fence closes on a tab-indented line as well as on a
+    space-indented one. Indentation beyond the opener's column is not a close.
+    """
+    if _indent_width(line) > max(3, indent):
+        return False
+    stripped = line.lstrip(" \t")
+    return (
+        re.match(rf"^{re.escape(char)}{{{length},}}\s*$", stripped) is not None
+    )
 
 
 def _strip_blockquote(line: str) -> str:
@@ -214,11 +380,7 @@ def _markdown_code_and_prose(
             # Blockquote markers are literal inside a fence opened outside a
             # quote, so ``> ``` `` is code, not a fence close.
             line = _strip_blockquote(raw) if quoted else raw
-            closing = re.match(
-                rf"^ {{0,{max(3, indent)}}}({re.escape(char)}{{{length},}})\s*$",
-                line,
-            )
-            if closing:
+            if _is_fence_closing(line, char, length, indent):
                 fence = None
                 # A closing fence ends the paragraph, so an indented block may
                 # follow it directly (no separating blank line required).
@@ -235,13 +397,13 @@ def _markdown_code_and_prose(
                 run[0],
                 len(run),
                 bool(_BLOCKQUOTE_RE.match(raw)),
-                opening.start(1),
+                _indent_width(line[: opening.start(1)]),
             )
             previous_blank = False
             continue
         blank = not line.strip()
         if indented_code:
-            if blank or _INDENTED_CODE_RE.match(line):
+            if blank or _is_indented(line):
                 if not blank:
                     code.append((lineno, line, raw))
                 previous_blank = blank
@@ -250,20 +412,20 @@ def _markdown_code_and_prose(
         if blank:
             previous_blank = True
             continue
-        indented = _INDENTED_CODE_RE.match(line) is not None
+        indented = _is_indented(line)
         if _LIST_ITEM_RE.match(line):
             in_list = True
         elif not indented:
             in_list = False
         if in_list and indented:
-            nested = _INDENTED_FENCE_RE.match(line)
+            nested = _indented_fence(line)
             if nested:
                 run = nested.group(2)
                 fence = (
                     run[0],
                     len(run),
                     bool(_BLOCKQUOTE_RE.match(raw)),
-                    len(nested.group(1)),
+                    _indent_width(nested.group(1)),
                 )
                 previous_blank = False
                 continue
@@ -1437,15 +1599,15 @@ def render_review(
         lines.append("")
 
     # A top-level verifier installs to <home>/verifiers/, but recipe execution
-    # resolves a node's verifier_ref relative to the recipe directory only, so
-    # a recipe can never reach a top-level verifier. Say so once per verifier;
-    # install behaviour itself is unchanged.
+    # resolves a node's verifier_ref relative to the recipe directory, so a
+    # pack should ship a recipe's verifiers inside that recipe. Say so once per
+    # verifier; install behaviour itself is unchanged.
     for verifier in manifest.verifiers:
         display = verifier.relative_to(manifest.root).as_posix()
         lines.append(
-            f"note: {display} installs to <home>/verifiers/; recipe "
-            "verifier_ref resolves inside the recipe directory, so put a "
-            "verifier a recipe uses under that recipe"
+            f"note: {display} installs to <home>/verifiers/; a recipe's "
+            "verifier_ref resolves relative to the recipe directory, so ship "
+            "a verifier a recipe uses inside that recipe"
         )
     if manifest.verifiers:
         lines.append("")

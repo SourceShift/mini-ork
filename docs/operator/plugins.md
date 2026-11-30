@@ -63,12 +63,22 @@ mini-ork plugin info <name> [--json]
 
 `search` lists every pack the merged index knows about: the local
 `<home>/config/plugin-index.yaml` first, then each remote index in
-`<home>/config/plugins.yaml` in declared order. Columns are the name, version,
-a short description, the source index and `pinned` / `unpinned` (pinned means a
-full-sha `ref` **and** a `sha256` are both set). A `TERM` filters the listing,
-case-insensitively, on the name, the description and the tags. A pack already in
+`<home>/config/plugins.yaml` in declared order. The text output has one header
+row and one row per pack, in the printed order `NAME`, `VERSION`, `PIN`,
+`SOURCE`, `DESCRIPTION`:
+
+```
+NAME                         VERSION      PIN       SOURCE                                   DESCRIPTION
+```
+
+`PIN` is `pinned` when a full-sha `ref` **and** a `sha256` are both set, and
+`unpinned` otherwise. A `TERM` filters the listing, case-insensitively, on the
+name, the description and the tags. A pack already in
 `<home>/plugins.lock.json` is marked with its installed version. `--json`
-emits a list of objects with the same fields.
+emits a list of objects with the same fields, unmodified. Text output escapes
+control characters and line breaks in every displayed field, so a third-party
+index cannot inject an ANSI sequence or forge an extra line; JSON encoding
+already escapes them, so `--json` stays raw.
 
 `info <name>` prints the winning entry and the index it came from. An unknown
 name exits **2**, as does a malformed entry.
@@ -171,12 +181,14 @@ locked files there; it does not run them. `mini-ork verify <artifact-path>` is
 what actually runs them: a recipe-less global verifier is resolved from
 `<home>/verifiers` (or the engine root's `verifiers/`).
 
-Recipe execution resolves a node's `verifier_ref` **only relative to the recipe
-directory**, so a recipe run never finds a top-level verifier. Put a verifier a
-recipe uses inside that recipe (for example
-`recipes/<name>/verifiers/check.py`) and reference it by that relative path.
-The review prints one `note:` line per top-level verifier saying the same;
-install behaviour itself is unchanged.
+Recipe execution resolves a node's `verifier_ref`
+**relative to the recipe directory**, so a pack should ship a recipe's verifiers
+inside that recipe (for example `recipes/<name>/verifiers/check.py`) and
+reference it by that relative path. A `verifier_ref` can also reach a top-level
+install with `..` or an absolute path, but doing so couples the recipe to the
+install layout; keeping the verifier in the recipe is more portable. The review
+prints one `note:` line per top-level verifier saying the same; install
+behaviour itself is unchanged.
 
 ### Sources
 
@@ -196,17 +208,33 @@ Install always prints a read-only review first: pack name, version, source,
 commit and tier; the recipes and their `verifier_ref`s; and each verifier's
 first 40 lines. Risky commands (the same deny patterns as the recipe builder's
 `risky_checks`, imported from `mini_ork.recipe_builder` — never copied) are
-listed per file with the flagged `file:line: <the line>` so the warning refers
-to lines that exist. **No pack code is executed** during review or install.
+listed per file in one of three forms, so the warning refers to a real source:
+
+- `file:line: <the line>` — a hit on one line;
+- `file: spec check: <command>` — a risky `check:` string in a
+  `recipe.spec.json`, which has no source line, so the command itself is shown;
+- `file: <pattern> (spans lines; …)` — a pattern only the whole-file pass
+  found, because no single line contains it.
+
+**No pack code is executed** during review or install.
 
 Markdown files (`.md`) under a provided recipe or skill are split into code
-(fenced, indented and inline spans) and prose.
+(fenced, indented and inline spans) and prose. A fence indented with tabs, or
+spaces and tabs counted as tab stops of four, is a code fence like any other.
 
 In the **secure** tier, markdown **code** blocks on every deny pattern — a
 fenced, indented or inline command split across lines is caught by a
 whole-file pass too — while **prose** blocks only on a *compound* pattern, one
 that is a command in itself: `rm -rf /`, `rm -rf ~`, `chmod 777`, `base64 -d`,
-`base64 --decode`, `| sh`, `| bash`, `/dev/tcp`. A prose mention of a
+`base64 --decode`, `| sh`, `| bash`, `/dev/tcp`, and the
+`download-and-execute` rule. That rule is a single line carrying both a network
+fetch (`curl`, `wget`, `fetch`, `Invoke-WebRequest`, `iwr`) and an execution
+indicator — a pipe into an interpreter (optionally through `sudo`), `iex` /
+`Invoke-Expression`, `eval`, `source <(`, `bash <(`, `sh -c "$(`, or a
+fetch-to-file followed by `&&` / `;` and an interpreter or `chmod +x`. So
+`curl … | sudo bash`, `wget -O x … && bash x`, `eval "$(curl …)"` and
+`source <(curl …)` all block in the secure tier, while prose that only mentions
+a fetch word or only mentions an interpreter stays clean. A prose mention of a
 **single-word** pattern (`curl`, `wget`, `nc`, `ncat`, `ssh`, `scp`, `rsync`,
 `sudo`, `eval`) is an advisory `note:` line, so a SKILL.md that says "this
 skill never needs sudo or ssh" installs. The whole file is still scanned as one

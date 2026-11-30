@@ -361,6 +361,18 @@ def _validate_entry(label: str, name: str, entry) -> None:
     git = entry.get("git")
     if not isinstance(git, str) or not git.strip():
         raise PluginIndexError(f"{label}: entry {name!r} has no `git`")
+    # ``ref`` and ``sha256`` are read as strings downstream (pinning, JSON
+    # rendering). An unquoted YAML date parses as a ``datetime.date`` and a
+    # ``!!set`` as a ``set``; type-checking here turns either into that entry's
+    # config error instead of a ``TypeError`` out of ``search``/``info``.
+    if "ref" in entry and not isinstance(entry["ref"], str):
+        raise PluginIndexError(
+            f"{label}: entry {name!r} has a non-string `ref`"
+        )
+    if "sha256" in entry and packs._normalise_sha(entry["sha256"]) is None:
+        raise PluginIndexError(
+            f"{label}: entry {name!r} has an invalid `sha256`"
+        )
     for key in ("description", "version", "homepage"):
         if key in entry and not isinstance(entry[key], str):
             raise PluginIndexError(
@@ -462,7 +474,9 @@ def _load_local(
         )
 
 
-def _remote_configs(home: Path, tier: str) -> list[tuple[str, str | None]]:
+def _remote_configs(
+    home: Path, tier: str, err
+) -> list[tuple[str, str | None]]:
     path = Path(home) / "config" / "plugins.yaml"
     if not path.is_file():
         return []
@@ -487,6 +501,22 @@ def _remote_configs(home: Path, tier: str) -> list[tuple[str, str | None]]:
             raise PluginIndexError(
                 "config/plugins.yaml: every `indexes` item needs a `url`"
             )
+        # A misspelled key (``sah256`` for ``sha256``) would otherwise silently
+        # disable pinning. The simple tier warns once per unknown key and keeps
+        # going; the secure tier fails closed. Sort with ``key=str`` because
+        # YAML allows a non-string key (``1: x``), which would otherwise make
+        # ``sorted`` raise ``TypeError`` on the mixed list.
+        unknown = sorted(set(item) - {"url", "sha256"}, key=str)
+        if unknown:
+            if tier == "secure":
+                raise PluginIndexError(
+                    "config/plugins.yaml: unknown `indexes` key(s) "
+                    f"{unknown}; allowed: url, sha256"
+                )
+            for key in unknown:
+                _warn(
+                    err, f"config/plugins.yaml: unknown `indexes` key `{key}`"
+                )
         check_url(url)
         pin = packs._normalise_sha(item.get("sha256"))
         if tier == "secure" and pin is None:
@@ -528,7 +558,7 @@ def load_merged_index(
     if (home / "config" / "plugin-index.yaml").is_file():
         sources.append("plugin-index.yaml")
     _load_local(home, tier, entries, shadowed, errors, claims, err)
-    for url, pin in _remote_configs(home, tier):
+    for url, pin in _remote_configs(home, tier, err):
         sources.append(url)
         body = _resolve_remote(
             home, url, pin, refresh=refresh, tier=tier, err=err

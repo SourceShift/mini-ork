@@ -154,6 +154,10 @@ def test_done_when_4_top_level_verifier_gets_install_target_note(tmp_path):
     assert "verifiers/v.py" in out, out
     assert "/verifiers/" in out, out
     assert "verifier_ref" in out, out
+    # The note states recipe-relative resolution and no longer claims a recipe
+    # can never reach a top-level verifier.
+    assert "relative to the recipe directory" in out, out
+    assert "never" not in out, out
 
 
 def test_done_when_5_spec_check_hit_prints_check_string(tmp_path):

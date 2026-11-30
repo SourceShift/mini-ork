@@ -155,6 +155,32 @@ def _cmd_remove(args, home: Path) -> int:
 _DESC_WIDTH = 48
 
 
+def _sanitise(value) -> str:
+    """Render one display field with control characters and breaks escaped.
+
+    An index is third-party content: a description carrying ``ESC [31m`` or a
+    raw newline must not reach the terminal as an escape sequence or forge an
+    extra output line. Every control character (C0, C1 and DEL) becomes a
+    visible ``\\xNN`` escape and a line break becomes ``\\n`` / ``\\r``. The
+    ``--json`` path bypasses this: JSON already encodes those characters.
+    """
+    text = "" if value is None else str(value)
+    out: list[str] = []
+    for char in text:
+        code = ord(char)
+        if char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
 def _short(text, width: int = _DESC_WIDTH) -> str:
     text = " ".join(str(text or "").split())
     if len(text) <= width:
@@ -227,13 +253,17 @@ def _cmd_search(args, home: Path) -> int:
     )
     for row in rows:
         pinned = "pinned" if row["pinned"] else "unpinned"
-        version = _short(row["version"], 12)
+        name = _sanitise(row["name"])
+        version = _short(_sanitise(row["version"]), 12)
+        source = _short(_sanitise(row["source"]), 40)
+        description = _short(_sanitise(row["description"]))
         line = (
-            f"{row['name']:<28} {version:<12} {pinned:<9} "
-            f"{_short(row['source'], 40):<40} {_short(row['description'])}"
+            f"{name:<28} {version:<12} {pinned:<9} "
+            f"{source:<40} {description}"
         )
         if row["installed_version"]:
-            line += f" [installed {row['installed_version']}]"
+            installed = _sanitise(row["installed_version"])
+            line += f" [installed {installed}]"
         sys.stdout.write(line.rstrip() + "\n")
     return packs.EXIT_OK
 
@@ -272,22 +302,31 @@ def _cmd_info(args, home: Path) -> int:
         sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
         return packs.EXIT_OK
 
-    sys.stdout.write(f"Pack: {merged.name}\n")
-    sys.stdout.write(f"Source: {merged.source}\n")
-    sys.stdout.write(f"Git: {entry.get('git') or '(unset)'}\n")
-    sys.stdout.write(f"Ref: {entry.get('ref') or '(unset)'}\n")
-    sys.stdout.write(f"sha256: {entry.get('sha256') or '(unset)'}\n")
+    sys.stdout.write(f"Pack: {_sanitise(merged.name)}\n")
+    sys.stdout.write(f"Source: {_sanitise(merged.source)}\n")
+    sys.stdout.write(
+        f"Git: {_sanitise(entry.get('git') or '(unset)')}\n"
+    )
+    sys.stdout.write(
+        f"Ref: {_sanitise(entry.get('ref') or '(unset)')}\n"
+    )
+    sys.stdout.write(
+        f"sha256: {_sanitise(entry.get('sha256') or '(unset)')}\n"
+    )
     sys.stdout.write(
         "Pinned: " + ("yes" if payload["pinned"] else "no") + "\n"
     )
     if isinstance(entry.get("version"), str):
-        sys.stdout.write(f"Version: {entry['version']}\n")
+        sys.stdout.write(f"Version: {_sanitise(entry['version'])}\n")
     if isinstance(entry.get("description"), str):
-        sys.stdout.write(f"Description: {entry['description']}\n")
+        sys.stdout.write(
+            f"Description: {_sanitise(entry['description'])}\n"
+        )
     if payload["tags"]:
-        sys.stdout.write(f"Tags: {', '.join(payload['tags'])}\n")
+        tags = ", ".join(_sanitise(tag) for tag in payload["tags"])
+        sys.stdout.write(f"Tags: {tags}\n")
     if isinstance(entry.get("homepage"), str):
-        sys.stdout.write(f"Homepage: {entry['homepage']}\n")
+        sys.stdout.write(f"Homepage: {_sanitise(entry['homepage'])}\n")
     return packs.EXIT_OK
 
 
