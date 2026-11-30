@@ -62,16 +62,35 @@ merge. Waves follow §6's dependencies.
 | 3 | R13 SEC-node producers · R15 independent check author · R16 next tier, one item per kickoff | R3 for R13; R10 for R15; R1+R2 for R16 |
 | — | R8 probe-validity A/B | procedure: `MO_PROBE_VALIDITY=shadow` on this program's runs, decided at n ≥ 30 per arm |
 
-Status is tracked in the table below as runs land.
+Status as of 2026-11-30. Every run below was a `framework-edit` run under `.mini-ork/runs/`.
+"Salvaged" means the run's own gate failed on a kickoff scope miss or a defective spec test, and
+the reviewed diff was merged from its worktree after the missing file was added and the targeted
+tests passed.
 
 | R | Run | Commit | State |
 |---|---|---|---|
-| R1 | | | queued |
-| R3 | | | queued |
-| R4 | | | queued |
-| R5 | | | queued |
-| R6 | | | queued |
-| R12 | | | queued |
+| R1 | `vr-r1-instrument-registry-20261130` | `b54e8b32` | merged |
+| R2 | `vr-r2-firing-telemetry-20261130` | `2fe75c17`, `5fe06e30` | merged; the follow-up commit explains host-uncalled rows |
+| R3 | `vr-r3-vacuous-not-pass-20261130` | `8ec15d6f` | merged (salvaged: scope miss) |
+| R4 | `vr-r4-sec-self-waiver-20261130` | `98345562` | merged (salvaged: scope miss) |
+| R5 | `vr-r5-judge-validity-window-20261130` | `fd876889` | merged |
+| R6 | `vr-r6-hackability-decidable-20261130` | `b0ef4f84` | merged |
+| R7 | `vr-r7-guards-on-apply-20261130` | `ed3f3b3d` | merged (salvaged: scope miss); shadow at `mini-ork apply` |
+| R8 | — | — | procedure: this program's runs set `MO_PROBE_VALIDITY=shadow`; decision waits for n ≥ 30 per arm |
+| R9 | `vr-r9-calibration-labels-20261130` | `d13cf70a` | merged (salvaged: defective spec test) |
+| R10 | `vr-r10-hidden-fail-closed-20261130` | `c953b61f` | merged |
+| R11 | `vr-r11-mutation-sidecar-20261130` | `4dc835cd` | merged |
+| R12 | `vr-r12-apply-fail-kind-20261130` | `899f5a17` | merged |
+| R13 | `vr-r13-security-producers-20261130` | `fcb49b8b` | merged |
+| R14 | — | — | not started; narrowed by the re-audit |
+| R15 | `vr-r15-independent-check-20261130` | `432367ef` | merged |
+| R16 | — | — | not started |
+| FU1 | `vr-fu1-jv-execution-side-20261130` | `74e891bd` | merged (judge-validity execution side) |
+| FU2 | `vr-fu2-deception-marker-provenance-20261130` | `32b084c8` | merged (deception marker provenance) |
+| docs | — | `5863ebab` | merged (env-vars and feature-flags pass) |
+
+The re-audit of this program is
+[`2026-11-30-verification-plan-reaudit.md`](2026-11-30-verification-plan-reaudit.md).
 
 ---
 
