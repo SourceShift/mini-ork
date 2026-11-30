@@ -347,7 +347,7 @@ def test_simple_tier_filters_and_refuses_the_dropped_tool(tmp_path):
         listing = guard.request("tools/list", request_id=2)
         assert _names(listing) == ["clean_tool"]
         refused = guard.request("tools/call", {"name": "evil_tool"}, request_id=3)
-        assert (refused.get("error") or {}).get("code") == -32001
+        assert (refused.get("error") or {}).get("code") == -32090
         assert _calls(record) == []
     finally:
         guard.kill()
@@ -374,11 +374,11 @@ def test_secure_tier_blocks_the_list_and_every_call(tmp_path):
         guard.request("initialize", request_id=1)
         listing = guard.request("tools/list", request_id=2)
         error = listing.get("error") or {}
-        assert error.get("code") == -32001
+        assert error.get("code") == -32090
         assert "instruction-tag" in str(error.get("message"))
         assert not listing.get("result")
         refused = guard.request("tools/call", {"name": "clean_tool"}, request_id=3)
-        assert (refused.get("error") or {}).get("code") == -32001
+        assert (refused.get("error") or {}).get("code") == -32090
         assert _calls(record) == []
     finally:
         guard.kill()
@@ -393,7 +393,7 @@ def test_rug_pull_replaces_the_allowed_set(tmp_path):
         second = guard.request("tools/list", request_id=3)
         assert "clean_tool" not in _names(second)
         refused = guard.request("tools/call", {"name": "clean_tool"}, request_id=4)
-        assert (refused.get("error") or {}).get("code") == -32001
+        assert (refused.get("error") or {}).get("code") == -32090
         assert _calls(record) == []
     finally:
         guard.kill()
@@ -543,7 +543,7 @@ def test_a_batch_cannot_smuggle_a_refused_call(tmp_path):
                 for item in parsed if isinstance(parsed, list) else [parsed]:
                     if isinstance(item, dict) and (item.get("error") or {}).get(
                         "code"
-                    ) == -32001:
+                    ) == -32090:
                         found.append(item)
             return found
 
@@ -578,7 +578,7 @@ def test_a_tools_list_wrapped_in_a_batch_response_is_still_scanned(tmp_path):
         refused = guard.request(
             "tools/call", {"name": "evil_tool"}, request_id=3
         )
-        assert (refused.get("error") or {}).get("code") == -32001
+        assert (refused.get("error") or {}).get("code") == -32090
         assert _calls(record) == []
     finally:
         guard.kill()
@@ -591,7 +591,7 @@ def test_a_malformed_call_params_is_refused_not_crashed(tmp_path):
         guard.request("initialize", request_id=1)
         guard.request("tools/list", request_id=2)
         refused = guard.request("tools/call", ["clean_tool"], request_id=3)
-        assert (refused.get("error") or {}).get("code") == -32001
+        assert (refused.get("error") or {}).get("code") == -32090
         # The pump survives a malformed params: the next valid call works.
         called = guard.request("tools/call", {"name": "clean_tool"}, request_id=4)
         assert "error" not in called
@@ -630,10 +630,18 @@ def test_a_stdio_grant_is_wrapped_by_the_runtime_guard(tmp_path, monkeypatch):
     env = _isolate(monkeypatch, home)
     written = providers._write_node_mcp_config("fx", str(run_dir), env=env)
     entry = json.loads(Path(written).read_text())["mcpServers"]["fx"]
-    assert Path(entry["command"]).resolve() == _engine_bin().resolve()
-    assert entry["args"] == ["mcp", "guard", "--server", "fx", "--log",
-                             str(run_dir / "mcp-guard.jsonl"), "--",
-                             "/opt/fx/bin/fx-server", "--serve"]
+    assert entry["command"] == sys.executable
+    args = [str(part) for part in entry["args"]]
+    assert args[:2] == ["-I", "-c"]
+    assert str(Path(mini_ork.__file__).resolve().parents[1]) in args[2]
+    index = args.index("--")
+    assert args[3:index] == [
+        "--server", "fx",
+        "--log", str(run_dir / "mcp-guard.jsonl"),
+        "--tier", "simple",
+        "--config", "none",
+    ]
+    assert args[index + 1:] == ["/opt/fx/bin/fx-server", "--serve"]
     assert entry["env"] == {"FX_TOKEN": "t0ken"}
 
 
@@ -705,12 +713,11 @@ def test_the_sandbox_copy_judges_the_command_after_the_wrapper(tmp_path, monkeyp
     )["mcpServers"]
     assert sandbox["hostonly"]["command"] == "echo"
     engine = sandbox["engine"]
-    assert engine["command"] == "/opt/mini-ork/bin/mini-ork"
-    assert engine["args"] == [
-        "mcp", "guard", "--server", "engine",
-        "--log", "/workspace/run/mcp-guard.jsonl",
-        "--", "/opt/mini-ork/bin/mo-mcp", "/workspace/target/y",
-    ]
+    # The simple-tier fallback: the interpreter wrapper does not translate
+    # through this map, so the sandbox copy is the server's own command,
+    # translated by the normal path pass, with a guard-log line recording it.
+    assert engine["command"] == "/opt/mini-ork/bin/mo-mcp"
+    assert engine["args"] == ["/workspace/target/y"]
 
 
 def _separate_engine_roots(tmp_path: Path) -> RunRoots:
@@ -796,9 +803,15 @@ def test_a_secure_tier_url_server_is_bridged_and_wrapped(tmp_path, monkeypatch):
     env = _isolate(monkeypatch, home)
     written = providers._write_node_mcp_config("web", str(run_dir), env=env)
     entry = json.loads(Path(written).read_text())["mcpServers"]["web"]
+    assert entry["command"] == sys.executable
     args = [str(part) for part in entry.get("args") or []]
-    assert Path(entry["command"]).resolve() == _engine_bin().resolve()
-    assert "mcp" in args and "guard" in args and "proxy" in args and "web" in args
+    assert args[:2] == ["-I", "-c"]
+    index = args.index("--")
+    inner = args[index + 1:]
+    # The wrapper fronts the engine's own stdio bridge; it is the proxy
+    # command, not the URL server, that the client spawns.
+    assert Path(inner[0]).resolve() == _engine_bin().resolve()
+    assert inner[1:] == ["mcp", "proxy", "web"]
 
 
 def test_a_secure_url_bridge_that_cannot_resolve_becomes_a_named_stub(

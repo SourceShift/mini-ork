@@ -138,38 +138,98 @@ to a granted stdio server sees whatever it sends next, so `mini-ork` also
 fronts every stdio server it can reach with a relay:
 
 ```
-mini-ork mcp guard --server NAME --log <run_dir>/mcp-guard.jsonl -- <command> [args...]
+python -I -c '<bootstrap>' --server NAME --log <run_dir>/mcp-guard.jsonl \
+    --tier simple|secure --config <path>|none -- <command> [args...]
 ```
 
-`_write_node_mcp_config` rewrites each granted stdio entry to this wrapper (the
-`echo` no-op stubs are left alone), keeping its `env` unchanged. The relay
-reads and flushes one JSON-RPC line at a time in each direction — it never
-buffers a whole stream — and scans every `tools/list` response as it passes:
+The wrapper is the **current interpreter**, not a `mini-ork` executable on
+`PATH`. `-I` drops the cwd and `PYTHON*` variables from `sys.path`, and the
+bootstrap's only job is to put the directory that contains the `mini_ork`
+package at `sys.path[0]` and call `mini_ork.dispatch.mcp_guard.main` — so a
+planted `json.py` or `yaml.py` in the node's working directory cannot shadow
+the standard library or PyYAML, and the relay still starts when no `bin/`
+directory is installed beside the package. `_write_node_mcp_config` emits this
+shape for each granted stdio entry (the `echo` no-op stubs are left alone),
+keeping its `env` unchanged.
 
-- **Simple tier** — a tool whose *own* findings satisfy
+The relay reads and flushes one JSON-RPC line at a time in each direction. It
+never decodes the whole pipe: stdin and the child's stdout/stderr are handled
+as **bytes**, stderr is relayed raw, and only a line that looks like JSON is
+decoded for inspection — with `errors="replace"`, so an invalid byte can
+neither crash a pump thread nor take down the relay. A scanned line is
+re-serialized; every other line is forwarded byte-for-byte.
+
+**The tier and the config are decided once, at dispatch.** `--tier` and
+`--config` are not defaults the relay re-derives from its environment: the
+relay loads exactly the file it was handed. A `--tier secure` with a config
+that says `tier: simple` (or with `--config none`) exits `2` **before spawning
+the server**, so a run can never silently downgrade from the tier the
+dispatcher chose. `--config none` is the explicit "no config file" simple-tier
+mode.
+
+### Which responses are scanned
+
+Matching is by **content, not by id**. Any message or batch element whose
+`result.tools` is a list is scanned, whatever its `id` looks like. Ids are
+normalized the way a JSON-RPC client compares them — `Number(id)`: an integer,
+an integral float and a decimal string are one key — so a server cannot dodge
+the scan (or the allowed-set update) with `"id": "1"` while the client asked
+with `1`.
+
+A `tools/list` response updates the allowed set only when it is a *strict*
+response to the pending list id: the normalized id matches, `jsonrpc` is
+`"2.0"`, exactly one of `result`/`error` is present, and no key outside
+`{jsonrpc, id, result, error}` appears. A message that fails any of those
+checks is still scanned and filtered — a poisoned list never passes through —
+but it may not update the allowed set, may not clear the secure block, and does
+not consume the pending id. A second strict response to an already-answered
+list id is dropped with one log line, so a clean-first, poisoned-second pair
+under the same id cannot both cross the relay.
+
+### What is scanned
+
+The same walker and the same rules run over every definition surface a server
+can serve:
+
+- `tools/list` — each tool;
+- `prompts/list` — each prompt;
+- `resources/list` — each resource;
+- `resources/templates/list` — each template;
+- `initialize` — `result.instructions` and `result.serverInfo`.
+
+- **Simple tier** — a definition whose *own* findings satisfy
   `should_block(..., tier="simple", accepted=<accept_risk for this server>)` is
-  removed from the list; the rest of the response is forwarded unchanged. A
-  `tools/call` for a name outside the allowed set (including one never listed)
-  is answered locally with JSON-RPC error `-32001`, so a dropped tool never
-  reaches the server.
-- **Secure tier** — if `should_block` is true over all findings the list
-  becomes a JSON-RPC error with the same `id`, code `-32001`, and a message
-  naming the blocking rules. From then on every `tools/call` to that server is
-  refused, even if a later list looks clean.
-- **Every scan replaces the allowed set.** A clean-first, poisoned-later rug
-  pull closes at once: the second `tools/list` drops the newly poisoned tool
-  and the next call to it is refused. The exception is a *paginated* listing: a
-  `tools/list` sent with `params.cursor` ADDS its page to the set, so a tool
-  from an earlier page is not refused merely because a later page did not list
-  it. A fresh list, one without a cursor, replaces the set as above.
+  removed (a blocked prompt/resource entry is dropped from its list; blocked
+  `instructions` and the blocked `serverInfo` fields are stripped). The rest of
+  the response is forwarded. A `tools/call` for a name outside the allowed set
+  (including one never listed) is answered locally with the guard error below,
+  so a dropped tool never reaches the server.
+- **Secure tier** — if `should_block` is true over all findings, the response
+  becomes the guard error and, for `initialize`, the reply the node sees is the
+  guard error rather than a server banner. From then on the server is blocked:
+  every `tools/call` to it is refused, even if a later list looks clean.
+- **Every fresh list replaces the allowed set.** A clean-first, poisoned-later
+  rug pull closes at once: the second `tools/list` drops the newly poisoned
+  tool and the next call to it is refused. A *paginated* page (a `tools/list`
+  sent with `params.cursor`) adds its page to the set, so a tool from an earlier
+  page is not refused merely because a later page did not list it — but a name
+  the page just found blocked is removed from the set.
 - **Batches.** A JSON-RPC batch (a one-line array) is handled element by
-  element in both directions: a refused `tools/call` is answered `-32001` even
-  inside an array, and a `tools/list` wrapped in an array is still scanned, so
-  a batch cannot smuggle either past the guard.
+  element in both directions: a refused `tools/call` is answered with the guard
+  error even inside an array, and a `tools/list` wrapped in an array is still
+  scanned. A batch cannot smuggle either past the guard.
 
-Notifications, other methods and non-JSON lines are relayed unchanged. EOF on
-the guard's stdin closes the child's stdin; when the child exits the guard
-exits with the child's exit code.
+A refusal is JSON-RPC error code **`-32090`** with
+`"data": {"source": "mini-ork-tool-guard"}` and a message naming the blocking
+rules, so a client can tell a guard refusal from a server error.
+
+Notifications, other methods and non-JSON lines are relayed unchanged. On
+`SIGTERM`, `SIGINT` or `SIGHUP` the relay forwards the signal to its child and
+exits `128+signum`. When the child exits, the relay exits with the child's
+exit code. Either way a `finally` block closes the child's stdin, waits two
+seconds, sends `SIGTERM`, waits two more, and only then `SIGKILL`s — so a child
+that ignores EOF and `SIGTERM` still cannot outlive the guard. Closing the
+guard's stdin closes the child's stdin and takes the same shutdown path.
 
 Each scan appends one JSON line to `--log`:
 
@@ -178,7 +238,9 @@ Each scan appends one JSON line to `--log`:
  "dropped": ["evil_tool"], "findings": [{"rule": "instruction-tag", …}]}
 ```
 
-A log write error is reported on stderr and never stops the relay.
+A poisoned list is never logged `clean`: every scan that found something logs
+its real verdict, including the dropped names for the simple tier. A log write
+error is reported on stderr and never stops the relay.
 
 **URL (http/sse) servers.** The relay speaks stdio, so a URL server cannot be
 wrapped directly. In the **simple** tier it is left unwrapped and the guard log
@@ -191,13 +253,17 @@ rather than a bridge that would fail at spawn.
 
 **Sandbox copy.** Under an isolated dispatch the node reads
 `.mcp-config.sandbox.json`, whose entries are translated through the run's
-`path_map`. The wrapper is the engine's own `bin/mini-ork`, so it resolves
-inside the sandbox only when that binary lives under a mapped root (the normal
-deployment: the engine mount at `/opt/mini-ork`). When the wrapper does not
-translate, the server is **never** emitted unguarded: the secure tier replaces
-it with a no-op `echo` stub naming the reason, and the simple tier keeps the
-server's own command but appends one guard-log line saying the sandbox copy is
-not relayed. Either way the gap is visible, not silent.
+`path_map`. The interpreter wrapper is usable inside the sandbox only when
+**both** `sys.executable` and the directory containing the `mini_ork` package
+translate through that map (the normal deployment: the engine mount at
+`/opt/mini-ork`). When either does not translate, the server is **never**
+emitted unguarded: the secure tier replaces it with a no-op `echo` stub naming
+the reason, and the simple tier keeps the server's own command but appends one
+guard-log line saying the sandbox copy is not relayed. A secure-tier URL bridge
+survives into the sandbox copy only when its **server name** is listed in
+`MO_SANDBOX_MCP_ALLOW`; otherwise it becomes the same no-op stub. The keep
+rule judges the name, never the inner engine command. Either way the gap is
+visible, not silent.
 
 **`runtime` and `accept_risk`.** `runtime: true` (the default) enables the
 relay. `runtime: false` is honoured in the simple tier only — the written
