@@ -41,6 +41,15 @@ regexes = [
   '''^abcdef123456$''',
   '''^Zk4Qm9vRt2Xb7Lp0Ws3Nh6Yc8Jd1fA5gE2uT$''',
   '''^0123456789abcdef$''',
+  # The A2A credential-redaction fixtures in `test_a2a_client_node_py.py`:
+  # a token whose CR/LF and echoed forms must be scrubbed from the reason,
+  # records and files, so the literal appears on several test lines.
+  '''^tok-SECRET-123$''',
+  # The MCP knowledge-base connector sentinels in
+  # `test_mcp_kb_connectors_py.py` — environment-only values proving the key
+  # never reaches an operator-visible surface.
+  '''^kb-dify-sentinel-9f1$''',
+  '''^kb-ragflow-sentinel-3e8$''',
   # The publish-redaction fixtures in `test_publish_redact_py.py`: the GCP key
   # in `test_aws_google_slack_and_jwt_are_replaced` and the OpenSSH block in
   # `test_private_key_block_is_redacted_whole`, both of which must be scrubbed.

@@ -481,10 +481,14 @@ def test_reindex_picks_up_edit_during_a_backlog(home: Path) -> None:
 def test_reindex_budget_with_slow_body_caps_home(home: Path, monkeypatch) -> None:
     """r5 §Tests: 40 never-indexed runs with ``_body_for`` monkeypatched
     to sleep 0.05 s and ``time_budget=0.12`` → 1-3 runs indexed,
-    elapsed < 0.3 s, ``indexing`` flag set.
+    elapsed stays a runaway bound, ``indexing`` flag set.
 
     The cold-start guarantee means one run always indexes; the rest are
-    budgeted out.
+    budgeted out. The wall-clock assertion only proves the budget was
+    consulted at all (ignoring it means 40 sleeps, ~2 s) — it cannot be
+    tight, because a saturated shared runner took 0.31 s for the same work
+    and CI flaked on the old 0.3 s bound. The cap itself is pinned by ``n``
+    and the ``errors`` note.
     """
     _make_runs(home, 40)
     original_body = search_mod._body_for
@@ -501,7 +505,7 @@ def test_reindex_budget_with_slow_body_caps_home(home: Path, monkeypatch) -> Non
     elapsed = time.monotonic() - t0
 
     assert 1 <= n <= 3, f"expected 1..3 runs indexed under tight budget, got n={n}"
-    assert elapsed < 0.3, f"expected elapsed < 0.3 s, got {elapsed:.3f} s"
+    assert elapsed < 1.0, f"budget ignored? elapsed {elapsed:.3f} s for 1-3 runs"
     assert "index" in errors, "partial indexing must set errors['index']"
     note = errors["index"]
     assert note.startswith("indexing: "), note
