@@ -39,4 +39,33 @@
 #
 # Both tiers fail closed: an unreadable or unknown `tier` is a config error
 # (exit 2), never a silent downgrade to simple.
+#
+# Remote indexes (optional). `mini-ork plugin search`, `plugin info` and
+# `plugin install <name>` read the local <home>/config/plugin-index.yaml first,
+# then each remote index below in order; the first definition of a name wins.
+# The same file can be fetched with different pins by different users, so the
+# entry point is the URL, not the name. Each item is:
+#
+#   indexes:
+#     - url: https://example.com/mini-ork-index.yaml
+#       sha256: <hex digest of the fetched bytes>   # optional in simple,
+#                                                   # REQUIRED in secure
+#
+#   - https only. `http` is accepted for loopback hosts (127.0.0.1, ::1,
+#     localhost) so a laptop can point at a local daemon; any other plaintext
+#     URL is refused. Redirects are not followed.
+#   - the body is capped at 1 MiB and the timeout is 15 s.
+#   - fetched bytes are cached at
+#     <home>/cache/plugin-index/<sha256(url)>.yaml (mode 0600, written
+#     atomically) with a sibling .meta.json recording `fetched_at`. A fetch
+#     failure falls back to that cache and prints its age on stderr; a cache
+#     younger than one hour is used without any network round-trip unless
+#     `plugin search --refresh` is given.
+#   - simple tier: `sha256` is optional; when given, a mismatch refuses that
+#     index. secure tier: every remote index must pin `sha256` (of the fetched
+#     bytes) or it is a config error, and a duplicate pack name across indexes
+#     is a config error too (the simple tier reports the later one as shadowed).
+#
+# Copy `indexes: []` below and add your own entries.
 tier: simple
+indexes: []

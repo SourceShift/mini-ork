@@ -1,4 +1,4 @@
-"""``mini-ork plugin`` — install, list, verify and remove content packs.
+"""``mini-ork plugin`` — install, search, inspect, verify, remove and publish packs.
 
 A pack is a manifest-driven bundle of recipes, verifier scripts and skills
 (see :mod:`mini_ork.packs`). This is the shell surface over that module.
@@ -20,7 +20,9 @@ import json
 import sys
 from pathlib import Path
 
-from mini_ork import packs
+import yaml
+
+from mini_ork import packs, plugin_index
 from mini_ork.context import RunContext
 
 
@@ -61,6 +63,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rem = sub.add_parser("remove", help="delete the unmodified files of a pack")
     rem.add_argument("name", metavar="NAME")
+
+    search = sub.add_parser("search", help="list packs across local and remote indexes")
+    search.add_argument("term", nargs="?", default=None, metavar="TERM")
+    search.add_argument("--json", action="store_true", help="emit JSON")
+    search.add_argument("--refresh", action="store_true",
+                        help="re-fetch remote indexes instead of using the cache")
+
+    info = sub.add_parser("info", help="show the merged index entry for a pack")
+    info.add_argument("name", metavar="NAME")
+    info.add_argument("--json", action="store_true", help="emit JSON")
+
+    pack = sub.add_parser("pack", help="assemble a publishable pack from this home")
+    pack.add_argument("out_dir", metavar="OUT_DIR")
+    pack.add_argument("--name", required=True, metavar="N")
+    pack.add_argument("--version", required=True, metavar="V")
+    pack.add_argument("--description", default="", metavar="D")
+    pack.add_argument("--recipe", action="append", default=[], metavar="ID")
+    pack.add_argument("--skill", action="append", default=[], metavar="NAME")
+    pack.add_argument("--verifier", action="append", default=[], metavar="PATH")
     return parser
 
 
@@ -131,6 +152,191 @@ def _cmd_remove(args, home: Path) -> int:
     return code
 
 
+_DESC_WIDTH = 48
+
+
+def _short(text, width: int = _DESC_WIDTH) -> str:
+    text = " ".join(str(text or "").split())
+    if len(text) <= width:
+        return text
+    return text[: width - 3] + "..."
+
+
+def _installed_version(lock: dict, name: str) -> str | None:
+    entry = lock.get(name)
+    if isinstance(entry, dict):
+        version = entry.get("version")
+        if isinstance(version, str) and version:
+            return version
+    return None
+
+
+def _entry_tags(entry: dict) -> list:
+    tags = entry.get("tags")
+    return tags if isinstance(tags, list) else []
+
+
+def _cmd_search(args, home: Path) -> int:
+    try:
+        view = plugin_index.load_merged_index(home, refresh=args.refresh)
+        lock = packs.read_lock(home)
+    except packs.ConfigError as exc:
+        sys.stderr.write(f"mini-ork plugin: {exc}\n")
+        return packs.EXIT_USAGE
+
+    term = args.term.lower() if args.term else None
+    rows: list[dict] = []
+    for name in sorted(view.entries):
+        merged = view.entries[name]
+        entry = merged.entry
+        tags = _entry_tags(entry)
+        haystack = " ".join(
+            [name, str(entry.get("description") or ""), " ".join(tags)]
+        ).lower()
+        if term and term not in haystack:
+            continue
+        description = entry.get("description")
+        version = entry.get("version")
+        rows.append(
+            {
+                "name": name,
+                "version": version if isinstance(version, str) else "",
+                "description": (
+                    description if isinstance(description, str) else ""
+                ),
+                "source": merged.source,
+                "pinned": plugin_index.entry_is_pinned(entry),
+                "installed_version": _installed_version(lock, name),
+                "tags": tags,
+                "homepage": entry.get("homepage"),
+                "git": entry.get("git"),
+                "ref": entry.get("ref"),
+                "sha256": entry.get("sha256"),
+            }
+        )
+
+    if args.json:
+        sys.stdout.write(json.dumps(rows, indent=2, sort_keys=True) + "\n")
+        return packs.EXIT_OK
+    if not rows:
+        sys.stdout.write("No packs found.\n")
+        return packs.EXIT_OK
+
+    sys.stdout.write(
+        f"{'NAME':<28} {'VERSION':<12} {'PIN':<9} {'SOURCE':<40} DESCRIPTION\n"
+    )
+    for row in rows:
+        pinned = "pinned" if row["pinned"] else "unpinned"
+        version = _short(row["version"], 12)
+        line = (
+            f"{row['name']:<28} {version:<12} {pinned:<9} "
+            f"{_short(row['source'], 40):<40} {_short(row['description'])}"
+        )
+        if row["installed_version"]:
+            line += f" [installed {row['installed_version']}]"
+        sys.stdout.write(line.rstrip() + "\n")
+    return packs.EXIT_OK
+
+
+def _cmd_info(args, home: Path) -> int:
+    try:
+        view = plugin_index.load_merged_index(home)
+    except packs.ConfigError as exc:
+        sys.stderr.write(f"mini-ork plugin: {exc}\n")
+        return packs.EXIT_USAGE
+
+    merged = view.entries.get(args.name)
+    if merged is None:
+        if args.name in view.errors:
+            # The entry exists but is invalid: that entry is the config error.
+            sys.stderr.write(f"mini-ork plugin: {view.errors[args.name]}\n")
+            return packs.EXIT_USAGE
+        sys.stderr.write(
+            f"mini-ork plugin: no such pack {args.name!r} in any index\n"
+        )
+        return packs.EXIT_USAGE
+    entry = merged.entry
+    payload = {
+        "name": merged.name,
+        "source": merged.source,
+        "git": entry.get("git"),
+        "ref": entry.get("ref"),
+        "sha256": entry.get("sha256"),
+        "pinned": plugin_index.entry_is_pinned(entry),
+        "version": entry.get("version"),
+        "description": entry.get("description"),
+        "tags": _entry_tags(entry),
+        "homepage": entry.get("homepage"),
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return packs.EXIT_OK
+
+    sys.stdout.write(f"Pack: {merged.name}\n")
+    sys.stdout.write(f"Source: {merged.source}\n")
+    sys.stdout.write(f"Git: {entry.get('git') or '(unset)'}\n")
+    sys.stdout.write(f"Ref: {entry.get('ref') or '(unset)'}\n")
+    sys.stdout.write(f"sha256: {entry.get('sha256') or '(unset)'}\n")
+    sys.stdout.write(
+        "Pinned: " + ("yes" if payload["pinned"] else "no") + "\n"
+    )
+    if isinstance(entry.get("version"), str):
+        sys.stdout.write(f"Version: {entry['version']}\n")
+    if isinstance(entry.get("description"), str):
+        sys.stdout.write(f"Description: {entry['description']}\n")
+    if payload["tags"]:
+        sys.stdout.write(f"Tags: {', '.join(payload['tags'])}\n")
+    if isinstance(entry.get("homepage"), str):
+        sys.stdout.write(f"Homepage: {entry['homepage']}\n")
+    return packs.EXIT_OK
+
+
+def _cmd_pack(args, home: Path) -> int:
+    try:
+        built = packs.create_pack(
+            args.out_dir,
+            name=args.name,
+            version=args.version,
+            description=args.description,
+            home=home,
+            recipe_ids=args.recipe,
+            skill_names=args.skill,
+            verifier_paths=args.verifier,
+        )
+    except packs.ConfigError as exc:
+        sys.stderr.write(f"mini-ork plugin: {exc}\n")
+        return packs.EXIT_USAGE
+
+    for rel, pattern in built.risky:
+        sys.stderr.write(
+            f"warning: {rel}: risky command pattern {pattern!r}; a secure-tier "
+            "install would block this\n"
+        )
+    manifest = built.manifest
+    sys.stdout.write(
+        f"Packed {manifest.name} {manifest.version} into {built.root}\n"
+    )
+    sys.stdout.write(f"canonical_digest: {built.digest}\n\n")
+    # Let PyYAML quote and escape the values: a description may contain a
+    # quote, a backslash or a colon, and hand-rolled double quotes would print
+    # an entry that does not parse.
+    entry: dict = {
+        "git": "<fill in>",
+        "ref": "<fill in>",
+        "sha256": built.digest,
+        "version": manifest.version,
+    }
+    if manifest.description:
+        entry["description"] = manifest.description
+    sys.stdout.write("# index entry (paste under `packs:` in an index)\n")
+    sys.stdout.write(
+        yaml.safe_dump(
+            {manifest.name: entry}, sort_keys=False, default_flow_style=False
+        )
+    )
+    return packs.EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     home = _home()
@@ -156,6 +362,12 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_verify(args, home)
     if args.verb == "remove":
         return _cmd_remove(args, home)
+    if args.verb == "search":
+        return _cmd_search(args, home)
+    if args.verb == "info":
+        return _cmd_info(args, home)
+    if args.verb == "pack":
+        return _cmd_pack(args, home)
     sys.stderr.write(f"mini-ork plugin: unknown verb {args.verb!r}\n")
     return packs.EXIT_USAGE
 

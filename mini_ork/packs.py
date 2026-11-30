@@ -616,6 +616,159 @@ def canonical_digest(manifest: Manifest) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# publishing: assemble a pack from content already in the home
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class PackBuild:
+    """A freshly written pack: its root, validated manifest and digest."""
+
+    root: Path
+    manifest: Manifest
+    digest: str
+    #: ``(pack-relative path, pattern)`` for every risky-command hit, so the
+    #: publisher can show what a secure-tier installer would block.
+    risky: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _check_item_name(value: str, kind: str) -> None:
+    """Refuse an item name that is not one path component under the home."""
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"--{kind} must be a non-empty name")
+    if value in (".", "..") or "/" in value or "\\" in value:
+        raise ConfigError(f"--{kind} {value!r} must be a single name, not a path")
+    if Path(value).is_absolute():
+        raise ConfigError(f"--{kind} {value!r} must be a single name, not a path")
+
+
+def create_pack(
+    out_dir,
+    *,
+    name: str,
+    version: str,
+    description: str = "",
+    home: Path,
+    recipe_ids: Iterable[str] = (),
+    skill_names: Iterable[str] = (),
+    verifier_paths: Iterable[str] = (),
+) -> PackBuild:
+    """Assemble a pack into ``out_dir`` from content already in ``home``.
+
+    Recipes come from ``<home>/recipes/<id>``, skills from
+    ``<home>/config/skills/<name>`` and verifiers from the paths given. The
+    refused cases — an invalid ``--name``, a non-empty ``OUT_DIR``, an unknown
+    item, or a symlink anywhere in an item — all raise :class:`ConfigError`
+    before the manifest is written, so a refused run leaves no manifest behind.
+    """
+    if not isinstance(name, str) or not _NAME_RE.match(name):
+        raise ConfigError(
+            f"--name must match ^[a-z][a-z0-9-]{{1,47}}$, got {name!r}"
+        )
+    if not isinstance(version, str) or not version.strip():
+        raise ConfigError("--version must be a non-empty string")
+    if description is None:
+        description = ""
+    if not isinstance(description, str):
+        raise ConfigError("--description must be a string")
+
+    out = Path(out_dir)
+    if out.exists():
+        if not out.is_dir():
+            raise ConfigError(f"OUT_DIR {out} exists and is not a directory")
+        if any(out.iterdir()):
+            raise ConfigError(f"OUT_DIR {out} is not empty; refusing to overwrite")
+
+    home = Path(home)
+    items: list[tuple[str, Path, str]] = []  # (dest_rel, src, kind)
+
+    for recipe_id in recipe_ids:
+        _check_item_name(recipe_id, "recipe")
+        src = home / "recipes" / recipe_id
+        if not src.is_dir() or not (src / "workflow.yaml").is_file():
+            raise ConfigError(
+                f"unknown recipe {recipe_id!r}: no {src} with workflow.yaml"
+            )
+        items.append((f"recipes/{recipe_id}", src, "recipe"))
+
+    for skill_name in skill_names:
+        _check_item_name(skill_name, "skill")
+        src = home / "config" / "skills" / skill_name
+        if not src.is_dir() or not (src / "SKILL.md").is_file():
+            raise ConfigError(
+                f"unknown skill {skill_name!r}: no {src} with SKILL.md"
+            )
+        items.append((f"skills/{skill_name}", src, "skill"))
+
+    for verifier in verifier_paths:
+        src = Path(verifier).expanduser()
+        if not src.is_file():
+            raise ConfigError(f"unknown verifier {verifier!r}: no such file")
+        items.append((f"verifiers/{src.name}", src, "verifier"))
+
+    dest_seen: dict[str, Path] = {}
+    for dest_rel, src, _kind in items:
+        if dest_rel in dest_seen:
+            raise ConfigError(
+                f"two items would both be written to {dest_rel}"
+            )
+        dest_seen[dest_rel] = src
+
+    # Resolve every file and refuse a symlink anywhere in an item *before*
+    # writing anything, so a refused pack leaves no manifest and no partial tree.
+    plan: list[tuple[str, Path]] = []
+    for dest_rel, src, _kind in items:
+        if src.is_symlink():
+            raise ManifestError(
+                f"{src.name} is a symlink; packs may not contain symlinks"
+            )
+        if src.is_dir():
+            for path in _walk_entry(src, src):
+                rel = path.relative_to(src).as_posix()
+                plan.append((f"{dest_rel}/{rel}", path))
+        else:
+            plan.append((dest_rel, src))
+
+    out.mkdir(parents=True, exist_ok=True)
+    copied: list[tuple[str, Path]] = []
+    for dest_rel, src in plan:
+        dest = out / dest_rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        copied.append((dest_rel, dest))
+
+    manifest_data: dict = {"name": name, "version": version}
+    if description:
+        manifest_data["description"] = description
+    manifest_data["provides"] = {
+        "recipes": [dest for dest, _src, kind in items if kind == "recipe"],
+        "verifiers": [
+            dest for dest, _src, kind in items if kind == "verifier"
+        ],
+        "skills": [dest for dest, _src, kind in items if kind == "skill"],
+    }
+    import yaml  # noqa: PLC0415
+
+    (out / MANIFEST_NAME).write_text(
+        yaml.safe_dump(manifest_data, sort_keys=False, default_flow_style=False),
+        encoding="utf-8",
+    )
+
+    manifest = load_manifest(out)
+    digest = canonical_digest(manifest)
+
+    risky: list[tuple[str, str]] = []
+    for dest_rel, path in copied:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for hit in scan_text_for_risky(text):
+            risky.append((dest_rel, hit["pattern"]))
+    return PackBuild(root=out.resolve(), manifest=manifest, digest=digest, risky=risky)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # configuration
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -655,23 +808,30 @@ def _normalise_sha(value) -> str | None:
 
 
 def lookup_index(home: Path, name: str) -> dict:
-    """The index entry for ``name`` from ``<home>/config/plugin-index.yaml``."""
-    path = Path(home) / "config" / "plugin-index.yaml"
-    if not path.is_file():
-        raise ConfigError(
-            f"no plugin index at {path}; install by path or git URL instead"
-        )
-    data, err = _safe_yaml(path)
-    if err is not None:
-        raise ConfigError(f"invalid plugin-index.yaml: {err}")
-    packs = data.get("packs") if isinstance(data, dict) else None
-    if not isinstance(packs, dict):
-        raise ConfigError("plugin-index.yaml: missing a `packs:` map")
-    entry = packs.get(name)
-    if not isinstance(entry, dict):
-        raise ConfigError(f"plugin-index.yaml: no entry for {name!r}")
+    """The merged index entry for ``name``.
+
+    The merged view is the local ``plugin-index.yaml`` first, then every remote
+    index declared in ``plugins.yaml`` in order, first definition winning. This
+    is the one lookup path, so ``install <name>`` resolves a name that only a
+    remote index defines. A configuration problem (bad entry, missing pin,
+    duplicate in the secure tier) raises :class:`ConfigError`.
+    """
+    from mini_ork.plugin_index import load_merged_index  # noqa: PLC0415
+
+    view = load_merged_index(Path(home))
+    merged = view.entries.get(name)
+    if merged is None:
+        if name in view.errors:
+            raise ConfigError(view.errors[name])
+        if not view.sources:
+            path = Path(home) / "config" / "plugin-index.yaml"
+            raise ConfigError(
+                f"no plugin index at {path}; install by path or git URL instead"
+            )
+        raise ConfigError(f"plugin index: no entry for {name!r}")
+    entry = merged.entry
     if not isinstance(entry.get("git"), str) or not entry["git"].strip():
-        raise ConfigError(f"plugin-index.yaml: {name!r} has no `git`")
+        raise ConfigError(f"plugin index: {name!r} has no `git`")
     return entry
 
 

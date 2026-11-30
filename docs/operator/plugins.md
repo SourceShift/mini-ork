@@ -54,6 +54,94 @@ The validator rejects, before anything is copied:
 
 A malformed manifest exits **2** and installs nothing.
 
+## Discover
+
+```bash
+mini-ork plugin search [TERM] [--json] [--refresh]
+mini-ork plugin info <name> [--json]
+```
+
+`search` lists every pack the merged index knows about: the local
+`<home>/config/plugin-index.yaml` first, then each remote index in
+`<home>/config/plugins.yaml` in declared order. Columns are the name, version,
+a short description, the source index and `pinned` / `unpinned` (pinned means a
+full-sha `ref` **and** a `sha256` are both set). A `TERM` filters the listing,
+case-insensitively, on the name, the description and the tags. A pack already in
+`<home>/plugins.lock.json` is marked with its installed version. `--json`
+emits a list of objects with the same fields.
+
+`info <name>` prints the winning entry and the index it came from. An unknown
+name exits **2**, as does a malformed entry.
+
+`--refresh` re-fetches the remote indexes instead of using a cache younger than
+one hour. Without a cache and without a reachable server, `--refresh` exits
+non-zero with a one-line error; a normal listing falls back to the cache (see
+"Shared indexes").
+
+## Shared indexes
+
+A team or community index is a YAML file with the same `packs:` mapping as the
+local index, served over HTTPS. Declare it in `<home>/config/plugins.yaml`:
+
+```yaml
+indexes:
+  - url: https://example.com/mini-ork-index.yaml
+    sha256: "<hex digest of the fetched bytes>"
+```
+
+- **Fetching.** HTTPS only; plaintext `http` is accepted for loopback hosts
+  (`127.0.0.1`, `::1`, `localhost`) and refused everywhere else. Redirects are
+  not followed, the body is capped at 1 MiB and the timeout is 15 s.
+- **Pinning per tier.** In the **simple** tier `sha256` is optional; when it is
+  given, a mismatch refuses that index. In the **secure** tier every remote
+  index must pin `sha256`, and a missing pin or a mismatch is a config error.
+  The pin is the SHA-256 of the fetched index *bytes*, not a pack digest. A
+  secure install still requires the entry's full-sha `ref` and checks the pack's
+  own `sha256`, exactly as before.
+- **Caching.** Fetched bytes are cached at
+  `<home>/cache/plugin-index/<sha256(url)>.yaml` (mode **0600**, written
+  atomically) with a sibling `.meta.json` recording `fetched_at`. A cache
+  younger than one hour is used without a network round-trip unless
+  `--refresh` is given. A failed fetch falls back to the cache and prints a
+  notice with the cache's age on stderr.
+- **Precedence.** The local `plugin-index.yaml` is read first, then remote
+  indexes in declared order; the first definition of a name wins. The simple
+  tier reports a later duplicate as `shadowed by <index>`; the secure tier makes
+  a duplicate name across indexes a config error. A *malformed* entry still
+  claims its name: a later index cannot fill the gap, so `info`/`install` for
+  that name exit **2** with the malformed entry's error instead of silently
+  resolving the later definition (which could be a different git source).
+
+## Publish a pack
+
+Turn recipes, skills and verifiers already in your home into a distributable
+pack:
+
+```bash
+mini-ork plugin pack ./my-pack \
+  --name my-pack --version 1.2.3 \
+  --description "What this pack adds" \
+  --recipe my-recipe --skill my-skill --verifier ./checks/extra.py
+```
+
+- **Sources.** Recipes are copied from `<home>/recipes/<id>` (a directory with
+  `workflow.yaml`), skills from `<home>/config/skills/<name>` (a directory with
+  `SKILL.md`), and verifiers from the paths given. The pack's `provides` lists
+  exactly those items.
+- **Refusals.** A symlink anywhere in an item, a non-empty `OUT_DIR`, an
+  unknown item or an invalid `--name` is refused, and no manifest is written.
+- **Output.** It prints the pack's `canonical_digest` and a ready-to-paste index
+  entry (`git`, `ref`, `sha256`, plus description/version). It also runs the
+  risky-command scan and prints any hit as a warning, so you can see what a
+  secure-tier installer would block.
+
+Publishing is a pull request: push the pack directory to a git repository, then
+open a pull request against the index repository adding your entry under
+`packs:`. Fill in `git` with the repository URL and `ref` with the commit you
+tested (the secure tier requires a full 40-hex sha). The `sha256` is the digest
+`plugin pack` printed, which is also what `canonical_digest` recomputes at
+install time.
+
 ## Install
 
 ```bash

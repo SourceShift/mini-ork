@@ -1,7 +1,9 @@
 # Plugin pack index — named packs resolvable by `mini-ork plugin install <name>`.
 #
 # Copy to <home>/config/plugin-index.yaml and add an entry per pack. A name that
-# is not a filesystem path and not a git URL is looked up here.
+# is not a filesystem path and not a git URL is looked up here. This local index
+# is read first; remote indexes declared in <home>/config/plugins.yaml are read
+# after it (first definition of a name wins — see docs/operator/plugins.md).
 #
 #   packs:
 #     <name>:
@@ -11,14 +13,24 @@
 #                                               # secure tier
 #       sha256: <hex digest>                    # optional; checked in the
 #                                               # secure tier only
+#       description: <short text>               # optional, discovery only
+#       version: <version string>               # optional, discovery only
+#       tags: [<tag>, ...]                      # optional list of strings
+#       homepage: <https URL>                   # optional, discovery only
 #
-# The `sha256` is the SHA-256 of the pack's canonical file list: the *set* of
-# POSIX-relative paths of the files the manifest *provides* (a recipe or skill
-# directory contributes its whole tree; the manifest file itself does not).
-# A set is essential: a path provided both directly and inside a provided
-# directory is counted once, exactly as `canonical_digest` does. Sort that set,
-# then for each emit `<path>\0<sha256-of-file>\n` and hash the concatenation.
-# Reproduce it with:
+# `description`, `version`, `tags` and `homepage` feed `plugin search` and
+# `plugin info`. A wrong type for one of them (a number where a string belongs,
+# a bare string where a list of strings belongs) makes that entry a config
+# error. An unknown entry key is warned about once on stderr and otherwise
+# ignored, so a newer index field does not break an older client.
+#
+# The `sha256` on a *pack* entry is the SHA-256 of the pack's canonical file
+# list: the *set* of POSIX-relative paths of the files the manifest *provides*
+# (a recipe or skill directory contributes its whole tree; the manifest file
+# itself does not). A set is essential: a path provided both directly and inside
+# a provided directory is counted once, exactly as `canonical_digest` does. Sort
+# that set, then for each emit `<path>\0<sha256-of-file>\n` and hash the
+# concatenation. Reproduce it with:
 #
 #   python3 - path/to/pack <<'PY'
 #   import hashlib, pathlib, sys, yaml
