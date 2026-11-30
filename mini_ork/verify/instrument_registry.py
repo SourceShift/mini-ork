@@ -68,6 +68,13 @@ class Instrument:
     symbol: str
     state: str
     entries: tuple[str, ...] = ()
+    #: Entries that run this evidence by *reimplementing* it instead of
+    #: importing ``module`` — e.g. the code-fix single-pair form of ⑫, which
+    #: lives in ``codefix_terms`` without importing ``discrimination.py``.
+    #: They are listed in ``entries`` so the "runs in" claim is backed, and
+    #: must exist and be reachable, but the module-reference rule cannot hold
+    #: for them: there is no import to find.
+    reimplementations: tuple[str, ...] = ()
     doc_state: str | None = None
     note: str | None = None
     override: str | None = None
@@ -86,13 +93,14 @@ _DOC_STATE = {
     "⑨": "live",
     "⑩": "starved — needs PROVEN + MO_OBSERVABLE_SPEC + a card; no run supplies them",
     "⑪": "removed (669c181c)",
-    "⑫": "certify only",
+    "⑫": "code-fix when the kickoff supplies an independent check (shadow); no certify caller",
     "⑬": "opt-in per recipe (none declares recompute)",
-    "⑭": "certify; code-fix when the kickoff supplies an independent check (shadow)",
+    "⑭": "code-fix when the kickoff supplies an independent check (shadow); no certify caller",
 }
 
 
-def _inst(key, name, module, symbol, state, entries=(), note=None, override=None):
+def _inst(key, name, module, symbol, state, entries=(), reimplementations=(),
+          note=None, override=None):
     return Instrument(
         key=key,
         name=name,
@@ -100,6 +108,7 @@ def _inst(key, name, module, symbol, state, entries=(), note=None, override=None
         symbol=symbol,
         state=state,
         entries=tuple(entries),
+        reimplementations=tuple(reimplementations),
         doc_state=_DOC_STATE.get(key),
         note=note,
         override=override,
@@ -214,11 +223,16 @@ INSTRUMENTS: tuple[Instrument, ...] = (
     ),
     _inst(
         "⑫", "Discrimination-anchored test evidence",
-        "mini_ork/certify/discrimination.py", "score", "certify-only",
-        entries=("mini_ork/certify/oracle.py::judge",),
-        note="pool-based score() runs only through mini-ork certify, when "
-             "candidates are passed. Code-fix runs the single-pair form of this "
-             "evidence (base fails, patch passes) on a kickoff-supplied "
+        "mini_ork/certify/discrimination.py", "score", "opt-in",
+        entries=(
+            "mini_ork/certify/oracle.py::judge",
+            "mini_ork/certify/codefix_terms.py::evaluate",
+        ),
+        reimplementations=("mini_ork/certify/codefix_terms.py::evaluate",),
+        note="the pool-based score() is reachable only through oracle.judge("
+             "candidates=...), and no CLI passes candidates, so it does not run "
+             "in a shipped run. Code-fix runs the single-pair form of this "
+             "evidence in shadow (base fails, patch passes) on a kickoff-supplied "
              "independent check in mini_ork/certify/codefix_terms.py::"
              "_discrimination_slot — record-only.",
     ),
@@ -242,8 +256,9 @@ INSTRUMENTS: tuple[Instrument, ...] = (
             "mini_ork/certify/oracle.py::judge",
             "mini_ork/certify/codefix_terms.py::evaluate",
         ),
-        note="on inside mini-ork certify; opt-in in code-fix, only when the "
-             "kickoff supplies an independent check (record-only in every "
+        note="no CLI caller in this repo (certify passes neither a PoC nor "
+             "candidates to the oracle); opt-in in code-fix, in shadow, only "
+             "when the kickoff supplies an independent check (record-only in every "
              "MO_CODEFIX_CERTIFY mode).",
     ),
     # ── the two code-fix shadow terms (⑮–⑯) ────────────────────────────────
@@ -711,7 +726,8 @@ def _check_host_uncalled(inst: Instrument, production) -> list[str]:
 
 
 def _check_entry(root: Path, inst: Instrument, entry: str, production,
-                 reexports: dict[str, str]) -> list[str]:
+                 reexports: dict[str, str], *, require_reference: bool = True,
+                 ) -> list[str]:
     failures: list[str] = []
     path = _entry_path(entry)
     target = root / path
@@ -723,7 +739,7 @@ def _check_entry(root: Path, inst: Instrument, entry: str, production,
     source, tree = _parse(target)
     references = _references_module(_relative(root, target), source, tree,
                                     inst.module, reexports)
-    if not references:
+    if not references and require_reference:
         node = _entry_node(entry)
         if node is not None:
             ref = _verifier_ref(source or "", node)
@@ -733,9 +749,14 @@ def _check_entry(root: Path, inst: Instrument, entry: str, production,
                 references = _references_module(
                     _relative(root, ref_target), ref_source, ref_tree,
                     inst.module, reexports)
-    if not references:
+    if require_reference and not references:
         failures.append(
             f"{inst.key} ({inst.module}): entry {entry} does not reference {inst.module}")
+    elif not require_reference and not references:
+        # Declared as a reimplementation: there is no import to find, and the
+        # note names the code-fix path that runs the equivalent evidence.
+        print(f"{inst.key} ({inst.module}): {entry} reimplements this evidence; "
+              f"skipping the module-reference rule")
 
     if inst.override:
         # Reachability for this entry is dynamic; skip the static rule and say
@@ -807,6 +828,11 @@ def check_wiring(repo_root, instruments=None) -> list[str]:
 
     failures: list[str] = []
     for inst in registry:
+        stray = [e for e in inst.reimplementations if e not in inst.entries]
+        if stray:
+            failures.append(
+                f"{inst.key} ({inst.module}): reimplementations not listed in "
+                f"entries: {stray}")
         module_path = root / inst.module
         if inst.state == "removed":
             if module_path.exists():
@@ -824,7 +850,9 @@ def check_wiring(repo_root, instruments=None) -> list[str]:
             failures.extend(_check_host_uncalled(inst, production))
         if inst.state in _WIRED_STATES:
             for entry in inst.entries:
-                failures.extend(_check_entry(root, inst, entry, production, reexports))
+                failures.extend(_check_entry(
+                    root, inst, entry, production, reexports,
+                    require_reference=entry not in inst.reimplementations))
         if inst.state == "manual-cli":
             failures.extend(_check_manual_cli(inst, cli_modules))
     return failures

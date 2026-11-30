@@ -54,18 +54,31 @@ def test_every_state_is_one_of_states():
 
 def test_independent_check_wiring_is_recorded_honestly():
     """⑭ runs in code-fix (codefix_terms calls hidden_checks) only with a
-    kickoff independent check: opt-in. ⑫'s pool-based score() still needs
-    certify; code-fix runs only its single-pair form, which the note records."""
+    kickoff independent check: opt-in. ⑫'s pool-based score() has no CLI caller
+    (certify passes no candidates), so it too records only the single-pair
+    code-fix form."""
     hidden = registry.by_key("⑭")
     assert hidden.state == "opt-in", hidden.state
     assert "mini_ork/certify/codefix_terms.py::evaluate" in hidden.entries, hidden.entries
     assert hidden.doc_state == (
-        "certify; code-fix when the kickoff supplies an independent check (shadow)"
+        "code-fix when the kickoff supplies an independent check (shadow); "
+        "no certify caller"
     ), hidden.doc_state
 
     disc = registry.by_key("⑫")
-    assert disc.state == "certify-only", disc.state
-    assert disc.doc_state == "certify only", disc.doc_state
+    assert disc.state == "opt-in", disc.state
+    assert disc.doc_state == (
+        "code-fix when the kickoff supplies an independent check (shadow); "
+        "no certify caller"
+    ), disc.doc_state
+    assert "mini_ork/certify/oracle.py::judge" in disc.entries, disc.entries
+    assert "mini_ork/certify/codefix_terms.py::evaluate" in disc.entries, disc.entries
+    # codefix_terms reimplements the single-pair form without importing
+    # discrimination.py, so the entry says so rather than pretending to be a
+    # caller the module-reference rule can verify.
+    assert disc.reimplementations == (
+        "mini_ork/certify/codefix_terms.py::evaluate",
+    ), disc.reimplementations
     assert "_discrimination_slot" in disc.note, disc.note
 
 

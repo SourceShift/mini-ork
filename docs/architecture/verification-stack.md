@@ -211,9 +211,9 @@ both halves.
 | ⑨ | Reward↔evidence pairing | every GRPO writeback | live |
 | ⑩ | Verifier mutation | — | starved — needs PROVEN + MO_OBSERVABLE_SPEC + a card; no run supplies them |
 | ⑪ | Conformal abstention | — | removed (669c181c) |
-| ⑫ | Discrimination evidence | `mini-ork certify`, and only when candidates are passed (code-fix records the single-pair form on a kickoff-supplied independent check) | certify only |
+| ⑫ | Discrimination evidence | `mini-ork run code-fix` when the kickoff supplies an independent check (single-pair form, shadow) | code-fix when the kickoff supplies an independent check (shadow); no certify caller |
 | ⑬ | Behavioral recomputation | the behavioral verifier, declared recipes | opt-in per recipe (none declares recompute) |
-| ⑭ | Hidden regenerable checks | `mini-ork certify`; `mini-ork run code-fix` when the kickoff supplies an independent check (shadow) | certify; code-fix when the kickoff supplies an independent check (shadow) |
+| ⑭ | Hidden regenerable checks | `mini-ork run code-fix` when the kickoff supplies an independent check (shadow) | code-fix when the kickoff supplies an independent check (shadow); no certify caller |
 
 ## ① Metamorphic relations (G10-T01): `mini_ork/certify/relations.py`
 
@@ -546,7 +546,7 @@ The split-conformal gate (`gates/conformal_gate.py`) and the calibrated `abstain
 
 **What it checks.** Given candidate patches, a generated test must pass the correct candidate and fail the defective ones. The required discrimination rate is `MO_DISCRIMINATION_MIN` (default 1.0).
 
-**How it decides.** Called with `candidates=` on the oracle. A REFUTED discrimination result **downgrades PROVEN to UNVERIFIED**, never to REFUTED, because a non-discriminating test is weak evidence, not counter-evidence.
+**How it decides.** Called with `candidates=` on the oracle. A REFUTED discrimination result **downgrades PROVEN to UNVERIFIED**, never to REFUTED, because a non-discriminating test is weak evidence, not counter-evidence. The API accepts `candidates=`/`poc=`, but no CLI in this repo passes either, so this pool-based term has no caller in a shipped run (see the code-fix path below for what does run).
 
 **Knobs.**
 - `MO_ASSAY_DISCRIMINATION` (ON): master switch.
@@ -554,7 +554,7 @@ The split-conformal gate (`gates/conformal_gate.py`) and the calibrated `abstain
 
 **Evidence.** A `discrimination` block in the oracle's verdict detail.
 
-**Kickoff-authored independent check (code-fix).** A `code-fix` kickoff may carry a `## Independent check` section: one `### Check test: <repo-relative path>` heading per fenced pytest file, each a reproduction test the kickoff author wrote for the implementer to satisfy. At the pre-implementer baseline hook in `mini_ork/cli/execute.py`, `mini_ork/verify/security_kickoff.py` materializes the checks into `<run_dir>/independent-checks/` — the run dir, never the target tree, because the check is evidence about the patch rather than part of it — and seals the pin manifest under its own engine-side seal key. A path that is absolute or carries `..` is refused with one printed line and the run continues without an independent check. When the seal is intact, `recipes/code-fix/verifiers/test.py::_record_certify` uses the first check as the PoC instead of the replay's test, runs the single-pair form of ⑫'s evidence (the check must fail on base and pass on the candidate — the pool-based `discrimination.score` still needs `mini-ork certify`) and ⑭ (identity-renamed variants of it), and records `poc_source: "independent"`. Like ① and ② in code-fix, these terms are record-only in every `MO_CODEFIX_CERTIFY` mode: they write `certify_terms.json` and never change the verifier's `pass` or exit code; `would_block` marks what enforcement would refuse, and garden counts it. A harness fact on the candidate run (a `test_defect`, an incoherent pass) is unmeasured, never a refutation. A check edited after plan time is recorded as `status: "error"` with `would_block: true` and never falls back to the implementer's own test.
+**Kickoff-authored independent check (code-fix).** A `code-fix` kickoff may carry a `## Independent check` section: one `### Check test: <repo-relative path>` heading per fenced pytest file, each a reproduction test the kickoff author wrote for the implementer to satisfy. At the pre-implementer baseline hook in `mini_ork/cli/execute.py`, `mini_ork/verify/security_kickoff.py` materializes the checks into `<run_dir>/independent-checks/` — the run dir, never the target tree, because the check is evidence about the patch rather than part of it — and seals the pin manifest under its own engine-side seal key. A path that is absolute or carries `..` is refused with one printed line and the run continues without an independent check. When the seal is intact, `recipes/code-fix/verifiers/test.py::_record_certify` uses the first check as the PoC instead of the replay's test, runs the single-pair form of ⑫'s evidence (the check must fail on base and pass on the candidate — the pool-based `discrimination.score` has no CLI caller) and ⑭ (identity-renamed variants of it), and records `poc_source: "independent"`. Like ① and ② in code-fix, these terms are record-only in every `MO_CODEFIX_CERTIFY` mode: they write `certify_terms.json` and never change the verifier's `pass` or exit code; `would_block` marks what enforcement would refuse, and garden counts it. A harness fact on the candidate run (a `test_defect`, an incoherent pass) is unmeasured, never a refutation. A check edited after plan time is recorded as `status: "error"` with `would_block: true` and never falls back to the implementer's own test.
 
 ## ⑬ Behavioral recomputation (G02-T02): `mini_ork/certify/recompute.py`, `mini_ork/verify/behavioral.py`
 
@@ -755,7 +755,7 @@ With a knob at `0`, verdicts are byte-identical to the pre-feature behaviour.
 - **Reviewer interaction.** The glm reviewer already rejects runs whose verifier reported `pass:false`. The level gate
   matters most where the verifier is *green but unproven*, which the reviewer approves.
 - **Honest limits (2026-11 review).** Some instruments are opt-in because they only run where a recipe or a caller
-  invokes them (⑥ ⑬ per recipe, ⑫ ⑭ under `certify`), and one is deliberately opt-in where it *would* run
+  invokes them (⑥ ⑬ per recipe; ⑫ ⑭ only in code-fix when the kickoff supplies an independent check), and one is deliberately opt-in where it *would* run
   everywhere: `MO_JUDGE_VALIDITY` (reviewer-vs-execution agreement) measures on every promotion in `shadow` — 
   recorded, never quarantining — and only `1`/`enforce` lets a measured lane change the outcome. That switch is a
   promotion-policy change, not a quality-of-life toggle. Unmeasured never blocks, and an abstention is never
