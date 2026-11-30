@@ -410,6 +410,62 @@ def test_shadow_never_turns_on_sdd_aliasing(tmp_path, monkeypatch) -> None:
     assert not any(v.startswith("aliased_probe") for v in out)
 
 
+# ── shadow evaluates every rule (re-audit X12 / Q5) ─────────────────────────
+
+_VACUOUS_PROBE = {"gate_id": "g-vacuous", "acceptance_ref": "AC1",
+                  "acceptance_refs": ["AC1"], "probe": "true", "expect": "exit 0",
+                  "tags": [], "kind": "cmd"}
+_CLEAN_BASE_ROW = {"gate_id": "g-vacuous", "acceptance_refs": ["AC1"], "status": "FAILS_TODAY",
+                   "reason": "exit 1", "violation": None, "exit_code": 1, "output_tail": ""}
+
+
+def _gate(tmp_path, monkeypatch, *, gate_mode, on_base):
+    """A run whose verify proved nothing and whose only probe is statically vacuous."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "pre-implementer-ref").write_text("deadbeef\n", encoding="utf-8")
+    monkeypatch.setattr(pv, "verify_proven", lambda *a, **k: (False, {"verifier_nodes": 0}))
+    monkeypatch.setattr(pv, "load_probes", lambda *a, **k: (["AC1"], [dict(_VACUOUS_PROBE)]))
+    monkeypatch.setattr(pv, "run_on_base", on_base)
+    return pv.publish_gate(run_dir=str(run_dir), db="", run_id="r", target_repo=str(tmp_path),
+                           plan={}, gate_mode=gate_mode)
+
+
+def test_shadow_records_every_failing_rule_in_rule_order(tmp_path, monkeypatch) -> None:
+    calls = []
+
+    def _base(*_a, **_k):
+        calls.append(True)
+        return [dict(_CLEAN_BASE_ROW)]
+
+    ok, reason, report = _gate(tmp_path, monkeypatch, gate_mode="shadow", on_base=_base)
+    assert report["reasons"] == ["verify_vacuous", "vacuous_probe"]
+    assert report["reason"] == "verify_vacuous" and reason == "verify_vacuous"
+    assert ok is False and report["ok"] is False and report["would_block"] is True
+    assert calls == [True]   # the base-tree rule ran after an earlier rule had failed
+
+
+def test_enforce_short_circuits_at_the_first_failing_rule(tmp_path, monkeypatch) -> None:
+    def _must_not_run(*_a, **_k):
+        raise AssertionError("enforce must not pay the base-tree cost for an already-blocked run")
+
+    ok, reason, report = _gate(tmp_path, monkeypatch, gate_mode="enforce", on_base=_must_not_run)
+    assert report["reasons"] == ["verify_vacuous"]
+    assert report["reason"] == "verify_vacuous" and reason == "verify_vacuous"
+    assert ok is False and report["would_block"] is True
+
+
+def test_default_mode_is_off_until_the_ab_artifact_exists() -> None:
+    assert pv.AB_ARTIFACT == "docs/operator/probe-validity-ab.json"
+    # The contract's guard: the code default stays off, and flipping it is only
+    # legitimate once the A/B artifact records the measurement. This fails if
+    # someone changes the default in code without committing the artifact.
+    assert pv.mode({}) == "off" or (REPO / pv.AB_ARTIFACT).is_file()
+    # An explicit token always decides, whatever the default is.
+    assert pv.mode({"MO_PROBE_VALIDITY": "0"}) == "off"
+    assert pv.mode({"MO_PROBE_VALIDITY": "shadow"}) == "shadow"
+
+
 # ── dod_probes: a child run's only declaration of its probe ─────────────────
 
 def test_load_probes_reads_dod_probes_and_uses_exit_zero_as_the_matcher() -> None:

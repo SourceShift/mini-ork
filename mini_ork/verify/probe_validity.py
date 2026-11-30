@@ -51,6 +51,12 @@ VACUOUS_PROBE = "vacuous_probe"
 PASSES_ON_BASE = "probe_passes_on_base"
 BASE_TREE_UNAVAILABLE = "base_tree_unavailable"
 
+#: Repo-relative record of the n >= 30 A/B against the K1 frozen baseline that
+#: must exist before the default is flipped to *enforce*. The default stays
+#: ``off`` in code; flipping it is a separate change that this artifact (and the
+#: guard test in ``tests/unit/test_probe_validity.py``) gates.
+AB_ARTIFACT = "docs/operator/probe-validity-ab.json"
+
 
 def mode(environ: dict | None = None) -> str:
     """``off`` (default), ``enforce`` or ``shadow`` from ``MO_PROBE_VALIDITY``.
@@ -505,42 +511,62 @@ def publish_gate(*, run_dir: str, db: str, run_id: str, target_repo: str, plan: 
 
     The report carries ``mode`` and ``would_block`` / ``reasons`` so shadow
     evaluations can be counted later (``mini-ork metrics sdd``).
+
+    The four rules run in order — verify proof, static probe checks, base-tree
+    availability, base-tree greens — and the first failure is what ``ok``,
+    ``reason`` and every caller see. Under ``gate_mode="enforce"`` that failure
+    short-circuits the rest, so an already-blocked run never pays the base-tree
+    probe cost. Under any other mode (``shadow``) every rule whose inputs exist
+    is still evaluated, whatever an earlier rule decided, and each failing rule
+    appends its reason to ``reasons`` in rule order without duplicates — a
+    run that stops at ``verify_vacuous`` must not hide the three rules a flip
+    decision depends on.
     """
     report: dict[str, Any] = {"flag": FLAG, "mode": gate_mode}
+    reasons: list[str] = []
     ok, reason = True, ""
+    shadow = gate_mode != "enforce"
+
+    def fail(why: str) -> None:
+        nonlocal ok, reason
+        if ok:
+            ok, reason = False, why
+        if why not in reasons:
+            reasons.append(why)
+
     proven, report["verify"] = verify_proven(db, run_id, run_dir)
     if not proven:
-        ok, reason = False, VERIFY_VACUOUS
+        fail(VERIFY_VACUOUS)
     acceptance, probes = load_probes(run_dir, plan)
     report["acceptance"], report["probes"] = acceptance, len(probes)
-    if ok and probes:
+    if probes and (shadow or ok):
         static = [f"{VACUOUS_PROBE}: {p.get('gate_id') or '?'}" for p in probes
                   if is_vacuous_probe(p.get("probe")) or vacuous_expect(p.get("expect"))]
         aliased = aliasing_violations(probes)
         coverage = coverage_violations(acceptance, probes)
         report["violations"] = static + aliased + coverage
         if aliased:
-            ok, reason = False, ALIASED_PROBE
+            fail(ALIASED_PROBE)
         elif static or coverage:
-            ok, reason = False, VACUOUS_PROBE
-    if ok and probes:
+            fail(VACUOUS_PROBE)
+    if probes and (shadow or ok):
         base_ref_file = Path(run_dir) / "pre-implementer-ref"
         base_ref = base_ref_file.read_text(encoding="utf-8").strip() if base_ref_file.is_file() else ""
         if not base_ref or not target_repo:
-            ok, reason = False, BASE_TREE_UNAVAILABLE
+            fail(BASE_TREE_UNAVAILABLE)
         else:
             try:
                 rows = run_on_base(probes, target_repo=target_repo, base_ref=base_ref, timeout=timeout)
             except subprocess.CalledProcessError as exc:
-                ok, reason = False, BASE_TREE_UNAVAILABLE
+                fail(BASE_TREE_UNAVAILABLE)
                 report["base_error"] = (exc.stderr or str(exc)).strip()[-500:]
             else:
                 report["base_runs"] = rows
                 if any(r["violation"] for r in rows):
-                    ok, reason = False, PASSES_ON_BASE
+                    fail(PASSES_ON_BASE)
     report["ok"], report["reason"] = ok, reason
     report["would_block"] = not ok
-    report["reasons"] = [reason] if reason else []
+    report["reasons"] = reasons
     with contextlib.suppress(OSError):
         (Path(run_dir) / "probe-validity.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
     return ok, reason, report
