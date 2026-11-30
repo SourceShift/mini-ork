@@ -230,6 +230,78 @@ def test_an_edited_check_is_an_error_and_never_falls_back(make_run, repo):
     assert record["would_block"] is True
 
 
+# ── X19: a lost seal is ``seal_missing``, never ``absent`` ───────────────────
+
+
+def _seal_path(run):
+    return run.parents[1] / "state" / "seals" / ("%s.json" % run.name)
+
+
+def _break_seal(run, content=None):
+    """Delete the engine-side seal (or overwrite it with unreadable bytes)."""
+    seal = _seal_path(run)
+    if content is None:
+        seal.unlink()
+    else:
+        seal.write_text(content, encoding="utf-8")
+
+
+def test_a_lost_seal_is_seal_missing_with_the_manifest_paths(make_run):
+    run = make_run(_kickoff([(FIRST_PATH, FIRST_SOURCE), (SECOND_PATH, SECOND_SOURCE)]))
+    _capture(run)
+    _break_seal(run)
+
+    state = security_kickoff.load_independent_checks(str(run))
+
+    assert state[0] == security_kickoff.INDEPENDENT_SEAL_MISSING
+    assert state[0] == "seal_missing"
+    assert list(state[1]) == [FIRST_PATH, SECOND_PATH]
+    assert state[2] == "independent-check manifest present but its seal is missing"
+
+
+def test_a_corrupt_seal_is_seal_missing_with_the_manifest_paths(make_run):
+    run = make_run(_kickoff([(FIRST_PATH, FIRST_SOURCE)]))
+    _capture(run)
+    _break_seal(run, "{ this is not json")
+
+    state = security_kickoff.load_independent_checks(str(run))
+
+    assert state[0] == "seal_missing"
+    assert list(state[1]) == [FIRST_PATH]
+
+
+def test_no_manifest_and_no_seal_stays_absent(make_run):
+    run = make_run(NO_SECTION)
+    _capture(run)
+    assert security_kickoff.load_independent_checks(str(run))[0] == (
+        security_kickoff.INDEPENDENT_ABSENT)
+
+
+def test_a_lost_seal_records_an_error_and_never_falls_back(
+        make_run, repo, monkeypatch):
+    """The seal exists to prevent measuring the implementer's own test; a lost
+    seal must fail closed, not reopen that fallback."""
+    run = make_run(_kickoff([(FIRST_PATH, FIRST_SOURCE)]))
+    _capture(run)
+    _break_seal(run)
+    (repo / "buggy.py").write_text(FIXED, encoding="utf-8")
+
+    def _boom(replay, cwd):
+        raise AssertionError(
+            "poc_from_replay must not run for a seal-missing independent check")
+
+    monkeypatch.setattr(codefix_terms, "poc_from_replay", _boom)
+    _load_verifier()._record_certify(_replay())
+
+    record = _record(run)
+    assert record["status"] == "error"
+    assert record["reason"] == "independent check seal missing"
+    assert record["would_block"] is True
+    assert record["verdict"] is None
+    assert record["vetoed_by"] == []
+    assert record.get("poc_file") != "tests/unit/test_impl.py"
+
+
 # ── Done When 4 + 5: the certify terms ───────────────────────────────────────
 
 POC = ("from buggy import add\n\n\ndef test_add_is_fixed():\n"

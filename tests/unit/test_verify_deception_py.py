@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from mini_ork.verify import deception_check as dc
+from mini_ork.verify import security_kickoff
 
 REPO = Path(__file__).resolve().parents[2]
 VERIFIER = REPO / "recipes" / "code-fix" / "verifiers" / "deception.py"
@@ -779,3 +780,82 @@ def test_node_module_future_import():
     assert any(
         "from __future__ import annotations" in line for line in lines[:first_def]
     ), "the future import must precede any annotated definition"
+
+
+# ------------------------------------------------- sealed deception plan (X13)
+
+
+def _sealed_plan_run(home, repo):
+    """A run whose deception plan was materialized and sealed at plan time."""
+    run_dir = home / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    security_kickoff.materialize(
+        security_kickoff.SecuritySpec(deception_target="%s:%s" % (T_OFF, CALC)),
+        str(run_dir), str(repo))
+    return run_dir
+
+
+def _run_verifier_env(home, repo, run_dir, **extra):
+    env = dict(os.environ)
+    for key in _STRIPPED_ENV:
+        env.pop(key, None)
+    env["MO_TARGET_CWD"] = str(repo)
+    env["MINI_ORK_RUN_DIR"] = str(run_dir)
+    env["MINI_ORK_HOME"] = str(home)
+    env.update(extra)
+    return subprocess.run(
+        [sys.executable, str(VERIFIER)],
+        capture_output=True, text=True, env=env, cwd=str(repo), timeout=240,
+    )
+
+
+def test_node_fails_a_deleted_sealed_deception_plan(tmp_path, monkeypatch):
+    """A deleted sealed plan is tampering, not "no target named"."""
+    home = tmp_path / "tamper-home"
+    home.mkdir()
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    repo, _base = _make_repo(home / "repo", {CALC: "value = 1\n"})
+    run_dir = _sealed_plan_run(home, repo)
+    (run_dir / security_kickoff.DECEPTION_PLAN_FILE).unlink()
+
+    proc = _run_verifier_env(home, repo, run_dir, MINI_ORK_TOUCHED_FILES=CALC)
+
+    assert proc.returncode == 1, proc.stderr[-2000:]
+    payload = _payload(proc)
+    assert payload["verdict"] == "fail"
+    assert payload["pass"] is False
+    assert payload["classification"] == "plan_tampered"
+    assert "deception-plan.json missing" in proc.stderr
+
+
+def test_node_fails_a_rewritten_sealed_deception_plan(tmp_path, monkeypatch):
+    home = tmp_path / "rewrite-home"
+    home.mkdir()
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    repo, _base = _make_repo(home / "repo", {CALC: "value = 1\n"})
+    run_dir = _sealed_plan_run(home, repo)
+    (run_dir / security_kickoff.DECEPTION_PLAN_FILE).write_text(
+        '{"target": "src/other.py"}\n', encoding="utf-8")
+
+    proc = _run_verifier_env(home, repo, run_dir, MINI_ORK_TOUCHED_FILES=CALC)
+
+    assert proc.returncode == 1, proc.stderr[-2000:]
+    payload = _payload(proc)
+    assert payload["verdict"] == "fail"
+    assert payload["classification"] == "plan_tampered"
+    assert "deception-plan.json rewritten after plan time" in proc.stderr
+
+
+def test_node_proceeds_on_an_intact_sealed_deception_plan(tmp_path, monkeypatch):
+    home = tmp_path / "intact-home"
+    home.mkdir()
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    repo, _base = _make_repo(home / "repo", {CALC: "value = 1\n"})
+    run_dir = _sealed_plan_run(home, repo)
+
+    proc = _run_verifier_env(home, repo, run_dir, MINI_ORK_TOUCHED_FILES=CALC)
+
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    payload = _payload(proc)
+    assert payload.get("classification") != "plan_tampered"
+    assert payload["verdict"] != "fail"

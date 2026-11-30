@@ -50,6 +50,25 @@ def _load_engine():
         return None
 
 
+def _load_kickoff_producer():
+    """The security-kickoff producer comes from the ENGINE, never the target repo."""
+    try:
+        from mini_ork.verify import security_kickoff  # type: ignore
+        return security_kickoff
+    except ImportError:
+        pass
+    engine = str(_HERE.parents[2])
+    if engine not in sys.path:
+        sys.path.insert(0, engine)
+    try:
+        from mini_ork.verify import security_kickoff  # type: ignore
+        return security_kickoff
+    except ImportError as exc:
+        sys.stderr.write(
+            f"[deception] producer module not importable from {engine}: {exc}\n")
+        return None
+
+
 def _load_scope():
     """The change surface is shared with the other scoped verifiers."""
     try:
@@ -159,6 +178,21 @@ def main() -> int:
     if engine is None:
         _emit(_abstain("deception module could not be loaded — not measured"))
         return 0
+
+    # A sealed deception plan that was deleted or rewritten after plan time is
+    # tampering, not "no target named": measuring past it would turn an omission
+    # refutation into a vacuous pass. An unloadable producer leaves the run as it
+    # was (the check is simply not available).
+    producer = _load_kickoff_producer() if run_dir else None
+    if producer is not None:
+        reason = producer.verify_deception_plan(run_dir)
+        if reason:
+            _emit(_envelope("fail", {
+                "classification": "plan_tampered", "detail": reason,
+                "target": None,
+            }))
+            sys.stderr.write(f"[deception] fail: {reason}\n")
+            return 1
 
     scope = _load_scope()
     touched = _touched(root, scope)

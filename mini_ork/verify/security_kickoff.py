@@ -65,11 +65,18 @@ FIX_SEAL_KEY = "security_fix_sha256"
 # The seal key carrying the independent-check manifest's digest. A NEW key: the
 # verifier must be able to tell the two manifests apart.
 INDEPENDENT_SEAL_KEY = "independent_check_pins_sha256"
+# The seal key carrying deception-plan.json's digest: the file names the target
+# the deception gate measures, so deleting or rewriting it must not turn an
+# omission refutation into a vacuous pass.
+DECEPTION_SEAL_KEY = "deception_plan_sha256"
 
-# The three states a run's sealed independent check can be in.
+# The states a run's sealed independent check can be in. ``seal_missing`` is the
+# fail-closed state: a manifest is on disk but nothing proves it unmodified, so
+# it must never be downgraded to "no independent check".
 INDEPENDENT_ABSENT = "absent"
 INDEPENDENT_INTACT = "intact"
 INDEPENDENT_EDITED = "edited"
+INDEPENDENT_SEAL_MISSING = "seal_missing"
 
 
 class SecurityKickoffError(ValueError):
@@ -519,6 +526,11 @@ def materialize(spec: SecuritySpec, run_dir: str, target_root: str) -> dict:
         _write_text(plan_path, json.dumps(
             {"target": spec.deception_target}, indent=2, sort_keys=True) + "\n")
         run_files.append(str(plan_path))
+        # Seal the plan outside the run dir: deleting it must not turn an
+        # omission refutation into a vacuous pass, and rewriting it must not
+        # swap the target the deception gate measures.
+        _seal_pin_digest(
+            run_dir, _sha256(plan_path.read_bytes()), key=DECEPTION_SEAL_KEY)
 
     return {
         "exploit_tests": written_paths,
@@ -571,12 +583,16 @@ def materialize_independent(spec: IndependentSpec, run_dir: str) -> dict:
 def load_independent_checks(run_dir: str) -> tuple:
     """The run's sealed independent checks: ``(state, checks, reason)``.
 
-    ``state`` is one of :data:`INDEPENDENT_ABSENT`, :data:`INDEPENDENT_INTACT`
-    or :data:`INDEPENDENT_EDITED`. ``checks`` is a list of
-    ``(path, source)`` pairs in manifest order.
+    ``state`` is one of :data:`INDEPENDENT_ABSENT`, :data:`INDEPENDENT_INTACT`,
+    :data:`INDEPENDENT_EDITED` or :data:`INDEPENDENT_SEAL_MISSING`. ``checks``
+    is a list of ``(path, source)`` pairs in manifest order, or the bare paths
+    the manifest names when it cannot be trusted.
 
-    A run without a seal has no independent check (``absent``) — the manifest
-    lives in the run dir, so only the engine-side seal can prove it unmodified.
+    A run with no manifest and no seal has no independent check (``absent``) —
+    the manifest lives in the run dir, so only the engine-side seal can prove
+    it unmodified. A manifest that IS on disk without a seal is
+    ``seal_missing``: there is no way to tell whether the implementer wrote it,
+    so it must fail closed rather than fall back to the implementer's own test.
     When a seal exists the manifest is the authority on WHAT is measured, and
     an intact manifest is not enough: each check's on-disk bytes are re-hashed
     against it, so a check edited after plan time is ``edited`` — never
@@ -586,6 +602,14 @@ def load_independent_checks(run_dir: str) -> tuple:
         return (INDEPENDENT_ABSENT, [], "no run dir")
     sealed = _sealed_pin_digest(run_dir, INDEPENDENT_SEAL_KEY)
     if not sealed:
+        manifest = Path(run_dir) / INDEPENDENT_PIN_FILE
+        if manifest.is_file():
+            try:
+                pin_bytes = manifest.read_bytes()
+            except OSError:
+                pin_bytes = b""
+            return (INDEPENDENT_SEAL_MISSING, _manifest_paths(pin_bytes),
+                    "independent-check manifest present but its seal is missing")
         return (INDEPENDENT_ABSENT, [], "no sealed independent check")
 
     run = Path(run_dir)
@@ -760,12 +784,38 @@ def _verify_exploit_pins(run_dir: str, target_root: str) -> list:
     return changed
 
 
+def verify_deception_plan(run_dir: str) -> str:
+    """The plan's tamper reason, or ``""`` when it is absent or intact.
+
+    No seal means nothing to verify: a caller-written plan (or a run without an
+    engine home) stays legal, exactly as a caller-supplied exploit list does.
+    With a seal, the file's current bytes are the authority — a deleted plan
+    must not become "no target named" (a vacuous pass) and a rewritten one must
+    not swap the target the deception gate measures.
+    """
+    if not run_dir:
+        return ""
+    sealed = _sealed_pin_digest(run_dir, DECEPTION_SEAL_KEY)
+    if not sealed:
+        return ""
+    try:
+        actual = _sha256((Path(run_dir) / DECEPTION_PLAN_FILE).read_bytes())
+    except OSError:
+        return "deception-plan.json missing"
+    if actual.lower() != sealed.lower():
+        return "deception-plan.json rewritten after plan time"
+    return ""
+
+
 def verify_pins(run_dir: str, target_root: str) -> list:
     """Every kickoff-pinned input that changed after plan time.
 
     The exploit tests (see :func:`_verify_exploit_pins`), plus
     ``security-fix.json`` when its digest was sealed: a deleted or rewritten
-    opt-in record is reported as changed, never silently re-read.
+    opt-in record is reported as changed, never silently re-read. When the
+    deception plan was sealed, a deleted or rewritten plan is appended too —
+    after every existing entry, so callers that read the list positionally are
+    unaffected.
     """
     changed = _verify_exploit_pins(run_dir, target_root)
     sealed_fix = _sealed_pin_digest(run_dir, FIX_SEAL_KEY) if run_dir else ""
@@ -776,6 +826,8 @@ def verify_pins(run_dir: str, target_root: str) -> list:
             actual = ""
         if actual.lower() != sealed_fix.lower():
             changed.append(SECURITY_FIX_FILE)
+    if verify_deception_plan(run_dir):
+        changed.append(DECEPTION_PLAN_FILE)
     return changed
 
 

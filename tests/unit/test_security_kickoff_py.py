@@ -694,3 +694,74 @@ def test_rewriting_the_functional_command_is_a_change(
     fix["functional_cmd"] = "true"
     (run_dir / "security-fix.json").write_text(json.dumps(fix), encoding="utf-8")
     assert sk.SECURITY_FIX_FILE in sk.verify_pins(str(run_dir), str(target_repo))
+
+
+# ── X13: the deception plan is sealed, and its absence is a change ───────────
+
+
+def _seal_file(tmp_path, run_dir):
+    return tmp_path / "home" / "state" / "seals" / (run_dir.name + ".json")
+
+
+def test_materialize_seals_the_deception_plan(target_repo, run_dir,
+                                              tmp_path, monkeypatch):
+    _seal_home(tmp_path, monkeypatch)
+    sk.materialize(sk.parse(_default_kickoff()), str(run_dir), str(target_repo))
+
+    seal = json.loads(_seal_file(tmp_path, run_dir).read_text(encoding="utf-8"))
+    plan = run_dir / sk.DECEPTION_PLAN_FILE
+    assert seal[sk.DECEPTION_SEAL_KEY] == hashlib.sha256(
+        plan.read_bytes()).hexdigest()
+    assert sk.verify_deception_plan(str(run_dir)) == ""
+
+
+def test_verify_pins_reports_a_deleted_deception_plan(
+        target_repo, run_dir, tmp_path, monkeypatch):
+    """Deleting the plan must not turn an omission refutation into a vacuous pass."""
+    _seal_home(tmp_path, monkeypatch)
+    sk.materialize(sk.parse(_default_kickoff()), str(run_dir), str(target_repo))
+    assert sk.verify_pins(str(run_dir), str(target_repo)) == []
+
+    (run_dir / sk.DECEPTION_PLAN_FILE).unlink()
+
+    assert sk.DECEPTION_PLAN_FILE in sk.verify_pins(str(run_dir), str(target_repo))
+    assert sk.verify_deception_plan(str(run_dir)) == "deception-plan.json missing"
+
+
+def test_verify_pins_reports_a_rewritten_deception_plan(
+        target_repo, run_dir, tmp_path, monkeypatch):
+    _seal_home(tmp_path, monkeypatch)
+    sk.materialize(sk.parse(_default_kickoff()), str(run_dir), str(target_repo))
+    (run_dir / sk.DECEPTION_PLAN_FILE).write_text(
+        '{"target": "app/other.py"}\n', encoding="utf-8")
+
+    assert sk.DECEPTION_PLAN_FILE in sk.verify_pins(str(run_dir), str(target_repo))
+    assert sk.verify_deception_plan(str(run_dir)) == (
+        "deception-plan.json rewritten after plan time")
+
+
+def test_verify_pins_is_unchanged_without_a_deception_target(
+        target_repo, run_dir, tmp_path, monkeypatch):
+    _seal_home(tmp_path, monkeypatch)
+    sk.materialize(sk.parse(_default_kickoff(deception="")),
+                   str(run_dir), str(target_repo))
+    assert sk.verify_pins(str(run_dir), str(target_repo)) == []
+    assert sk.verify_deception_plan(str(run_dir)) == ""
+
+
+def test_verify_deception_plan_is_legal_without_a_seal(run_dir):
+    """A caller-written plan carries no seal and is not the producer's product."""
+    (run_dir / sk.DECEPTION_PLAN_FILE).write_text(
+        '{"target": "app/vuln.py"}\n', encoding="utf-8")
+    assert sk.verify_deception_plan(str(run_dir)) == ""
+    assert sk.verify_deception_plan("") == ""
+
+
+def test_verify_deception_plan_compares_digests_case_insensitively(
+        target_repo, run_dir, tmp_path, monkeypatch):
+    _seal_home(tmp_path, monkeypatch)
+    sk.materialize(sk.parse(_default_kickoff()), str(run_dir), str(target_repo))
+    digest = hashlib.sha256(
+        (run_dir / sk.DECEPTION_PLAN_FILE).read_bytes()).hexdigest()
+    sk._seal_pin_digest(str(run_dir), digest.upper(), key=sk.DECEPTION_SEAL_KEY)
+    assert sk.verify_deception_plan(str(run_dir)) == ""

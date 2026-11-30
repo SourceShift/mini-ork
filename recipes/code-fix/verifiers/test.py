@@ -1532,6 +1532,26 @@ def _record_certify(replay) -> None:
             CERTIFY = rec
             sys.stderr.write(f"[test] certify: {reason}\n")
             return
+        if (_security_kickoff is not None
+                and independent_state == _security_kickoff.INDEPENDENT_SEAL_MISSING):
+            # A manifest is on disk but nothing proves it unmodified: the seal
+            # file is gone or unreadable. That is the same tamper as `edited`
+            # and must not be downgraded to the implementer's own test either.
+            first = independent_checks[0] if independent_checks else None
+            reason = "independent check seal missing"
+            rec = {
+                "mode": mode, "status": "error", "reason": reason,
+                "poc_file": first, "relations": None, "differential": None,
+                "verdict": None, "vetoed_by": [], "would_block": True,
+            }
+            try:
+                with open(CERTIFY_REPORT, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, indent=2))
+            except OSError:
+                pass
+            CERTIFY = rec
+            sys.stderr.write(f"[test] certify: {reason}\n")
+            return
         if independent_state == "intact" and independent_checks:
             if _hidden_checks is None:
                 # The sealed check exists but the ⑫ ⑭ terms cannot run. Fail
