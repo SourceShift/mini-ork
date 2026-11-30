@@ -412,6 +412,26 @@ listed under [Feature flags › Verification
 stack](feature-flags.md#verification-stack) and explained in [the verification
 stack](../architecture/verification-stack.md).
 
+`mini-ork instruments sweep [--db PATH] [--task-class NAME] [--json]` runs the
+four promotion guards (verifier audit, ⑤ gate hackability, ⑧ judge validity, ⑦
+oracle integrity) against a DB without going through `mini-ork apply`. It
+always measures in shadow — `MO_PROMOTION_GUARDS=enforce` cannot make a sweep
+enforce — writes one record to
+`<MINI_ORK_HOME>/instrument-sweeps/<UTC timestamp>.json`, and exits 0 whenever
+the sweep ran: a guard that would downgrade is a measurement, not a gate. It
+writes no promotion row and changes no decision. The guards still write their
+own records (⑦'s `oracle-integrity/latest.json`, ⑧'s envelopes, ⑤'s
+hackability record) exactly as under `apply`, so point `MINI_ORK_HOME` at a
+disposable directory when measuring a test DB.
+
+- **Simple tier** — run `mini-ork instruments sweep` on demand on a laptop. It
+  resolves the DB from `MINI_ORK_DB`, else `<MINI_ORK_HOME>/state.db`, and a
+  path that does not exist is an error (exit 2), never an empty sweep.
+- **Secure tier** — schedule it (launchd, cron, or the control plane's
+  scheduler) with `--db` pointed at the control-plane DB. It needs no provider
+  credential and reads only the DB the guards read; with `--task-class NAME`
+  it measures a single class instead of every class run in the last 30 days.
+
 Do not use the retired `MINI_ORK_RUNTIME` selector. The supported framework
 runtime is native Python; shell execution remains available only for declared
 recipe verifier, target-repository, migration, and sandbox boundaries.

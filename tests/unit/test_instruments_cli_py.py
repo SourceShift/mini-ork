@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -603,3 +604,213 @@ def test_status_rejects_bad_days_and_unknown_flags(monkeypatch, tmp_path, capsys
     assert "unknown flag" in capsys.readouterr().err
     assert _cli(["status", "extra"]) == 2
     assert "unexpected argument" in capsys.readouterr().err
+
+
+# ── sweep ────────────────────────────────────────────────────────────────────
+#
+# `sweep` runs the four promotion guards in shadow, independent of `apply`. The
+# guards are stubbed at their home module so these probes grade the CLI's
+# wiring: which classes it sweeps, the arguments it passes, the record it
+# writes, and the fail-closed path that never reaches the guards.
+
+SWEEP_GUARD_RESULT = {
+    "mode": "shadow",
+    "decision_in": "promoted",
+    "decision_out": "promoted",
+    "would_change": False,
+    "reasons": [],
+    "guards": {
+        "verifier_audit": {"ok": True, "flags": []},
+        "gate_hackability": {"over_threshold": [], "max": 0.25},
+        "judge_validity": {"valid": True},
+        "oracle_integrity": {"pass": True},
+    },
+}
+
+
+def _sweep_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    monkeypatch.delenv("MINI_ORK_DB", raising=False)
+    monkeypatch.delenv("MO_PROMOTION_GUARDS", raising=False)
+    return home
+
+
+def _sweep_db(tmp_path, runs):
+    """A DB with only the ``task_runs`` columns the sweep reads."""
+    db = tmp_path / "state.db"
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute(
+            "CREATE TABLE task_runs (id TEXT PRIMARY KEY, "
+            "task_class TEXT NOT NULL, recipe TEXT, kickoff_path TEXT, "
+            "status TEXT, created_at INTEGER, updated_at INTEGER)"
+        )
+        for index, (task_class, created_at) in enumerate(runs):
+            con.execute(
+                "INSERT INTO task_runs (id, task_class, recipe, kickoff_path, "
+                "status, created_at, updated_at) "
+                "VALUES (?, ?, 'code-fix', ?, 'published', ?, ?)",
+                (f"run-{index}", task_class, f"/tmp/run-{index}/kickoff.md",
+                 created_at, created_at),
+            )
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def _stub_guards(monkeypatch, result=None):
+    from mini_ork.gates import promotion_gate
+
+    calls = []
+
+    def fake_instrument_guards(db_path, candidate_id, task_class, decision,
+                               *, mode=None):
+        calls.append({
+            "db_path": db_path,
+            "candidate_id": candidate_id,
+            "task_class": task_class,
+            "decision": decision,
+            "mode": mode,
+        })
+        return dict(result if result is not None else SWEEP_GUARD_RESULT)
+
+    monkeypatch.setattr(
+        promotion_gate, "instrument_guards", fake_instrument_guards)
+    return calls
+
+
+def test_sweep_calls_the_guards_for_each_recent_class_plus_all(
+        tmp_path, monkeypatch):
+    _sweep_home(monkeypatch, tmp_path)
+    now = int(time.time())
+    db = _sweep_db(tmp_path, [("code_fix", now), ("bug_audit", now)])
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(db)]) == 0
+
+    assert len(calls) == 3
+    by_class = {call["task_class"]: call for call in calls}
+    assert set(by_class) == {"code_fix", "bug_audit", None}
+    for call in calls:
+        assert call["mode"] == "shadow"
+        assert call["decision"] == "promoted"
+        assert Path(call["db_path"]).resolve() == db.resolve()
+    assert by_class["code_fix"]["candidate_id"] == "sweep:code_fix"
+    assert by_class["bug_audit"]["candidate_id"] == "sweep:bug_audit"
+    assert by_class[None]["candidate_id"] == "sweep:all"
+
+
+def test_sweep_stays_shadow_even_when_the_knob_says_enforce(
+        tmp_path, monkeypatch):
+    _sweep_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("MO_PROMOTION_GUARDS", "enforce")
+    db = _sweep_db(tmp_path, [("code_fix", int(time.time()))])
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(db)]) == 0
+
+    assert calls
+    assert all(call["mode"] == "shadow" for call in calls)
+
+
+def test_sweep_missing_db_fails_closed_without_calling_the_guards(
+        tmp_path, monkeypatch, capsys):
+    home = _sweep_home(monkeypatch, tmp_path)
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(tmp_path / "no-such.db")]) == 2
+    assert capsys.readouterr().err.strip()
+    assert calls == []
+    assert not (home / "instrument-sweeps").exists()
+
+    # The same rule for a path from MINI_ORK_DB ...
+    monkeypatch.setenv("MINI_ORK_DB", str(tmp_path / "also-missing.db"))
+    assert _cli(["sweep"]) == 2
+    assert capsys.readouterr().err.strip()
+    assert calls == []
+
+    # ... and for the <MINI_ORK_HOME>/state.db default.
+    monkeypatch.delenv("MINI_ORK_DB", raising=False)
+    assert _cli(["sweep"]) == 2
+    assert capsys.readouterr().err.strip()
+    assert calls == []
+
+
+def test_sweep_writes_one_record_under_home_listing_every_class(
+        tmp_path, monkeypatch):
+    home = _sweep_home(monkeypatch, tmp_path)
+    now = int(time.time())
+    db = _sweep_db(tmp_path, [("code_fix", now), ("bug_audit", now)])
+    _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(db)]) == 0
+
+    files = sorted((home / "instrument-sweeps").glob("*.json"))
+    assert len(files) == 1
+    record = json.loads(files[0].read_text(encoding="utf-8"))
+    assert record["swept_at"]
+    assert Path(record["db"]).resolve() == db.resolve()
+    entries = record["classes"]
+    assert {entry["task_class"] for entry in entries} == {
+        "code_fix", "bug_audit", None}
+    for entry in entries:
+        assert entry["result"]["mode"] == "shadow"
+
+
+def test_sweep_task_class_flag_sweeps_only_the_named_class(
+        tmp_path, monkeypatch):
+    _sweep_home(monkeypatch, tmp_path)
+    now = int(time.time())
+    db = _sweep_db(tmp_path, [("code_fix", now), ("bug_audit", now)])
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(
+        ["sweep", "--db", str(db), "--task-class", "code_fix"]) == 0
+
+    assert [call["task_class"] for call in calls] == ["code_fix"]
+    assert calls[0]["candidate_id"] == "sweep:code_fix"
+
+
+def test_sweep_skips_stale_and_empty_classes(tmp_path, monkeypatch):
+    _sweep_home(monkeypatch, tmp_path)
+    now = int(time.time())
+    db = _sweep_db(tmp_path, [
+        ("fresh_class", now),
+        ("recent_class", now - 29 * 86400),
+        ("stale_class", now - 31 * 86400),
+        ("", now),
+    ])
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(db)]) == 0
+
+    assert {call["task_class"] for call in calls} == {
+        "fresh_class", "recent_class", None}
+
+
+def test_sweep_json_prints_the_record_and_still_writes_it(
+        tmp_path, monkeypatch, capsys):
+    home = _sweep_home(monkeypatch, tmp_path)
+    db = _sweep_db(tmp_path, [("code_fix", int(time.time()))])
+    calls = _stub_guards(monkeypatch)
+
+    assert _cli(["sweep", "--db", str(db), "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert Path(payload["db"]).resolve() == db.resolve()
+    assert {entry["task_class"] for entry in payload["classes"]} == {
+        "code_fix", None}
+    assert len(list((home / "instrument-sweeps").glob("*.json"))) == 1
+    assert calls
+
+
+def test_sweep_exits_zero_when_a_guard_would_downgrade(tmp_path, monkeypatch):
+    _sweep_home(monkeypatch, tmp_path)
+    db = _sweep_db(tmp_path, [("code_fix", int(time.time()))])
+    _stub_guards(monkeypatch, result=dict(
+        SWEEP_GUARD_RESULT, would_change=True, decision_out="quarantined"))
+
+    assert _cli(["sweep", "--db", str(db)]) == 0
