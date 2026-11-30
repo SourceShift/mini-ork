@@ -2743,6 +2743,8 @@ def _build_default_registry() -> dict:
     registry["plugin"] = _native_module_handler("mini_ork.cli.plugin_cmd")
     registry["ledger"] = _native_module_handler("mini_ork.cli.ledger_cmd")
     registry["db-mirror"] = _native_module_handler("mini_ork.cli.db_mirror_cmd")
+    # "db-parity" — same dash-not-importable case; proves the mirror matches SQLite.
+    registry["db-parity"] = _native_module_handler("mini_ork.cli.db_parity_cmd")
     registry["execute"] = _execute_inprocess
     for sub, module in _NATIVE_MODULE_SUBS.items():
         registry[sub] = _native_module_handler(module)

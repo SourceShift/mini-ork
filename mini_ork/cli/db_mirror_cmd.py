@@ -37,6 +37,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mini-ork db-mirror",
         description="Incrementally mirror a home's SQLite run state into Postgres.",
+        # No prefix matching: `--home` (a db-parity option) must not silently
+        # become `--home-id` and write a path into every row's _home_id.
+        allow_abbrev=False,
     )
     parser.add_argument("--dsn-env", default="MINI_ORK_PG_DSN", metavar="NAME",
                         help="vault/env key holding the Postgres DSN "
@@ -45,8 +48,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="comma-separated tables to mirror "
                              "(default: the five run-state tables)")
     parser.add_argument("--home-id", default=None, metavar="X",
-                        help="home id written to _home_id "
-                             "(default: sha256 of the resolved home, 16 hex)")
+                        help="home id written to _home_id (default: the random "
+                             "16-hex id persisted in pg-mirror-state.json)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the planned DDL and row counts; connect to nothing")
     parser.add_argument("--watch", type=float, default=None, metavar="SECONDS",

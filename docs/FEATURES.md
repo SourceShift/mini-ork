@@ -143,6 +143,7 @@ experience and feeds it forward:
 | Team mode | `<home>/config/team.yaml` (`mini_ork/web/rbac.py`) | Roles on API keys (viewer, operator, admin) enforced on every request to `mini-ork serve`, WebSockets included, with an audit log of writes and denials. See [operator/team-server.md](operator/team-server.md). |
 | Deployment | `docker/server/`, `deploy/compose/`, `deploy/helm/mini-ork/` | Non-root server image; Compose with a loopback simple tier and a TLS + OpenBao secure overlay; a Helm chart (one replica, read-only root filesystem, secrets only from an existing Secret). See [operator/deploy.md](operator/deploy.md). |
 | Postgres mirror | `mini-ork db-mirror` (`mini_ork/stores/pg_mirror.py`) | One-way, incremental copy of run-state tables into Postgres, tagged per home, so a team queries every machine's runs in one place; SQLite stays the source of truth. The plan for Postgres as the primary store is [plans/2026-11-29-postgres-run-store.md](plans/2026-11-29-postgres-run-store.md). See [operator/pg-mirror.md](operator/pg-mirror.md). |
+| Run-history parity | `mini-ork db-parity` (`mini_ork/cli/db_parity_cmd.py`) | One read port (`RunHistory`) with SQLite and Postgres adapters; `db-parity` compares every method for the newest runs and reports missing runs, row-count and cell differences, schema differences and not-yet-mirrored runs. Exit 0 clean, 1 divergence, 2 config/connection, 3 empty mirror. Read-only — writes stay on SQLite. See [operator/pg-run-history.md](operator/pg-run-history.md). |
 
 ---
 

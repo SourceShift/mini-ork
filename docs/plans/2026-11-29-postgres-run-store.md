@@ -158,6 +158,15 @@ Exit criteria: `policy_store` exposes a port per family with SQLite and
 Postgres adapters; the parity suite covers all five run-state tables and is
 green in CI against a Postgres service container.
 
+*Status (2026-11-30): the run-history read port shipped — `RunHistory` in
+`mini_ork/stores/run_history.py` with `SqliteRunHistory` and
+`PostgresRunHistory`, `policy_store.run_history_store()` for backend selection,
+and `mini-ork db-parity` (exit 0 clean, 1 divergence, 2 config/connection,
+3 empty mirror). It is read-only; no caller is migrated and writes stay on
+SQLite. Live-Postgres tests are skipif-gated on `MINI_ORK_TEST_PG_DSN`. Still
+open: running the parity suite in CI against a Postgres service container, and
+the remaining table families.*
+
 **Phase 2 — run/node history on Postgres (opt-in).**
 Exit criteria: `MO_STORE_BACKEND=postgres` runs `code-fix` end to end on
 Postgres; shadow-read parity shows zero divergence over a week; SQLite remains

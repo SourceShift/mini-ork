@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 __all__ = [
     "backend",
@@ -53,6 +54,7 @@ __all__ = [
     "db_path",
     "py_connect_snippet",
     "py_pragmas_snippet",
+    "run_history_store",
 ]
 
 
@@ -159,3 +161,50 @@ def py_pragmas_snippet() -> str:
     if b == "postgres":
         return ""
     return ""
+
+
+#: Env/vault key naming the Postgres DSN when ``MO_STORE_PG_DSN_ENV`` is unset.
+DEFAULT_PG_DSN_ENV = "MINI_ORK_PG_DSN"
+
+
+def run_history_store(home=None):
+    """Return the :class:`RunHistory` adapter the selected backend asks for.
+
+    ``MO_STORE_BACKEND=sqlite`` (the default) yields
+    ``SqliteRunHistory(db_path())``. ``postgres`` yields
+    ``PostgresRunHistory`` over the ``mo_<table>`` mirror — the DSN is resolved
+    through the same code ``mini-ork db-mirror`` uses (env or vault key named by
+    ``MO_STORE_PG_DSN_ENV``, default ``MINI_ORK_PG_DSN``), so the secure-tier
+    ``sslmode`` rule and DSN scrubbing apply unchanged, and the home id is the
+    one in ``<home>/pg-mirror-state.json``.
+
+    A missing DSN, a missing psycopg or an absent home id is a clear error
+    naming what to set — never a silent fallback to SQLite. The DSN never
+    appears in an error message. An unknown ``MO_STORE_BACKEND`` still exits
+    64 through :func:`backend`.
+    """
+    b = backend()
+    if b == "sqlite":
+        from mini_ork.stores.run_history import SqliteRunHistory
+
+        return SqliteRunHistory(db_path())
+
+    from mini_ork.stores import pg_mirror
+    from mini_ork.stores.run_history import PostgresRunHistory
+
+    home_dir = home if home is not None else (
+        os.environ.get("MINI_ORK_HOME") or ".mini-ork")
+    dsn_env = os.environ.get("MO_STORE_PG_DSN_ENV") or DEFAULT_PG_DSN_ENV
+    dsn, _tier = pg_mirror._resolve_dsn(dsn_env, home_dir)
+
+    state = pg_mirror._load_raw_state(home_dir)
+    home_id = state.get("home_id")
+    if not isinstance(home_id, str) or not home_id:
+        raise pg_mirror.MirrorConfigError(
+            f"no mirrored home id in "
+            f"{Path(home_dir) / pg_mirror.STATE_FILENAME}; run `mini-ork "
+            f"db-mirror` for this home before selecting the postgres backend"
+        )
+
+    conn = pg_mirror._connect(dsn)
+    return PostgresRunHistory(conn, home_id)
