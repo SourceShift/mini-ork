@@ -93,7 +93,14 @@ def scan_files(
         }
     if not added:
         return set(), unreadable
-    findings = security_scan.scan_added(added)
+    # A whole-file scan has no diff, so a marker's provenance is unknown here.
+    # Declaring every line present at base keeps markers excusing exactly as
+    # before self-waiver detection; only the diff-based gate fails closed.
+    base_lines = {
+        path: {line.strip() for line in lines.values()}
+        for path, lines in added.items()
+    }
+    findings = security_scan.scan_added(added, base_lines)
     return {(finding.rule, finding.path) for finding in findings}, unreadable
 
 

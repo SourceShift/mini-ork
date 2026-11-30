@@ -42,7 +42,13 @@ _DANGEROUS_RULES = frozenset({
     "world-writable",
     "tls-verify-off",
     "shell-exec",
+    "eval-exec",
+    "os-popen",
+    "yaml-unsafe",
     "unsafe-deserialization",
+    # A self-waiver is a gate-integrity finding, not a credential: keep it in
+    # this bucket so a fail verdict never reports both checks as passing.
+    "self-waiver",
 })
 
 
@@ -255,7 +261,9 @@ def main() -> int:
     # tree to then throw the lines away.
     allowed = set(touched)
     base = _resolve_base(scope, root)
-    added, unreadable, measured = scanner.collect_added(root, base, only=allowed)
+    added, unreadable, measured, base_lines, unscanned = scanner.collect_added(
+        root, base, only=allowed, with_base=True
+    )
     if not measured:
         _emit(_abstain("git could not produce a diff — not checked"))
         return 0
@@ -266,8 +274,11 @@ def main() -> int:
     # out-of-surface untracked files; this covers tracked ones.)
     added = {path: lines for path, lines in added.items() if path in allowed}
     unreadable = [path for path in unreadable if path in allowed]
+    unscanned = [
+        entry for entry in unscanned if entry.get("path") in allowed
+    ]
 
-    findings = scanner.scan_added(added)
+    findings = scanner.scan_added(added, base_lines)
     added_lines_count = sum(len(lines) for lines in added.values())
     detail = (
         "no added lines"
@@ -279,20 +290,35 @@ def main() -> int:
             f"; {len(unreadable)} unreadable path(s): "
             + ", ".join(unreadable[:3])
         )
+    if unscanned:
+        detail += (
+            f"; {len(unscanned)} unscanned path(s): "
+            + ", ".join(entry["path"] for entry in unscanned[:3])
+        )
 
     if findings:
         _emit(_fail(findings, detail))
         sys.stderr.write(f"[security] {len(findings)} finding(s)\n")
         return 1
 
+    # A path in the run's own surface that the collector could not read, or that
+    # git would not render as text, was never scanned. Calling that a pass claims
+    # coverage the gate does not have — and a file made unreadable or binary is
+    # a cheap way to get one.
+    problems: list[str] = []
     if unreadable:
-        # A path in the run's own surface that the collector could not read was
-        # never scanned. Calling that a pass claims coverage the gate does not
-        # have — and a file made unreadable is a cheap way to get one.
-        _emit(_abstain(
+        problems.append(
             f"{len(unreadable)} changed path(s) could not be read and were not "
             "scanned: " + ", ".join(unreadable[:3])
-        ))
+        )
+    if unscanned:
+        paths = [entry["path"] for entry in unscanned]
+        problems.append(
+            f"{len(paths)} changed path(s) were not scanned (binary): "
+            + ", ".join(paths[:3])
+        )
+    if problems:
+        _emit(_abstain("; ".join(problems)))
         return 0
 
     _emit(_pass(detail))

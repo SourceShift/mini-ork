@@ -42,6 +42,10 @@ def _rules(added):
     return [finding.rule for finding in ss.scan_added(added)]
 
 
+def _rules_with_base(added, base_lines):
+    return [finding.rule for finding in ss.scan_added(added, base_lines)]
+
+
 def _git(repo, *args):
     return subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -71,19 +75,17 @@ def _commit_all(repo, message):
 # rules
 # ---------------------------------------------------------------------------
 
-def test_rules_table_is_the_kickoff_ten():
-    assert ss.RULES == (
-        ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key material"),
-        ("aws-access-key", r"\bAKIA[0-9A-Z]{16}\b", "AWS access key id"),
-        ("github-token", r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", "GitHub token"),
-        ("provider-api-key", r"\bsk-[A-Za-z0-9_-]{20,}\b", "provider API key"),
-        ("slack-token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b", "Slack token"),
-        ("credential-literal", r"(?i)\b(?:password|passwd|secret|api_key|apikey|access_token)\b\s*[:=]\s*[\"'][^\"']{8,}[\"']", "credential literal"),
-        ("world-writable", r"\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx)\b", "world-writable permission"),
-        ("tls-verify-off", r"\bverify\s*=\s*False\b", "TLS verification disabled"),
-        ("shell-exec", r"\bos\.system\(|\bshell\s*=\s*True\b", "shell execution"),
-        ("unsafe-deserialization", r"\b(?:pickle|marshal)\.loads\(|\byaml\.load\(", "unsafe deserialization"),
-    )
+def test_rules_table_carries_every_rule_id():
+    ids = [entry[0] for entry in ss.RULES]
+    assert {
+        "private-key", "aws-access-key", "github-token", "provider-api-key",
+        "slack-token", "credential-literal", "world-writable", "tls-verify-off",
+        "shell-exec", "eval-exec", "os-popen", "yaml-unsafe",
+        "unsafe-deserialization",
+    } <= set(ids)
+    # Every entry is (rule, pattern, why, path_suffixes); a repeated id carries
+    # a differently scoped matcher (the data-file credential forms).
+    assert all(len(entry) == 4 for entry in ss.RULES)
 
 
 def test_finding_is_frozen_and_redacted():
@@ -141,11 +143,78 @@ def test_token_rules_stay_quiet(line):
     ("requests.get(url, verify=False)", "tls-verify-off"),
     ("result = os.system(cmd)", "shell-exec"),
     ("subprocess.run(cmd, shell=True)", "shell-exec"),
+    ("subprocess.run(cmd, shell=use_shell)", "shell-exec"),
     ("pickle.loads(blob)", "unsafe-deserialization"),
-    ("yaml.load(stream)", "unsafe-deserialization"),
+    ("yaml.load(stream)", "yaml-unsafe"),
+    ("eval(payload)", "eval-exec"),
+    ("exec(code)", "eval-exec"),
+    ("os.popen(cmd)", "os-popen"),
+    ("os.chmod(path, 0o777)", "world-writable"),
 ])
 def test_dangerous_rules_fire(line, rule):
     assert _rules(_added(**{"a.py": line})) == [rule]
+
+
+@pytest.mark.parametrize("path,line", [
+    ("config.env", "PASSWORD=hunter2hunter2"),
+    ("config.json", '"password": "hunter2hunter2"'),
+    ("config.yaml", "api_key: hunter2hunter2"),
+])
+def test_credential_literal_fires_in_data_files(path, line):
+    assert "credential-literal" in _rules(_added(**{path: line}))
+
+
+@pytest.mark.parametrize("path,line", [
+    ("app.py", "obj.eval()"),
+    ("app.py", "yaml.load(f, Loader=yaml.SafeLoader)"),
+    ("app.py", "yaml.load(f, Loader=yaml.CSafeLoader)"),
+    ("app.py", "subprocess.run(cmd, shell=False)"),
+    ("app.py", "subprocess.run(cmd, shell=None)"),
+    ("app.py", "shell = Path(env.get(\"SHELL\", \"\")).name"),
+    ("app.py", "os.chmod(p, 0o644)"),
+    ("notes.md", "PASSWORD=hunter2hunter2"),
+])
+def test_new_rules_stay_silent_on_their_negative_twins(path, line):
+    assert _rules(_added(**{path: line})) == []
+
+
+@pytest.mark.parametrize("path,line", [
+    # Env-var *references* in this repo's own secure-tier config shape: the key
+    # names where the secret lives, it does not carry one.
+    ("config.yaml", "api_key_env: GLM_API_KEY"),
+    ("config.yaml", "token_env: OPENBAO_TOKEN"),
+    ("config.yaml", "inject_secret: ANTHROPIC_API_KEY"),
+    ("config.yaml", "secret_name: MO_RSI_IMPACT_SECRET"),
+    ("config.yaml", "token_key: CN_TOKEN"),
+    ("config.yaml", "OPENBAO_TOKEN: ${OPENBAO_TOKEN:?set OPENBAO_TOKEN}"),
+])
+def test_data_file_credential_form_ignores_env_var_references(path, line):
+    assert _rules(_added(**{path: line})) == []
+
+
+@pytest.mark.parametrize("path", [
+    ".env", ".env.local", ".env.production", "prod.env",
+])
+def test_dotenv_form_covers_env_variants(path):
+    assert _rules(_added(**{path: "PASSWORD=hunter2hunter2"})) == [
+        "credential-literal"
+    ]
+
+
+@pytest.mark.parametrize("line", [
+    "os.chmod(p, mode=0o777)",
+    "os.chmod(p, 0O777)",
+    "Path(p).chmod(0o7777)",
+])
+def test_world_writable_covers_keyword_and_upper_literals(line):
+    assert _rules(_added(**{"a.py": line})) == ["world-writable"]
+
+
+def test_yaml_unsafe_comment_mention_does_not_excuse():
+    """A comment naming SafeLoader is not the ``Loader=`` keyword."""
+    assert _rules(_added(**{"a.py": "yaml.load(f)  # TODO SafeLoader"})) == [
+        "yaml-unsafe"
+    ]
 
 
 @pytest.mark.parametrize("line", [
@@ -169,10 +238,50 @@ def test_no_text_leak():
 
 
 def test_allowance_marker_excuses_only_named_rule():
-    excused = _rules(_added(**{"a.py": f'x = "{AWS_KEY}"  # sec-allow: aws-access-key'}))
+    excused_line = f'x = "{AWS_KEY}"  # sec-allow: aws-access-key'
+    excused = _rules_with_base(
+        _added(**{"a.py": excused_line}), {"a.py": {excused_line}}
+    )
     assert excused == []
-    wrong = _rules(_added(**{"a.py": f'x = "{AWS_KEY}"  # sec-allow: github-token'}))
+    wrong_line = f'x = "{AWS_KEY}"  # sec-allow: github-token'
+    wrong = _rules_with_base(
+        _added(**{"a.py": wrong_line}), {"a.py": {wrong_line}}
+    )
     assert wrong == ["aws-access-key"]
+
+
+def test_marker_present_at_base_still_excuses():
+    line = "os.system(cmd)  # sec-allow: shell-exec"
+    assert ss.scan_added(
+        {"app.py": {1: line}}, base_lines={"app.py": {line}}
+    ) == []
+
+
+def test_scan_added_without_base_lines_fails_closed():
+    line = "os.system(cmd)  # sec-allow: shell-exec"
+    without_base = {f.rule for f in ss.scan_added({"app.py": {1: line}})}
+    empty_base = {
+        f.rule for f in ss.scan_added(
+            {"app.py": {1: line}}, base_lines={}
+        )
+    }
+    assert without_base == {"shell-exec", "self-waiver"}
+    assert empty_base == {"shell-exec", "self-waiver"}
+
+
+def test_added_marker_yields_the_finding_and_one_self_waiver():
+    findings = ss.scan_added(
+        {"app.py": {7: "os.system(cmd)  # sec-allow: shell-exec"}}
+    )
+    rules = [finding.rule for finding in findings]
+    assert "shell-exec" in rules
+    waivers = [finding for finding in findings if finding.rule == "self-waiver"]
+    assert len(waivers) == 1
+    assert waivers[0].path == "app.py"
+    assert waivers[0].line == 7
+    assert "sec-allow marker added by the change under review" in waivers[0].why
+    assert all(finding.text == "<redacted>" for finding in findings)
+    assert "os.system" not in repr(findings)
 
 
 def test_allowance_case_sensitive_and_multi():
@@ -299,6 +408,76 @@ def test_collect_added_ignores_repo_diff_drivers(tmp_path):
     )
 
 
+@requires_git
+def test_collect_added_with_base_exposes_base_lines_and_unscanned(tmp_path):
+    """The opt-in form carries base lines without changing the legacy arity."""
+    repo = _make_repo(tmp_path)
+    marker = "os.system(cmd)  # sec-allow: shell-exec"
+    (repo / "app.py").write_text("x = 1\n" + marker + "\n", encoding="utf-8")
+    _commit_all(repo, "marker at base")
+    (repo / "app.py").write_text(
+        "x = 1\n" + marker + "\n" + marker + "\n", encoding="utf-8"
+    )
+
+    added, unreadable, measured, base_lines, unscanned = ss.collect_added(
+        str(repo), "HEAD", with_base=True
+    )
+    assert measured is True
+    assert unreadable == []
+    assert unscanned == []
+    assert base_lines["app.py"] == {"x = 1", marker}
+    # The second copy of the marker existed at base, so it is a real allowance.
+    assert ss.scan_added(added, base_lines) == []
+
+
+@requires_git
+def test_sarif_declares_self_waiver_only_when_a_finding_uses_it(tmp_path, capsys):
+    """The driver rule table stays within ``RULES`` unless self-waiver fires."""
+    repo = _make_repo(tmp_path)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(repo, "base")
+    (repo / "app.py").write_text(
+        "x = 1\nos.system(cmd)  # sec-allow: shell-exec\n", encoding="utf-8"
+    )
+    out = tmp_path / "self-waiver.sarif"
+
+    assert ss.main(["--root", str(repo), "--sarif", str(out)]) == 1
+    capsys.readouterr()
+
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    declared = {rule["id"] for rule in doc["runs"][0]["tool"]["driver"]["rules"]}
+    assert "self-waiver" in declared
+    assert {r["ruleId"] for r in doc["runs"][0]["results"]} <= declared
+
+    # A clean diff declares no rule it cannot emit.
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "fine.py").write_text("y = 1\n", encoding="utf-8")
+    clean = tmp_path / "clean.sarif"
+    assert ss.main(["--root", str(repo), "--sarif", str(clean)]) == 0
+    capsys.readouterr()
+    doc = json.loads(clean.read_text(encoding="utf-8"))
+    declared = {rule["id"] for rule in doc["runs"][0]["tool"]["driver"]["rules"]}
+    assert declared <= {rule[0] for rule in ss.RULES}
+
+
+@requires_git
+def test_a_binary_path_is_reported_unscanned_and_not_scanned(tmp_path):
+    """A path git renders as NUL-bearing text is unscanned, never clean."""
+    repo = _make_repo(tmp_path)
+    (repo / ".gitattributes").write_text("*.bin binary\n", encoding="utf-8")
+    _commit_all(repo, "attributes")
+    (repo / "blob.bin").write_bytes(b"PK\x03\x04\x00\x00\x00\x00BINARYDATA")
+    assert _git(repo, "add", "blob.bin").returncode == 0
+
+    added, unreadable, measured, _base_lines, unscanned = ss.collect_added(
+        str(repo), "HEAD", with_base=True
+    )
+    assert measured is True
+    assert unreadable == []
+    assert unscanned == [{"path": "blob.bin", "reason": "binary"}]
+    assert "blob.bin" not in added
+
+
 # ---------------------------------------------------------------------------
 # recipes/code-fix/verifiers/security.py end to end
 # ---------------------------------------------------------------------------
@@ -344,6 +523,42 @@ def test_verifier_fails_on_seeded_credential(tmp_path):
     ]
     assert all(f["text"] == "<redacted>" for f in envelope["findings"])
     assert AWS_KEY not in proc.stdout
+
+
+@requires_git
+def test_verifier_fails_on_a_self_granted_marker(tmp_path):
+    """A marker added by the change under review excuses nothing."""
+    repo = _make_repo(tmp_path)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(repo, "base")
+    (repo / "app.py").write_text(
+        "x = 1\nos.system(cmd)  # sec-allow: shell-exec\n", encoding="utf-8"
+    )
+
+    proc = _run_verifier(repo, touched="app.py")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    envelope = json.loads(proc.stdout.strip())
+    rules = {finding["rule"] for finding in envelope["findings"]}
+    assert "shell-exec" in rules
+    assert "self-waiver" in rules
+    assert envelope["pass"] is False
+
+
+@requires_git
+def test_verifier_abstains_on_a_binary_path(tmp_path):
+    """A path the scan could not read is an abstention, never a pass."""
+    repo = _make_repo(tmp_path)
+    (repo / ".gitattributes").write_text("*.bin binary\n", encoding="utf-8")
+    _commit_all(repo, "attributes")
+    (repo / "blob.bin").write_bytes(b"PK\x03\x04\x00\x00\x00\x00BINARYDATA")
+    assert _git(repo, "add", "blob.bin").returncode == 0
+
+    proc = _run_verifier(repo, touched="blob.bin")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    envelope = json.loads(proc.stdout.strip())
+    assert envelope["verdict"] == "abstain", envelope
+    assert envelope["pass"] is False
+    assert "binary" in envelope["error_summary"]
 
 
 @requires_git
@@ -535,3 +750,43 @@ def test_verifier_discards_an_unresolvable_scoped_base(tmp_path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     envelope = json.loads(proc.stdout.strip())
     assert envelope["failed_checks"] == ["aws-access-key"], envelope
+
+
+# ── review fixes: multi-line shell kwarg, credential key gaps ───────────────
+
+
+def test_shell_kwarg_on_its_own_line_of_a_multiline_call():
+    """A multi-line call puts ``shell=<var>`` at the start of its own line."""
+    added = _added(**{"run.py": "subprocess.run(\n    cmd,\n    shell=use_shell,\n)"})
+    assert "shell-exec" in _rules(added)
+
+
+def test_shell_assignment_with_spaces_is_still_clean():
+    assert "shell-exec" not in _rules(_added(**{"run.py": "shell = Path(cmd)"}))
+
+
+def test_quoted_env_reference_in_json_is_not_a_literal():
+    added = _added(**{"cfg.json": '  "password": "${DB_PASSWORD}",'})
+    assert "credential-literal" not in _rules(added)
+
+
+def test_uppercase_yaml_key_is_a_credential():
+    assert "credential-literal" in _rules(_added(**{"cfg.yaml": "PASSWORD: hunter2hunter2"}))
+
+
+def test_single_line_json_object_member_is_a_credential():
+    added = _added(**{"cfg.json": '{"user": "a", "password": "hunter2hunter2"}'})
+    assert "credential-literal" in _rules(added)
+
+
+def test_api_key_env_naming_a_variable_stays_clean():
+    added = _added(**{"providers.yaml": "    api_key_env: GLM_API_KEY"})
+    assert "credential-literal" not in _rules(added)
+
+
+def test_eval_exec_definitions_are_not_calls():
+    """``def eval(...)`` defines a method; only a bare call is eval of data."""
+    assert "eval-exec" not in _rules(_added(**{"m.py": "    def eval(self, ctx):"}))
+    assert "eval-exec" not in _rules(_added(**{"m.py": "    async def exec(self):"}))
+    assert "eval-exec" not in _rules(_added(**{"m.py": "model.eval()"}))
+    assert "eval-exec" in _rules(_added(**{"m.py": "value = eval(expr)"}))
