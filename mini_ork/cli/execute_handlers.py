@@ -2914,10 +2914,16 @@ def _record_verifier_result(ctx: NodeDispatch, verdict: str) -> None:
                     file=sys.stderr,
                 )
 
+        # A deterministic script verifier (``verifier_ref``) was never scored
+        # by the run-level rubric: stamping the rubric's agreement on its row
+        # measures the judge, not the verifier. Only an LLM-judged verifier
+        # keeps the measured agreement; the rubric registration and persisted
+        # axes stay for both, so the verdict is still auditable.
+        judged = not (getattr(ctx, "verifier_ref", "") or "").strip()
         verifier_result_record(
             ctx.db, ctx.run_id, _verifier_result_name(ctx), verdict,
             rubric_id=rubric_id,
-            confidence=_confidence_from_axes(items, verdict),
+            confidence=_confidence_from_axes(items, verdict) if judged else None,
             scored_axes_json=scored_axes_json,
         )
     except Exception as exc:  # noqa: BLE001 — enrichment must never fail the node

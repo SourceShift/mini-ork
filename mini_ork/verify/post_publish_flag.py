@@ -59,9 +59,68 @@ def _failing_names(failing) -> list[str]:
     return sorted(names)
 
 
+def _contradicted(failing) -> bool:
+    """True when a failing record refutes the run's passes.
+
+    A verifier that abstained (``levels.ABSTAIN_RC``) could not run its tool,
+    so its non-pass says nothing about the code — never a contradiction. A row
+    without ``pass: False`` is not a failing record either.
+    """
+    from mini_ork.verify.levels import ABSTAIN_RC  # noqa: PLC0415
+
+    for row in failing or []:
+        if not isinstance(row, dict) or row.get("pass") is not False:
+            continue
+        try:
+            abstained = int(row.get("rc")) == ABSTAIN_RC
+        except (TypeError, ValueError):
+            abstained = False
+        if not abstained:
+            return True
+    return False
+
+
+def _label_contradicted_passes(conn, run_id, annotated_at) -> int:
+    """Label this run's still-unlabelled passes as false positives.
+
+    A pass recorded before a post-publish verify failed was contradicted by
+    that verify: the pass is the measurement that was wrong. The 0/0 guard
+    keeps ``mark`` idempotent — a repeat call never re-labels a row or clobbers
+    ``annotated_at`` — and any row already carrying ground truth is left alone.
+    The non-backing set is read at call time so ``MO_REWARD_NON_BACKING_VERIFIERS``
+    takes effect without a reimport: a hazard scanner's "found nothing" pass is
+    not contradicted by a failing test. Returns the number of rows updated.
+    """
+    from mini_ork.learning.reward_audit import _non_backing_verifiers  # noqa: PLC0415
+
+    sql = (
+        "UPDATE verifier_results SET is_false_positive = 1, "
+        "annotated_by = 'post_publish_flag', annotated_at = ? "
+        "WHERE run_id = ? AND verdict = 'pass' "
+        "AND is_false_positive = 0 AND is_false_negative = 0"
+    )
+    params: list[object] = [annotated_at, run_id]
+    non_backing = sorted(_non_backing_verifiers())
+    if non_backing:
+        sql += " AND verifier_name NOT IN (" + ",".join("?" for _ in non_backing) + ")"
+        params.extend(non_backing)
+    cur = conn.execute(sql, params)
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
 def mark(db, run_id, run_dir, verdict, *, trace_id: str = "",
-         failing=None, now=None) -> dict | None:
+         failing=None, now=None, results_run_id: str = "") -> dict | None:
     """Escalate a published run whose post-run verify failed. Never raises.
+
+    ``run_id`` is the task run that was published (the row to escalate).
+    ``results_run_id`` is the run whose ``verifier_results`` rows were written
+    by the same verify — the two differ when a task run's verification is
+    recorded under its own run id, so callers pass it explicitly; it defaults
+    to ``run_id``. When a non-abstaining failure contradicts the run's passes,
+    the still-unlabelled pass rows are annotated ``is_false_positive=1`` (the
+    first calibration labels); the count is returned in the record as
+    ``labelled``.
 
     Returns the record written to ``<run_dir>/FLAG_FILE`` (also the function's
     value when no run dir exists), or ``None`` when nothing was flagged.
@@ -107,6 +166,17 @@ def mark(db, run_id, run_dir, verdict, *, trace_id: str = "",
             except sqlite3.Error:
                 return None
 
+            # First calibration labels: a non-abstaining post-publish failure
+            # refutes the passes recorded for the same run. Best-effort on its
+            # own — a labelling error must never undo the escalation above.
+            labelled = 0
+            if _contradicted(failing):
+                try:
+                    labelled = _label_contradicted_passes(
+                        conn, results_run_id or run_id, flagged_at)
+                except Exception:
+                    labelled = 0
+
             feature = f"post-run verify failed after publish: {run_id}"
             inbox_id = None
             try:
@@ -150,6 +220,7 @@ def mark(db, run_id, run_dir, verdict, *, trace_id: str = "",
                 "failing": _failing_records(failing),
                 "inbox_id": inbox_id,
                 "flagged_at": flagged_at,
+                "labelled": labelled,
             }
 
             if run_dir and os.path.isdir(run_dir):

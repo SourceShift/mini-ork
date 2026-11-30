@@ -567,6 +567,7 @@ def _record_post_run(*, trace_id: str, verdict: str, artifact_path: str,
                     verdict,
                     trace_id=trace_id,
                     failing=[r for r in rows if r.get("pass") is False],
+                    results_run_id=context_env("MINI_ORK_RUN_ID", ""),
                 )
             except Exception:
                 pass

@@ -205,12 +205,13 @@ def test_verifier_that_never_runs_records_vacuous(tmp_path) -> None:
 
 
 def test_recorded_confidence_is_the_rubric_agreement_fraction(tmp_path, monkeypatch) -> None:
-    """The stored value is measured from the scored items, not defaulted.
+    """A ``verifier_ref`` node stores NULL confidence, not the rubric's.
 
-    Two profiles over the same real ``dispatch_node`` path: A (3 of 4 decisive
-    items agree with ``pass``) must store 0.75, B (1 of 4) must store 0.25.
-    Replaying A stores the same value again, so a constant, default or
-    back-filled number cannot pass.
+    A deterministic script verifier was never judged by the run-level rubric,
+    so stamping the rubric's agreement on its row would measure the judge, not
+    the verifier. The agreement writer still applies to a canonical (LLM
+    judged) verifier — ``test_calibration_labels_py`` pins both halves — so a
+    ``verifier_ref`` node must store NULL whatever the rubric items say.
     """
     db = _seed(tmp_path)
 
@@ -226,15 +227,9 @@ def test_recorded_confidence_is_the_rubric_agreement_fraction(tmp_path, monkeypa
 
     rows = _confidence_rows(db, "profile-run")
     assert [verdict for verdict, _ in rows] == ["pass", "pass", "pass"]
-    a1, a2, b = (confidence for _, confidence in rows)
-    assert a1 is not None and a2 is not None and b is not None, (
-        "a verifier run with a scored rubric must record a measured confidence")
-    for value in (a1, a2, b):
-        assert isinstance(value, float) and 0.0 <= value <= 1.0
-    assert a1 == 0.75  # A: 3 of 4 decisive items agree with pass
-    assert b == 0.25   # B: 1 of 4
-    assert a1 == a2    # same items -> same value
-    assert a1 != b     # different items -> different value
+    assert [confidence for _, confidence in rows] == [None, None, None], (
+        "a deterministic verifier_ref node must not carry the run-level "
+        "rubric confidence")
 
 
 def test_g8_exercised_copy_crosses_v1s_null_ratio(tmp_path, monkeypatch) -> None:
