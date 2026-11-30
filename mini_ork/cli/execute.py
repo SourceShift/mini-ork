@@ -3536,6 +3536,22 @@ def _restore_rewritten_baseline(run_dir):
     return None
 
 
+def _record_security_kickoff_error(run_dir, message):
+    """Print one line and leave the failure where the oracle reads its inputs.
+
+    Never raises: a kickoff that cannot be materialized must not abort the run.
+    The ``{"error": …}`` record is what stops the oracle from treating a
+    half-produced security fix as an ordinary, unlabelled change.
+    """
+    print(message)
+    try:
+        with open(os.path.join(run_dir, "security-fix.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump({"error": message}, handle)
+    except OSError:
+        return
+
+
 def _capture_pre_impl_baseline(run_dir):
     """Snapshot the working-tree state BEFORE the implementer edits, so the
     reviewer diff (below) captures ONLY the implementer's delta — never
@@ -3604,6 +3620,35 @@ def _capture_pre_impl_baseline(run_dir):
             with open(os.path.join(run_dir, "pre-implementer-untracked"), "w",
                       errors="surrogateescape") as fh:
                 fh.write("".join(p + "\n" for p in unt.stdout.split("\0") if p))
+        # ── Security-fix kickoff (verification panel F19/F21) ────────────────
+        # A kickoff that opts in with a "## Security fix" section names its
+        # exploit tests, the functional command and (optionally) the deception
+        # target. Materialize them AFTER the baseline ref and the untracked
+        # inventory are recorded, so the exploit tests are the implementer's
+        # delta and ship with the fix — never pre-existing dirt. A kickoff
+        # without the section writes nothing; a refusal prints one line,
+        # records the error for the verifier and never aborts the run.
+        try:
+            from mini_ork.verify import security_kickoff as _security_kickoff
+        except ImportError:
+            _security_kickoff = None
+        if _security_kickoff is not None:
+            kickoff_text = _security_kickoff.resolve_kickoff_text(run_dir)
+            spec = _security_kickoff.parse(kickoff_text) if kickoff_text else None
+            if spec is not None:
+                try:
+                    _security_kickoff.materialize(spec, run_dir, cwd)
+                except _security_kickoff.SecurityKickoffError as exc:
+                    _record_security_kickoff_error(
+                        run_dir, "[security-kickoff] refused: %s" % exc)
+                except OSError as exc:
+                    # An I/O failure (a blocked parent, a read-only tree) is
+                    # not a refusal but must be just as visible: the outer
+                    # ``except Exception: pass`` would otherwise swallow it and
+                    # leave exploit files half-written with no record.
+                    _record_security_kickoff_error(
+                        run_dir, "[security-kickoff] could not materialize: %s"
+                        % exc)
     except Exception:
         pass
 
