@@ -367,6 +367,140 @@ def test_audit_limit_kwarg(tmp_path):
     assert out["lanes"]["opus"]["n"] == 10
 
 
+# ── (3a) window: limit counts usable pairs, not newest rows ─────────────────
+
+
+def test_audit_starved_window_reports_older_usable_pairs(tmp_path):
+    """Done When 1/2: 200 newer unusable rows must not starve the window."""
+    db = _history_db(tmp_path, name="starved.db")
+    rows = [("claude-opus-4", "approve", [("pass", 0)])] * 40
+    # The 200 newest traces are not reviewer rows (NULL / 'skipped'). They are
+    # filtered out in SQL, so they are neither read nor counted.
+    rows += [
+        ("claude-opus-4", None if i % 2 == 0 else "skipped", [("pass", 0)])
+        for i in range(200)
+    ]
+    _populate(db, rows)
+
+    out = judge_validity.audit(db)
+    assert out["rows"] == 40
+    assert out["lanes"]["opus"]["n"] == 40
+    assert out["lanes"]["opus"]["measured"] is True
+    assert out["admit"] is True
+    # The 200 unusable rows never become candidates, so only 40 are read.
+    assert out["scanned"] == 40
+    assert out["skipped_no_verdict"] == 0
+    assert out["skipped_no_evidence"] == 0
+
+
+def test_audit_counters_report_the_candidates_read(tmp_path):
+    """Done When 2: the counters are exactly the fixture-implied counts."""
+    db = _history_db(tmp_path, name="counters.db")
+    rows = [("claude-opus-4", "approve", [("pass", 0)])] * 4   # usable pairs
+    rows += [("claude-opus-4", "approve", [])] * 3             # read, no evidence
+    rows += [("claude-opus-4", "", [("pass", 0)])]             # excluded by SQL
+    rows += [("claude-opus-4", "skipped", [("pass", 0)])]      # excluded by SQL
+    _populate(db, rows)
+
+    out = judge_validity.audit(db)
+    assert out["rows"] == 4
+    assert out["scanned"] == 7
+    assert out["skipped_no_evidence"] == 3
+    assert out["skipped_no_verdict"] == 0
+    assert out["lanes"]["opus"]["n"] == 4
+
+
+def test_audit_scan_bound_holds_on_a_huge_unusable_table(tmp_path):
+    """Done When 3: 10,000 candidates + limit=200 reads at most 5,000 rows."""
+    db = _history_db(tmp_path, name="huge.db")
+    _populate(db, [("claude-opus-4", "approve", [])] * 10_000)
+
+    out = judge_validity.audit(db, limit=200)
+    assert out["scanned"] == max(10 * 200, 5000) == 5000
+    assert out["skipped_no_evidence"] == 5000
+    assert out["skipped_no_verdict"] == 0
+    assert out["rows"] == 0
+    assert out["lanes"] == {}
+    # A starved window is visible through the counters, not an "empty" dict.
+    assert out["admit"] is True
+
+
+def test_audit_sql_prefilter_mirrors_judge_side_normalization(tmp_path):
+    """The SQL predicate trims/lowercases exactly like ``_judge_side``."""
+    db = _history_db(tmp_path, name="tokens.db")
+    _populate(db, [
+        ("claude-opus-4", "Approve ", [("pass", 0)]),
+        ("claude-opus-4", " APPROVED", [("fail", 0)]),
+        ("claude-opus-4", "OK", [("pass", 0)]),
+        ("claude-opus-4", "Reject", [("fail", 0)]),
+        ("claude-opus-4", " Needs_Revision ", [("fail", 0)]),
+    ])
+    out = judge_validity.audit(db)
+    assert out["rows"] == 5
+    assert out["scanned"] == 5
+    assert out["skipped_no_verdict"] == 0
+    assert out["lanes"]["opus"]["n"] == 5
+
+
+def test_audit_sql_prefilter_trims_tabs_and_line_breaks(tmp_path):
+    """SQLite's one-argument trim() strips spaces only; ``str.strip()`` also
+    strips tabs and line breaks. A verdict padded with them must still reach
+    the Python stage instead of being dropped by the SQL prefilter."""
+    db = _history_db(tmp_path, name="whitespace.db")
+    _populate(db, [
+        ("claude-opus-4", "approve\n", [("pass", 0)]),
+        ("claude-opus-4", "\treject", [("fail", 0)]),
+        ("claude-opus-4", "\r\nOK\r\n", [("pass", 0)]),
+        ("claude-opus-4", "\x0bpass\x0c", [("pass", 0)]),
+    ])
+    out = judge_validity.audit(db)
+    assert out["rows"] == 4
+    assert out["scanned"] == 4
+    assert out["skipped_no_verdict"] == 0
+
+
+def test_audit_paging_survives_an_insert_between_pages(tmp_path, monkeypatch):
+    """A trace written while the audit pages must not shift the window.
+
+    OFFSET paging re-reads the previous page's last row when a newer usable
+    trace lands mid-scan; the keyset cursor resumes strictly after the last row
+    read, so every older pair is counted exactly once."""
+    db = _history_db(tmp_path, name="paging.db")
+    _populate(db, [("claude-opus-4", "approve", [("pass", 0)])] * 9)
+    monkeypatch.setattr(judge_validity, "_SCAN_PAGE", 3)
+
+    real_execution_side = judge_validity._execution_side
+    seen: list[str] = []
+    inserted = {"done": False}
+
+    def execution_side_with_a_concurrent_writer(con, run_id):
+        seen.append(run_id)
+        if not inserted["done"]:
+            inserted["done"] = True
+            writer = sqlite3.connect(db)
+            writer.execute(
+                "INSERT INTO execution_traces (trace_id, run_id, reviewer_verdict,"
+                " agent_version_id, created_at) VALUES (?,?,?,?,?)",
+                ("trace-late", "run-late", "approve", "claude-opus-4", 10_000),
+            )
+            writer.execute(
+                "INSERT INTO verifier_results (result_id, run_id, verdict,"
+                " is_false_positive, created_at) VALUES (?,?,?,?,?)",
+                ("vr-late", "run-late", "pass", 0, 10_000),
+            )
+            writer.commit()
+            writer.close()
+        return real_execution_side(con, run_id)
+
+    monkeypatch.setattr(
+        judge_validity, "_execution_side", execution_side_with_a_concurrent_writer
+    )
+    out = judge_validity.audit(db)
+    assert len(seen) == len(set(seen)), f"a row was read twice: {seen}"
+    assert sorted(seen) == [f"run-{i:05d}" for i in range(9)]
+    assert out["rows"] == 9
+
+
 def test_audit_missing_tables_is_no_history(tmp_path):
     empty_db = str(tmp_path / "empty.db")
     con = sqlite3.connect(empty_db)
@@ -375,6 +509,7 @@ def test_audit_missing_tables_is_no_history(tmp_path):
     con.close()
     assert judge_validity.audit(empty_db) == {
         "rows": 0, "lanes": {}, "admit": True, "reason": "no history",
+        "scanned": 0, "skipped_no_verdict": 0, "skipped_no_evidence": 0,
     }
 
     only_traces = str(tmp_path / "only_traces.db")
@@ -388,6 +523,7 @@ def test_audit_missing_tables_is_no_history(tmp_path):
     con.close()
     assert judge_validity.audit(only_traces) == {
         "rows": 0, "lanes": {}, "admit": True, "reason": "no history",
+        "scanned": 0, "skipped_no_verdict": 0, "skipped_no_evidence": 0,
     }
 
 

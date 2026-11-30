@@ -34,7 +34,12 @@ Env knobs (read at call time, never cached at import):
                               ``shadow`` is what makes that measurement part of
                               every promotion result instead of a number an
                               operator had to already know to ask for.
-  ``MO_JUDGE_VALIDITY_ROWS``  history rows to audit (default 200).
+  ``MO_JUDGE_VALIDITY_ROWS``  usable judge/execution *pairs* to audit
+                              (default 200). The audit filters
+                              ``execution_traces`` in SQL and pages
+                              newest-first until that many pairs are
+                              collected, so unusable-but-newer rows cannot
+                              starve the window.
   ``MO_JUDGE_VALIDITY_MIN``   agreement floor; values below 0.80 clamp up.
 
 Public surface is stdlib-only at import time (json/math/os/sqlite3/tempfile/
@@ -53,6 +58,13 @@ import time
 DEFAULT_MIN_AGREEMENT = 0.80
 DEFAULT_MIN_OVERLAP = 30
 DEFAULT_ROWS = 200
+
+# Rows fetched per SQL page while scanning for usable pairs.
+_SCAN_PAGE = 500
+# Floor on the candidate-row scan bound: ``max(10 * limit, _MIN_SCAN)``.
+_MIN_SCAN = 5000
+# The ASCII whitespace ``str.strip()`` removes, as a SQLite trim() character set.
+_SQL_WHITESPACE = "' ' || char(9) || char(10) || char(11) || char(12) || char(13)"
 
 _APPROVE_TOKENS = frozenset(
     {"approve", "approved", "pass", "success", "ok"}
@@ -115,7 +127,13 @@ def enabled() -> bool:
 
 
 def rows_limit() -> int:
-    """History rows to audit (``MO_JUDGE_VALIDITY_ROWS``, default 200)."""
+    """Usable judge/execution pairs to audit (``MO_JUDGE_VALIDITY_ROWS``).
+
+    Default 200. ``limit`` counts *pairs* the audit could actually measure, not
+    raw ``execution_traces`` rows: the audit filters unusable verdicts in SQL
+    and pages newest-first, so a burst of non-reviewer traces cannot starve the
+    window and report "no history" while older usable pairs exist.
+    """
     raw = os.environ.get("MO_JUDGE_VALIDITY_ROWS")
     try:
         value = int(raw) if raw is not None and str(raw).strip() else DEFAULT_ROWS
@@ -281,8 +299,52 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
     return False
 
 
-def _no_history() -> dict:
-    return {"rows": 0, "lanes": {}, "admit": True, "reason": "no history"}
+def _usable_verdict_sql() -> tuple[str, tuple[str, ...]]:
+    """SQL predicate + params mirroring :func:`_judge_side` normalization.
+
+    The prefilter is deliberately the same token set and the same
+    lower-and-trim normalization as the Python stage, so it can only
+    *narrow* the scan, never decide a pair on its own: every candidate it
+    returns is re-checked by :func:`_judge_side`, and if the two ever drift the
+    difference shows up in ``skipped_no_verdict`` instead of vanishing.
+
+    SQLite's one-argument ``trim()`` strips spaces only, while ``str.strip()``
+    also strips tabs and line breaks, so a verdict stored as ``"approve\\n"``
+    would pass Python and never reach it. The SQL side therefore trims the same
+    ASCII whitespace set explicitly.
+    """
+    tokens = tuple(sorted(_APPROVE_TOKENS | _REJECT_TOKENS))
+    placeholders = ", ".join("?" for _ in tokens)
+    predicate = (
+        "reviewer_verdict IS NOT NULL "
+        f"AND lower(trim(reviewer_verdict, {_SQL_WHITESPACE})) IN ({placeholders}) "
+        f"AND run_id IS NOT NULL AND trim(run_id, {_SQL_WHITESPACE}) != ''"
+    )
+    return predicate, tokens
+
+
+def _no_history(
+    *,
+    scanned: int = 0,
+    skipped_no_verdict: int = 0,
+    skipped_no_evidence: int = 0,
+) -> dict:
+    """Result for "no measured lane", carrying the scan counters.
+
+    The counters are what distinguish an empty history from a *starved
+    window* — a scan that read candidates and found none usable. A starved
+    window passes the real counts here so it is visible instead of looking
+    like a fresh DB.
+    """
+    return {
+        "rows": 0,
+        "lanes": {},
+        "admit": True,
+        "reason": "no history",
+        "scanned": scanned,
+        "skipped_no_verdict": skipped_no_verdict,
+        "skipped_no_evidence": skipped_no_evidence,
+    }
 
 
 def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
@@ -291,6 +353,16 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
     Judge rows come from ``execution_traces.reviewer_verdict``; the execution
     side comes from ``verifier_results`` for the same ``run_id``. Unknown
     verdicts and runs with no verifier rows are skipped, never guessed.
+
+    ``limit`` counts usable *pairs*, not raw rows. Cheap verdict filtering is
+    pushed into SQL and the filtered rows are paged newest-first
+    (``created_at DESC, rowid DESC``) until ``limit`` pairs are collected, the
+    table is exhausted, or ``max(10 * limit, 5000)`` candidate rows have been
+    read — so a wall of non-reviewer traces cannot starve the window, and a
+    huge table cannot make a promotion slow. The result reports ``scanned``
+    (candidates actually read), ``skipped_no_verdict`` (candidates the Python
+    stage dropped — the SQL/Python drift alarm) and ``skipped_no_evidence``
+    (candidates whose run has no ``verifier_results``). The audit never writes.
     """
     try:
         limit = int(limit)
@@ -311,31 +383,75 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
         if not {"execution_traces", "verifier_results"} <= present:
             return _no_history()
 
-        traces = con.execute(
-            "SELECT run_id, reviewer_verdict, agent_version_id "
+        predicate, tokens = _usable_verdict_sql()
+        # Keyset pagination on (created_at, rowid): each page resumes strictly
+        # after the last row read, so a trace inserted or pruned between pages
+        # cannot shift the window and skip or repeat a row the way OFFSET does.
+        # ifnull(created_at, -1) keeps NULL timestamps last in DESC order (as
+        # plain ORDER BY does) while staying comparable in the cursor.
+        select_sql = (
+            "SELECT run_id, reviewer_verdict, agent_version_id, "
+            "ifnull(created_at, -1), rowid "
             "FROM execution_traces "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+            f"WHERE {predicate} "
+            "{cursor}"
+            "ORDER BY ifnull(created_at, -1) DESC, rowid DESC "
+            "LIMIT ?"
+        )
+        first_page = select_sql.format(cursor="")
+        next_page = select_sql.format(
+            cursor="AND (ifnull(created_at, -1) < ? "
+                   "OR (ifnull(created_at, -1) = ? AND rowid < ?)) "
+        )
+        max_scan = max(10 * limit, _MIN_SCAN)
 
         by_lane: dict[str, list[tuple[bool, bool]]] = {}
         rows = 0
-        for run_id, verdict, agent_version_id in traces:
-            judge_approve = _judge_side(verdict)
-            if judge_approve is None:
-                continue  # NULL/empty/unknown verdict -> skip the row
-            execution_pass = _execution_side(con, run_id)
-            if execution_pass is None:
-                continue  # no verifier evidence -> unmeasured, skip the row
-            by_lane.setdefault(
-                _lane_family(agent_version_id), []
-            ).append((judge_approve, execution_pass))
-            rows += 1
+        scanned = 0
+        skipped_no_verdict = 0
+        skipped_no_evidence = 0
+        cursor: tuple | None = None
+        exhausted = False
+        while scanned < max_scan and rows < limit and not exhausted:
+            fetch = min(_SCAN_PAGE, max_scan - scanned)
+            if cursor is None:
+                page = con.execute(first_page, (*tokens, fetch)).fetchall()
+            else:
+                last_created, last_rowid = cursor
+                page = con.execute(
+                    next_page,
+                    (*tokens, last_created, last_created, last_rowid, fetch),
+                ).fetchall()
+            if not page:
+                break
+            cursor = (page[-1][3], page[-1][4])
+            if len(page) < fetch:
+                exhausted = True  # no filtered rows beyond this page
+            for run_id, verdict, agent_version_id, *_cursor_cols in page:
+                scanned += 1
+                judge_approve = _judge_side(verdict)
+                if judge_approve is None:
+                    skipped_no_verdict += 1  # SQL/Python drift alarm
+                    continue
+                execution_pass = _execution_side(con, run_id)
+                if execution_pass is None:
+                    skipped_no_evidence += 1
+                    continue
+                by_lane.setdefault(
+                    _lane_family(agent_version_id), []
+                ).append((judge_approve, execution_pass))
+                rows += 1
+                if rows >= limit:
+                    break
     finally:
         con.close()
 
     if not by_lane:
-        return _no_history()
+        return _no_history(
+            scanned=scanned,
+            skipped_no_verdict=skipped_no_verdict,
+            skipped_no_evidence=skipped_no_evidence,
+        )
 
     lanes: dict[str, dict] = {}
     for lane_name in sorted(by_lane):
@@ -393,6 +509,9 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
         "admit": admit,
         "reason": reason,
         "audited_at": int(time.time()),
+        "scanned": scanned,
+        "skipped_no_verdict": skipped_no_verdict,
+        "skipped_no_evidence": skipped_no_evidence,
     }
 
 
