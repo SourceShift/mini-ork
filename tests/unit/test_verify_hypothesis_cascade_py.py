@@ -383,6 +383,37 @@ def test_confirm_env_cwd_and_captured_output(tmp_path, capsys):
     assert "PROBE-STDOUT-NOISE" not in capsys.readouterr().out
 
 
+def test_confirm_scrubs_credentials_and_state_from_probe_env(
+        tmp_path, monkeypatch):
+    """A probe is implementer-authored code: it must not see the operator's
+    provider keys, the hidden-check secret or mini-ork's live state pointer,
+    while harmless knobs and the hypothesis pointers still reach it."""
+    dump = tmp_path / "scrubbed-env.json"
+    probe = tmp_path / "scrubbed_probe.py"
+    probe.write_text(
+        "import json, os, pathlib, sys\n"
+        "pathlib.Path(%r).write_text(\n"
+        "    json.dumps(sorted(os.environ)), encoding='utf-8')\n"
+        "sys.exit(0)\n" % (str(dump),),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MO_HIDDEN_CHECK_SECRET", "hidden-check-secret")
+    monkeypatch.setenv("GLM_API_KEY", "glm-api-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-api-key")
+    monkeypatch.setenv("MINI_ORK_DB", str(tmp_path / "operator-state.db"))
+    monkeypatch.setenv("MO_SOME_KNOB", "1")
+    hypothesis = _hyp("eval-exec", "app/x.py", 3)
+    outcome, reason = hc.confirm(hypothesis, str(probe), str(tmp_path))
+    assert outcome == hc.CLEARED, reason
+    keys = set(json.loads(dump.read_text(encoding="utf-8")))
+    for leaked in ("MO_HIDDEN_CHECK_SECRET", "GLM_API_KEY",
+                   "ANTHROPIC_API_KEY", "MINI_ORK_DB"):
+        assert leaked not in keys, "%s reached the probe" % leaked
+    assert "MO_SOME_KNOB" in keys
+    assert {"MO_HYPOTHESIS_PATH", "MO_HYPOTHESIS_LINE",
+            "MO_HYPOTHESIS_RULE"} <= keys
+
+
 # ------------------------------------------------------------------- evaluate
 
 def test_evaluate_vacuous_when_nothing_dangerous(tmp_path):

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Sequence
 
 from mini_ork.verify import security_scan
+from mini_ork.verify.test_env import scrubbed_test_env
 
 CONFIRMED = "confirmed"
 CLEARED = "cleared"
@@ -286,7 +287,10 @@ def confirm(
     if not present:
         return ABSTAINED, "probe could not be executed: no such probe file"
 
-    env = dict(os.environ)
+    # A probe is implementer-authored code. Hand it the scrubbed environment so
+    # no provider credential or mini-ork state pointer reaches it; the
+    # hypothesis pointers below are ours to add and are not credentials.
+    env = scrubbed_test_env()
     env["MO_HYPOTHESIS_PATH"] = hypothesis.path
     env["MO_HYPOTHESIS_LINE"] = str(hypothesis.line)
     env["MO_HYPOTHESIS_RULE"] = hypothesis.rule
