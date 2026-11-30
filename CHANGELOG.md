@@ -9,6 +9,194 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
+Headline: **mini-ork becomes callable, shareable and auditable.** Other agent platforms can now
+call a recipe over A2A — start, stream, push, continue — and a recipe can call another agent the
+same way. A served instance has team mode with roles on scoped, expiring API keys, packs of
+recipes/verifiers/skills install as plugins, and it deploys as an image, a Compose stack or a Helm
+chart. A finished run can be shared as a redacted public bundle. Evidence got harder to fake: a
+tamper-evident verdict ledger, a hash-chained audit log, a paired exploit/functional oracle, mutant
+kill scoring, a tiered hypothesis cascade, provenance and canary scans, and producers for the
+instruments that had none. A self-audit panel also closed eleven silent-green holes, including the
+rule that a vacuous check is not a pass.
+
+### Added
+
+- **A2A endpoint** — other agent platforms call mini-ork recipes over the A2A protocol:
+  `SendMessage`, `SendStreamingMessage`, `SubscribeToTask`, push-notification webhooks, and
+  continuation of an input-required task on the same task id. A recipe can also declare a
+  `type: a2a` workflow node to call an external agent, with declared outputs and `{kickoff}`
+  resolution. The Agent Card advertises mini-ork's own version. (32f7d7ef, 7012d35a, 59964634,
+  4bb60cc1, 5e3641e9)
+- **Team mode for `mini-ork serve`**: roles attached to API keys, RBAC middleware and an audit log;
+  scoped, expiring and revocable API keys with a `mini-ork apikeys` CLI. (cfbc3b95, 438d44f7)
+- **Deployment**: a server image, Docker Compose stacks for the simple and secure tiers, and a Helm
+  chart for `mini-ork serve`. (d93a1272)
+- **Plugins**: `mini-ork plugin` installs, verifies and removes packs of recipes, verifiers and
+  skills; packs may not contain symlinks and install atomically. (b9bf0938, d93a1272)
+- **Recipe versions** — list, diff and roll back; drafts are distinct from published versions.
+  (af039a2e)
+- **`mini-ork recipes new`** turns a described workflow into a graded recipe draft; **`mini-ork
+  recipes check`** fails when a reference does not resolve or a workflow does not compile.
+  (53c2251a, e0abd115)
+- **`mini-ork eval-report`** — a release-readiness report per recipe. (6ae5a679)
+- **`mini-ork publish`** — share a finished run as a redacted public bundle, with the DAG, verdict,
+  agents and (optionally) transcripts; a withheld publish now explains itself in prose. (cd02d25a,
+  ffa5d8e1)
+- **MCP integration**: an OpenAPI bridge exposes described REST operations as MCP tools,
+  `mini-ork mcp test` tries a tool before it is granted, and Dify and RAGFlow knowledge bases are
+  available as retrieval tools. (d2c3a512, fe1bb16d)
+- **Tool-definition poisoning guard** for MCP servers and A2A agent cards, scanning every string in
+  a definition plus a live `tools/list` scan at run time; the size cap blocks. (0c3e3eeb, 877fe874)
+- **SARIF 2.1.0 output** for `fallbacks` and `security-scan`, plus a GitHub Action. (cc046648)
+- **Tamper-evident verdict ledger** — proof references, verdict vs admission, and a hash chain;
+  signed certificate seals and a hash-chained `audit_log` writer. (6ab8f7fa, 914559e1)
+- **Verification stack**: a paired exploit-and-functional oracle for security fixes; code-fix gates
+  scored by mutant kill rate; a tiered hypothesis cascade where only an executed probe confirms a
+  finding; untrusted-content provenance and canary scans; secret-candidate promotion that measures
+  its silences; offline dependency and deterministic security gates for `code-fix`; and Rust and
+  Python coverage in the recursive-validate-impl tiers. (51b4ece1, ac6f2c00, 38cb3e28, 122cb764,
+  0310dbd6, f59cb317, 2956511d, 1a0bb422)
+- **Instruments ⑤ and ⑩ get producers**, plus producers for oracle integrity and verifier mutation
+  with judge validity measured in shadow, and one wiring registry for where each instrument runs.
+  (748fe2cf, 4e0ad522, 24e5bb8c, b54e8b32)
+- **Spec-driven delivery**: a held-out probe split (`gates/acceptance-probes.json`), an authorship
+  separation gate requiring distinct model families for probe author and implementer,
+  `mini-ork specs ratify`, and a park after `contract_compiler` for operator ratification.
+  (4c347c84, 68190111, 564cf8d1, e9bb6f0a)
+- **Operator surfaces**: one `inbox` attention surface; `mini-ork why <run> <node>` joins the four
+  provenance stores; `doctor` gives a verdict and one `Next:` line; `board` preflights a kickoff
+  before spending a run; a per-run cost ceiling that parks instead of failing; `recover
+  --take-lease`; parked nodes in `--status`; `reap --run`; the runs table names the node each
+  attempt is on. (3e05a64f, 87eb3fe9, 29b8aeff, 27c7e401, fc1323b2, fe32deca, c72812bb, 5075b919,
+  88520602)
+- **IDE**: a thin-client VS Code extension (backend supervisor, dashboard, run steering) and a
+  Dispatch Console that renders the engine's page spec; a finished run says how it landed, a run's
+  declared scope is visible, certify submits when the page carries a claim, and a run's
+  orchestrator is its thread. (d4c15279, eff6c4ea, d62b8b81, e9bcbf63, d57ef7e7, 32882a66)
+- **Learning**: per-lesson node outcomes measured and lessons reranked on a measured effect; a
+  deterministic holdout slice of every lesson block; post-run learning deferred off the critical
+  path (`settle`); a revise round continues the lane's conversation. (d3546258, b812c86f,
+  22c19bd7, f4d421e0)
+- **Workflow**: a `subgraph` node runs one recipe as a node of another; `procedure` is the
+  lightweight path for a fixed step-by-step task; a node's declared `timeout_minutes` is honored;
+  a run can edit a checkout only it can write. (df340a67, 2e74aa60, 8067803d, 26b4850c)
+- **More sandbox and node providers**: BoxLite micro-VMs, the AIO workspace backend, boxd and tenki
+  nodes with an `--edge-tls` bind seam, OpenSandbox, and an experimental veFaaS provider — all
+  behind the one node-agent protocol. (c7fd3a8b, ca09ad1c, fc52627c, 3d41a481, 4a57e849)
+- **Postgres**: a `RunHistory` read port with SQLite and Postgres adapters and `mini-ork
+  db-parity`, a one-way `db-mirror` of run state, and a memory-backend seam with ContextNest
+  primary and SQLite fallback. (8355c530, 5da0dd51, 9fa776ee)
+- **Memory and context**: the injection ledger names each item's kind; the serving lane is
+  recorded on every `llm_calls` row; routing persists the code region it decided on; a delegation
+  records who asked, where its row lives, and its artifact; a harness card records which harness
+  at which release served a run, with lane conformance probes. (83842e62, a19f1448, 046948c8,
+  0708eb0f, 496345a6, e5c107fb)
+- **Intake**: a mandate accompanies every arrival, with an admission gate that revalidates and says
+  no; a revoked mandate stops the run. (0d6979de, 9a3ffc42)
+- **Research and recipes**: an `agent-security-futures` recipe (a 2,000-paper 2026 sweep into a
+  trend, forecast and preparation briefing), `security-technique-review` with its ranked 2026
+  report, and `repo-practices-benchmark` with four lenses behind one citation gate.
+  (2bb04f2c, 599b5b41, 7d191eb9)
+- **Contribution and audit**: a verified fix run opens its own pull request and mini-ork opens the
+  outbound PR or issue; the audit skips findings the target repo already reported. (9295bc2b,
+  65c3bd01, 1f02c61a)
+- **Recursion and safety**: the regression guard covers `retries` repairs and survives `recover`,
+  and the repair loop stops when a node that passed earlier fails again. (66658fe1, 0ef4fcb8)
+- **Promotion**: an anytime-valid promotion certificate (test-by-betting e-value) with a per-class
+  alpha ledger, opt-in; a certificate refuses before spending and says how far away the bar is.
+  (56c6dacf, 4dbf8dbd, 79c24ff7)
+- **Liveness**: a diversity / pass@k collapse floor trips the breaker once per breach (shadow, with
+  a `task_class` latch); panel health can defer while the harness keeps its own control.
+  (10b73fd6, a5001821)
+
+### Changed
+
+- **A vacuous check is not a pass.** An instrument that could not run, or ran without producing
+  evidence, is recorded as vacuous/unverified and can never back a reward or prove a level.
+  (8ec15d6f, 4c527faf, 4920a6bc)
+- **Abstention lives in the envelope, not the exit code.** A shell-out verifier abstains when its
+  tool never launched, the node-level `pass: true` wins the unverified branch, and a check that did
+  not run no longer reads as one that passed. (fdb98650, 04980796, d507ea7c, e462feb4)
+- **The run verdict is write-once per execution**, not per run directory, so a resumed run cannot
+  overwrite the verdict of the execution that produced it. (ef0caba3)
+- **Coverage is reported, never assumed**: each gate reports the coverage it actually had, and
+  docs stop claiming every abstainer exits 0 or every instrument runs by default.
+  (5f99b938, 96a421f8, fe950c0a)
+- **Passed verifiers can be re-run without forcing downstream re-runs** (recovery option B).
+  (a978b2ff)
+- **Merge and CI**: pushes are keyed on the commit rather than the ref so a later push cannot kill
+  a run's verdict; each shard runs on every core; nested unit tests no shard collected now run;
+  the pre-push hook's children cannot write to the pushing repo; a worktree merge pushes with the
+  engine's home. (01f206a3, fdf95513, 275b9ff8, 619f4cf5, dd09aadf, 82c5fda9)
+- **Reflection** shrinks its batch on a deadline hit instead of wedging the window, and grows it
+  back only after a pass with room to spare. (0455b028, 584aac23)
+- **Lessons are reranked on measured effect**, from the arm rather than the population gap, and
+  carry a deterministic holdout slice. (189, b812c86f)
+- **`task_class:` inline in `workflow.yaml`** is a valid spelling; a `partition_key` is refused
+  rather than silently dropped. (c9513650, 6b418723)
+
+### Fixed
+
+- **Eleven silent-green holes** found by the self-audit panel: an empty recovery closure, a publish
+  refusal that returned 0 without marking the run, abstract-only research extraction, verifier
+  self-reports, and others; plus the review-495 follow-ups and the node-level `pass: true` branch.
+  (4920a6bc, 2f311fa8, 0c66b583, d507ea7c)
+- **Verification**: a filename no longer hides a file, a mutant-audit kill is attributable,
+  a refutation outranks an abstention, a re-run verifier gets the node-input boundary the run
+  wrote, spec-tests pytest the target tree rather than the engine, and the path coordinates match
+  the root a gate is given. (7b62f2a7, 194de467, 9a8a21ae, ce223c3b, d0690571, 61bac3f4)
+- **Certify and oracle**: a defective test is not evidence against a patch; unmeasured evidence
+  can withhold but never convict; `mr_pass_rate` is paired with its denominator; the oracle refuses
+  execution evidence that contradicts its own pass. (c259100a, d865d714, 957e6a24, 5e0f3bda)
+- **Remote providers**: boxd/tenki connection config is environment-only, tenki's `Sandbox.info`
+  is a property, `get_sandbox` drops `org=`, optional provider secrets fail closed, and veFaaS
+  reaps only its own instances. (e8750ab2, ef186899, 8d2e9151, a3f7fd48)
+- **Packs and plugins**: atomic install, no writes through symlinks, markdown code is scanned, and
+  git errors are clean. (d93e6bbc, ed6dcd48, b6236b56)
+- **Cost and recovery**: a parked run outlives the ceiling and resume answers both holds; a corrupt
+  run profile refuses instead of reading as unlimited; the printed resume command actually resumes;
+  the pause meter follows the ledger, not one lane's sidecar; a contradicted resume row is
+  terminal; a superseded attempt's verdict is rotated before dispatch.
+  (287e9dbe, f023005a, e0a02954, c4000e81, e60633dc)
+- **Dispatch and lanes**: provider failures are classified by reported status before text;
+  direct-HTTP lanes refuse skill/MCP/agent-doc grants; run-scoped lane pins survive the personal
+  overlay merge; a losing skill-materialization race is not a node failure.
+  (946f37cb, bcac2fae, bd6c2324, 5c6d8f42)
+- **Run lifecycle**: `--force` alone clears the needs-change gate too; a sentinel's waiting node is
+  validated; approving a parked node resumes at that node; `--recover` refuses to re-run a
+  contributor; the effect record has two states, not presence.
+  (d80dff3f, 58f2d119, 1317e87f, da92c6d6, 4464d591)
+- **Reflection and learning**: the contradiction backfill is a one-shot sweep; the reflector
+  timeout respects an armed `--deadline`; `learning` lesson effects are sized from the arm.
+  (f9c089f8, cd9358e5, e9869d4b)
+- **Publish**: plan dependencies are projected into the share-page DAG, transcript caps are
+  measured in UTF-8 bytes, and the created record is read from the API's `{"data": …}` envelope.
+  (96479a83, 21b9c24e, d957177f)
+- **Docs and pins**: the internals map, verification counts and README claims are now checked by
+  tests that go red when they rot; stale pins were moved with the code they guard.
+  (7dcf0454, 895f7e56, f97882c6, d9d3a3ed, a2c19471, b024025a)
+- **CLI and IDE**: the argv contract is exposed on every argparse entrypoint; `/run` and `/race`
+  refuse a run id instead of minting a run named after it; a race's contestants render in launch
+  order; the console survives its own poll. (38974008, b0119843, 351c8a2f, 0a4d2715)
+
+### Security
+
+- **gitleaks gate in both tiers**, and a `secrets` path allowlist exempts the whole tree rather
+  than a value. (b70b4690, c089a1ee)
+- **Tool-definition poisoning guard** for MCP servers and A2A agent cards, including a live
+  `tools/list` scan and a size cap. (0c3e3eeb, 877fe874)
+- **Untrusted-content provenance and canary scans**, secret-candidate promotion measured rather
+  than trusted, and paired exploit/functional oracle evidence for security fixes. (122cb764,
+  0310dbd6, 51b4ece1)
+- **Packs** may not contain symlinks; atomic install; markdown code is scanned before install.
+  (d93e6bbc, ed6dcd48)
+- **Plugins and OpenAPI bridge**: secure-tier scan covers skills, responses are closed, and
+  malformed operations are skipped. (b6236b56)
+- Three silent-green publish/refusal paths now mark the run's outcome instead of returning a
+  clean exit. (2f311fa8, 4920a6bc)
+
 ## [0.10.0] - 2026-10-29
 
 Headline: **more checks before a change lands, and runs that recover on their own.** A change
