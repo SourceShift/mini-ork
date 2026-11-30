@@ -33,7 +33,7 @@ from pathlib import Path
 from mini_ork.context import RunContext
 from mini_ork.sqlite_read import connect_readonly
 from mini_ork.stores import pg_mirror
-from mini_ork.stores.policy_store import DEFAULT_PG_DSN_ENV
+from mini_ork.stores.policy_store import DEFAULT_PG_DSN_ENV, sqlite_db_path
 from mini_ork.stores.run_history import (
     PostgresRunHistory,
     SqliteRunHistory,
@@ -72,20 +72,6 @@ def _build_parser() -> argparse.ArgumentParser:
 def _connect(dsn):
     """Open the Postgres connection through the shared ``pg_mirror`` seam."""
     return pg_mirror._connect(dsn)
-
-
-def _sqlite_db_path(home: Path) -> str:
-    """The SQLite file to compare, resolved like ``db-mirror``/``run_history_store``.
-
-    ``MO_STORE_DB`` wins, then ``MINI_ORK_DB``, then ``<home>/state.db`` — so an
-    explicit ``--home`` selects the home for the mirror state and the DSN while
-    still deferring to an environment override for the database file.
-    """
-    return (
-        os.environ.get("MO_STORE_DB")
-        or os.environ.get("MINI_ORK_DB")
-        or str(home / "state.db")
-    )
 
 
 def _err(message: str) -> None:
@@ -179,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
 
     home = Path(args.home) if args.home else Path(
         RunContext.from_env().home or ".mini-ork")
-    db_path = _sqlite_db_path(home)
+    db_path = sqlite_db_path(home)
     dsn_env = args.dsn_env or os.environ.get(
         "MO_STORE_PG_DSN_ENV") or DEFAULT_PG_DSN_ENV
     runs = max(0, args.runs)

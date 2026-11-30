@@ -55,6 +55,7 @@ __all__ = [
     "py_connect_snippet",
     "py_pragmas_snippet",
     "run_history_store",
+    "sqlite_db_path",
 ]
 
 
@@ -100,6 +101,36 @@ def db_path() -> str:
     if mini_ork_home:
         return f"{mini_ork_home}/state.db"
     return f"{os.getcwd()}/.mini-ork/state.db"
+
+
+def sqlite_db_path(home=None) -> str:
+    """The SQLite ``state.db`` both ``db-mirror`` and ``db-parity`` read.
+
+    The two commands must select one and the same file, so the resolution
+    chain lives here instead of in either command::
+
+        MO_STORE_DB → MINI_ORK_DB → <home>/state.db → ${MINI_ORK_HOME}/state.db
+
+    ``home`` is the home the command already chose (``db-mirror``'s
+    ``$MINI_ORK_HOME``, ``db-parity``'s ``--home``); without it the
+    ``MINI_ORK_HOME`` step applies, and an unset home falls back to
+    ``.mini-ork`` in the current directory.
+
+    This is deliberately distinct from :func:`db_path`, the historical
+    four-step resolver whose callers must keep their existing behavior.
+    """
+    mo_store_db = os.environ.get("MO_STORE_DB") or ""
+    if mo_store_db:
+        return mo_store_db
+    mini_ork_db = os.environ.get("MINI_ORK_DB") or ""
+    if mini_ork_db:
+        return mini_ork_db
+    if home is not None:
+        return str(Path(home) / "state.db")
+    mini_ork_home = os.environ.get("MINI_ORK_HOME") or ""
+    if mini_ork_home:
+        return str(Path(mini_ork_home) / "state.db")
+    return str(Path(".mini-ork") / "state.db")
 
 
 def assert_sqlite() -> None:

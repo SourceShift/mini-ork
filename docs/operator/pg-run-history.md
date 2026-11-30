@@ -62,7 +62,9 @@ stays distinct from `""`.
 
 * `sqlite` (the default) → `SqliteRunHistory`. With an explicit `home`,
   `<home>/state.db` is read; `MO_STORE_DB` / `MINI_ORK_DB` still win, and
-  without `home` the historical `db_path()` resolution is unchanged.
+  without `home` the historical `db_path()` resolution is unchanged. The
+  `db-mirror` / `db-parity` pair share `sqlite_db_path(home)`, so those two
+  commands select the same file.
 * `postgres` → `PostgresRunHistory` over the `mo_<table>` mirror. The DSN is
   resolved through the very code `mini-ork db-mirror` uses, so the tier rules
   and DSN scrubbing apply unchanged; the home id is the one in
@@ -99,10 +101,12 @@ one config file chooses the tier and call sites do not change.
 mini-ork db-parity [--home DIR] [--dsn-env NAME] [--runs N] [--json]
 ```
 
-The SQLite file is resolved the way `run_history_store` and `db-mirror` resolve
-it: `MO_STORE_DB`, then `MINI_ORK_DB`, then `<home>/state.db`. An explicit
-`--home` selects the home for the mirror state and the DSN, but a variable
-still wins for the database file.
+The SQLite file is resolved by `policy_store.sqlite_db_path(home)` — the one
+function both `db-mirror` and `db-parity` call, so the two commands cannot read
+different files. Its chain is `MO_STORE_DB`, then `MINI_ORK_DB`, then
+`<home>/state.db` (and `$MINI_ORK_HOME/state.db` when no home is given). An
+explicit `--home` selects the home for the mirror state and the DSN, but a
+variable still wins for the database file.
 
 For the `N` newest runs in SQLite (default 50), it runs every port method on
 both adapters and compares normalized results, matching rows by primary key on

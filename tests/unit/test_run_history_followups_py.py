@@ -336,7 +336,12 @@ def test_same_second_row_is_pending_only_when_its_token_is_unsent():
     row_b = _run("run-b", updated_at)
     watermark = 1767225600
     keys = {"run-a": watermark, "run-b": watermark}
-    sent = {pg_mirror._key_token(("run-b",)): "fingerprint"}
+    # run-b's token was recorded with its current fingerprint, so the mirror
+    # already sent this content; run-a's token is absent (unsent).
+    sent = {
+        pg_mirror._key_token(("run-b",)): pg_mirror._fingerprint(
+            list(row_b.values())),
+    }
 
     # run-a mirrors exactly; run-b differs in one cell, so a divergence naming
     # it proves it was compared rather than skipped as pending.
@@ -415,8 +420,14 @@ def test_the_timestamp_pattern_rejects_an_out_of_range_zone_offset():
     from mini_ork.stores.run_history import _TS_RE
 
     assert re.fullmatch(_TS_RE, "2026-01-01T00:00:00Z"), _TS_RE
-    assert re.fullmatch(_TS_RE, "2026-01-01T00:00:00+15:59"), _TS_RE
+    # SQLite reads a ±14:59 offset, so the guard must accept it; it answers
+    # NULL for a 15-hour displacement and for a colon-less hour, so those are
+    # rejected to keep both backends agreeing on which timestamps are readable.
+    assert re.fullmatch(_TS_RE, "2026-01-01T00:00:00+14:59"), _TS_RE
     for rejected in (
+        "2026-01-01T00:00:00+15:00",
+        "2026-01-01T00:00:00+15:59",
+        "2026-01-01T00:00:00+05",
         "2026-01-01T00:00:00+16",
         "2026-01-01T00:00:00-16:00",
         "2026-01-01T00:00:00+05:60",

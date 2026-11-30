@@ -73,14 +73,15 @@ _NUMERIC_TYPES = frozenset({
 #: raising a cast error mid-query. A day past its month's end (Feb 30) still
 #: matches this pattern; :func:`_pg_text_timestamp_expr` validates the day
 #: against the month (leap years included) before the cast, so that shape sorts
-#: as NULL too. The zone offset is bounded to ``00``..``15`` hours / ``00``..``59``
-#: minutes because Postgres rejects a larger displacement ("time zone
-#: displacement out of range") while SQLite answers NULL; the bound keeps both
-#: backends agreeing.
+#: as NULL too. The zone offset is bounded to exactly what SQLite's
+#: ``strftime('%s', value)`` reads: ``Z`` or ``±HH:MM`` with ``HH`` in ``00``..
+#: ``14`` and the ``:MM`` part mandatory (SQLite answers NULL for ``+05`` and
+#: ``+15:00``). Accepting an offset SQLite cannot read would let the backends
+#: order the same rows differently.
 _TS_RE = (
     r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
     r"([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?)?"
-    r"(Z|[+-](0[0-9]|1[0-5])(:[0-5][0-9])?)?$"
+    r"(Z|[+-](0[0-9]|1[0-4]):[0-5][0-9])?$"
 )
 #: A text value shaped like a decimal number.
 _NUM_RE = r"^[+-]?[0-9]+([.][0-9]+)?$"
@@ -756,11 +757,17 @@ def _is_pending(
     """The mirror's own pending rule for one SQLite run.
 
     A run is pending when its normalized ``updated_at`` key is strictly newer
-    than the ``task_runs`` watermark, **or** equal to it and its primary-key
-    token is absent from that table's ``sent_at_watermark`` map. The second
-    clause is what the mirror uses to pick up a row updated in the same second
-    as the watermark: a token it has already recorded was sent, one it has not
-    was not.
+    than the ``task_runs`` watermark, **or** equal to it and the run has not
+    been mirrored *with its current content*. The second clause is the
+    mirror's rule verbatim: ``sent_at_watermark[token] == fingerprint``. A
+    token that is absent, or that is recorded with a different fingerprint
+    because the row changed inside the watermark second, is still pending; a
+    token recorded with the row's current fingerprint was already sent.
+
+    The fingerprint is :func:`mini_ork.stores.pg_mirror._fingerprint` over the
+    run's column values in the table's declared order (the order ``select *``
+    yields and the mirror selects), so the comparison and the mirror cannot
+    drift apart.
     """
     if watermark is None or key is None:
         return False
@@ -769,7 +776,10 @@ def _is_pending(
     if key < watermark:
         return False
     token = pg_mirror._key_token((run.get("id"),))
-    return token not in sent_tokens
+    recorded = sent_tokens.get(token)
+    if recorded is None:
+        return True
+    return pg_mirror._fingerprint(list(run.values())) != recorded
 
 
 def _run_order(rows: list, pending_ids: set) -> list[str]:

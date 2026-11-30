@@ -25,6 +25,7 @@ from pathlib import Path
 
 from mini_ork.context import RunContext
 from mini_ork.stores import pg_mirror
+from mini_ork.stores.policy_store import sqlite_db_path
 
 EXIT_OK = 0
 EXIT_TABLE_FAILED = 1
@@ -73,7 +74,7 @@ def _parse_tables(raw: str | None) -> list[str]:
 def _context_home() -> tuple[Path, str]:
     context = RunContext.from_env()
     home = Path(context.home) if context.home else Path(".mini-ork")
-    return home, context.db_or_default()
+    return home, sqlite_db_path(home)
 
 
 def _print_json(payload) -> None:
