@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from mini_ork.gates import oracle_integrity, verifier_mutation
@@ -477,3 +478,128 @@ def test_readonly_producers_keep_their_public_surface():
         assert callable(getattr(oracle_integrity, name, None)), name
     for name in ("score", "admit", "write_score", "read_score"):
         assert callable(getattr(verifier_mutation, name, None)), name
+
+
+# ── status ───────────────────────────────────────────────────────────────────
+#
+# `status` is report-only: it reads the registry plus the traces on disk and
+# says what fired. Its one sharp edge is `--strict`, which must exit 1 for a
+# judged instrument that left no trace and 0 once every judged instrument has.
+
+def _status_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    monkeypatch.delenv("MINI_ORK_DB", raising=False)
+    return home
+
+
+def _certify_run(home, *, days_ago=0.0, run_id="run-a"):
+    run = home / "runs" / run_id
+    run.mkdir(parents=True, exist_ok=True)
+    path = run / "certify_terms.json"
+    path.write_text(json.dumps({"status": "ran", "mode": "shadow"}), encoding="utf-8")
+    when = time.time() - days_ago * 86400
+    os.utime(path, (when, when))
+    return path
+
+
+def _status_rows(capsys):
+    payload = json.loads(capsys.readouterr().out)
+    return {row["key"]: row for row in payload["rows"]}
+
+
+def test_status_json_reports_firing_dormant_and_na(monkeypatch, tmp_path, capsys):
+    home = _status_home(monkeypatch, tmp_path)
+    _certify_run(home)
+
+    assert _cli(["status", "--json"]) == 0
+    rows = _status_rows(capsys)
+
+    assert rows["①"]["assessment"] == "firing"
+    assert rows["②"]["assessment"] == "firing"
+    assert rows["①"]["traces"] >= 1
+    assert rows["①"]["newest"] != "-"
+    assert rows["③"]["assessment"] == "dormant"
+    assert rows["③"]["traces"] == 0
+    assert rows["③"]["newest"] == "-"
+    assert rows["⑥"]["assessment"] == "n/a"
+    assert rows["orphan:honest-ci"]["assessment"] == "n/a"
+    assert set(rows["①"]) == {"key", "state", "traces", "newest", "assessment"}
+
+
+def test_status_days_window(monkeypatch, tmp_path, capsys):
+    home = _status_home(monkeypatch, tmp_path)
+    _certify_run(home, days_ago=10)
+
+    assert _cli(["status", "--json", "--days", "1"]) == 0
+    assert _status_rows(capsys)["①"]["assessment"] == "dormant"
+
+    # --days=N and --days N must parse identically.
+    assert _cli(["status", "--json", "--days=11"]) == 0
+    assert _status_rows(capsys)["①"]["assessment"] == "firing"
+
+
+def test_status_strict_exits_one_until_every_judged_instrument_fires(
+        monkeypatch, tmp_path, capsys):
+    from mini_ork.verify import instrument_registry
+    from mini_ork.verify import instrument_traces as traces
+
+    home = _status_home(monkeypatch, tmp_path)
+    _certify_run(home)
+
+    assert _cli(["status", "--json", "--strict"]) == 1
+    rows = _status_rows(capsys)
+    assessed = {row["assessment"] for row in rows.values()}
+    assert "dormant" in assessed and "n/a" in assessed
+
+    # Point every judged instrument at a fresh file; n/a rows must stay ignored.
+    for inst in instrument_registry.INSTRUMENTS:
+        if inst.state in traces.JUDGED_STATES:
+            monkeypatch.setitem(traces.TRACES, inst.key,
+                                (traces.HomeFile("fired/*.json"),))
+    fired = home / "fired"
+    fired.mkdir()
+    (fired / "probe.json").write_text("{}", encoding="utf-8")
+
+    assert _cli(["status", "--json", "--strict"]) == 0
+    rows = _status_rows(capsys)
+    assert all(row["assessment"] != "dormant" for row in rows.values())
+    assert any(row["assessment"] == "n/a" for row in rows.values())
+
+
+def test_status_table_and_help(monkeypatch, tmp_path, capsys):
+    home = _status_home(monkeypatch, tmp_path)
+    _certify_run(home)
+
+    assert _cli(["status", "--help"]) == 0
+    assert "status [--days N] [--json] [--strict]" in capsys.readouterr().out
+
+    assert _cli(["status"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "key\tstate\ttraces\tnewest\tassessment"
+    assert any(line.startswith("①\t") for line in lines)
+
+
+def test_status_survives_a_home_without_runs_or_db(monkeypatch, tmp_path, capsys):
+    home = _status_home(monkeypatch, tmp_path)
+
+    assert _cli(["status", "--json"]) == 0
+    rows = _status_rows(capsys)
+    assert all(row["traces"] == 0 for row in rows.values())
+    assert not (home / "state.db").exists(), "status opened a write-mode DB"
+
+
+def test_status_rejects_bad_days_and_unknown_flags(monkeypatch, tmp_path, capsys):
+    _status_home(monkeypatch, tmp_path)
+
+    assert _cli(["status", "--days"]) == 2
+    assert "--days requires" in capsys.readouterr().err
+    assert _cli(["status", "--days", "abc"]) == 2
+    assert "--days must be an integer" in capsys.readouterr().err
+    assert _cli(["status", "--days", "-1"]) == 2
+    assert "--days must be >= 0" in capsys.readouterr().err
+    assert _cli(["status", "--bogus"]) == 2
+    assert "unknown flag" in capsys.readouterr().err
+    assert _cli(["status", "extra"]) == 2
+    assert "unexpected argument" in capsys.readouterr().err

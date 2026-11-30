@@ -9,6 +9,7 @@ native dispatch — ``_EXEC_SUBS`` is deleted) and that ``python3 -m mini_ork.cl
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -95,11 +96,31 @@ def test_usage_errors(capsys):
 
 # ── checks ────────────────────────────────────────────────────────────────────
 
+def _without_dormant_warnings(stderr: str) -> str:
+    """Stderr minus the advisory dormant-instrument warnings.
+
+    Contract 4 prints one uncounted warning per dormant instrument on *any*
+    home, so the unrelated-check tests filter that pair of lines out.
+    """
+    kept: list[str] = []
+    dropping_fix = False
+    for line in stderr.splitlines():
+        if line.startswith("[warning] verification instrument dormant:"):
+            dropping_fix = True
+            continue
+        if dropping_fix and line.startswith("          Fix: "):
+            dropping_fix = False
+            continue
+        dropping_fix = False
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def test_clean_tree(env, capsys):
     assert garden.main([]) == 0
     captured = capsys.readouterr()
     assert captured.out == "garden: clean\n"
-    assert captured.err == ""
+    assert _without_dormant_warnings(captured.err) == ""
 
 
 def test_output_collision_is_error(env, capsys):
@@ -261,12 +282,13 @@ def test_orphan_stash_prints_but_does_not_count(env, capsys, tmp_path):
 # ── check 6: installed-but-inert mechanisms (DB-backed) ───────────────────────
 
 def test_absent_db_is_silent(env, capsys):
-    """No state.db: the check reports nothing. Every other check is
-    filesystem-only, so an empty home must still be a clean tree."""
+    """No state.db: the DB check reports nothing. Every other check is
+    filesystem-only, so an empty home stays a clean tree apart from the
+    (uncounted) dormant-instrument advisories."""
     assert garden.main([]) == 0
     captured = capsys.readouterr()
     assert captured.out == "garden: clean\n"
-    assert captured.err == ""
+    assert _without_dormant_warnings(captured.err) == ""
 
 
 def test_ucci_inert_below_floor_is_info_not_warning(env, capsys, monkeypatch):
@@ -339,7 +361,7 @@ def test_foreign_db_without_traces_table_fails_open(env, capsys, monkeypatch):
     assert garden.main([]) == 0
     captured = capsys.readouterr()
     assert captured.out == "garden: clean\n"
-    assert captured.err == ""
+    assert _without_dormant_warnings(captured.err) == ""
 
 
 # ── native integration ────────────────────────────────────────────────────────
@@ -374,3 +396,84 @@ def test_module_help_exits_zero_without_bin_entrypoint(tmp_path):
     assert run.returncode == 0
     assert run.stdout == garden.HELP_TEXT
     assert run.stderr == ""
+
+
+# ── dormant instruments (report-only telemetry) ──────────────────────────────
+
+def _fresh_certify_run(home: Path, run_id: str = "run-fresh") -> Path:
+    run = home / "runs" / run_id
+    run.mkdir(parents=True, exist_ok=True)
+    path = run / "certify_terms.json"
+    path.write_text(json.dumps({"status": "ran", "mode": "shadow"}), encoding="utf-8")
+    return path
+
+
+def test_dormant_instruments_warn_once_and_skip_firing(env, capsys):
+    from mini_ork.verify import instrument_traces
+
+    _root, home, _target = env
+    _fresh_certify_run(home)
+
+    rows = instrument_traces.report(
+        str(home), str(home / "state.db"),
+        since_epoch=time.time() - garden.DORMANT_INSTRUMENT_WINDOW_DAYS * 86400)
+    dormant = [row["key"] for row in rows
+               if row["assessment"] == "dormant" and row["state"] != "starved"]
+    starved = [row["key"] for row in rows
+               if row["assessment"] == "dormant" and row["state"] == "starved"]
+    firing = [row["key"] for row in rows if row["assessment"] == "firing"]
+    assert {"①", "②"} <= set(firing)
+    assert "③" in dormant
+
+    assert garden.main([]) == 0
+    captured = capsys.readouterr()
+    warnings = [line for line in captured.err.splitlines()
+                if line.startswith("[warning] verification instrument dormant:")]
+    for key in dormant:
+        assert sum(f"dormant: {key} " in line for line in warnings) == 1, key
+    for key in firing:
+        assert key not in captured.err, key
+    # A starved instrument is dormant by construction (the registry says why);
+    # garden leaves it to `instruments status` so the RSI garden source, which
+    # harvests [warning] lines, is not filled with a known state every cycle.
+    for key in starved:
+        assert f"dormant: {key} " not in captured.err, key
+    stray = [line for line in warnings
+             if not any(f"dormant: {key} " in line for key in dormant)]
+    assert not stray, stray
+    # counted=False: the summary stays at zero warnings even though each dormant
+    # instrument printed one.
+    assert "0 error(s), 0 warning(s)" in captured.err
+
+
+def test_dormant_check_warns_even_when_nothing_ever_fired(env, capsys):
+    """One warning per dormant live/shadow row — including the all-silent home;
+    starved rows are left to `instruments status`."""
+    from mini_ork.verify import instrument_traces
+
+    _root, home, _target = env
+    assert not (home / "runs").exists()
+
+    rows = instrument_traces.report(
+        str(home), str(home / "state.db"),
+        since_epoch=time.time() - garden.DORMANT_INSTRUMENT_WINDOW_DAYS * 86400)
+    dormant = [row["key"] for row in rows
+               if row["assessment"] == "dormant" and row["state"] != "starved"]
+    starved = [row["key"] for row in rows
+               if row["assessment"] == "dormant" and row["state"] == "starved"]
+    assert dormant, "a home with no runs must still have dormant instruments"
+    assert starved, "the fixture registry has starved instruments to exclude"
+
+    assert garden.main([]) == 0
+    captured = capsys.readouterr()
+    warnings = [line for line in captured.err.splitlines()
+                if line.startswith("[warning] verification instrument dormant:")]
+    for key in dormant:
+        assert sum(f"dormant: {key} " in line for line in warnings) == 1, key
+    stray = [line for line in warnings
+             if not any(f"dormant: {key} " in line for key in dormant)]
+    assert not stray, stray
+    for key in starved:
+        assert f"dormant: {key} " not in captured.err, key
+    # counted=False: the advisories do not turn the summary red.
+    assert captured.out == "garden: clean\n"

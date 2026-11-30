@@ -37,11 +37,20 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+from datetime import datetime, timezone
 
 
 def _usage() -> str:
     return (
         "Usage: mini-ork instruments <subcommand> [options]\n"
+        "\n"
+        "  status [--days N] [--json] [--strict]\n"
+        "      Report which verification instruments actually fired in the\n"
+        "      last N days (default 30). One row per registry entry: firing /\n"
+        "      dormant / n-a / untraceable. --strict exits 1 when any live,\n"
+        "      shadow or starved instrument is dormant. --json prints one\n"
+        "      object with a `rows` list.\n"
         "\n"
         "  oracle-integrity [--db PATH] [--json]\n"
         "      Audit the real verdict judge against scripted defective evidence\n"
@@ -62,6 +71,96 @@ def _usage() -> str:
         "  --json    Emit the record as the only stdout\n"
         "  --help    This message\n"
     )
+
+
+def _display_newest(value) -> str:
+    """An ISO date (UTC) for a numeric epoch, or ``-`` for no trace.
+
+    UTC keeps the value comparable across hosts: a local-time date would shift
+    with the machine's timezone.
+    """
+    if value is None:
+        return "-"
+    try:
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return str(value)
+
+
+def _display_row(row: dict) -> dict:
+    return {
+        "key": row["key"],
+        "state": row["state"],
+        "traces": int(row["traces"]),
+        "newest": _display_newest(row["newest"]),
+        "assessment": row["assessment"],
+    }
+
+
+def _status(argv: list[str]) -> int:
+    days = 30
+    json_flag = False
+    strict = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--help", "-h"):
+            sys.stdout.write(_usage())
+            return 0
+        if arg == "--json":
+            json_flag = True
+        elif arg == "--strict":
+            strict = True
+        elif arg == "--days" or arg.startswith("--days="):
+            if arg == "--days":
+                if i + 1 >= len(argv):
+                    sys.stderr.write(
+                        "instruments status: --days requires a number\n")
+                    return 2
+                i += 1
+                raw = argv[i]
+            else:
+                raw = arg.split("=", 1)[1]
+            try:
+                days = int(raw)
+            except ValueError:
+                sys.stderr.write(
+                    f"instruments status: --days must be an integer: {raw}\n")
+                return 2
+            if days < 0:
+                sys.stderr.write("instruments status: --days must be >= 0\n")
+                return 2
+        elif arg.startswith("-"):
+            sys.stderr.write(f"instruments status: unknown flag: {arg}\n")
+            return 2
+        else:
+            sys.stderr.write(
+                f"instruments status: unexpected argument: {arg}\n")
+            return 2
+        i += 1
+
+    from mini_ork.context import RunContext  # noqa: PLC0415
+    from mini_ork.verify import instrument_traces  # noqa: PLC0415
+
+    ctx = RunContext.from_env()
+    home = ctx.home or ".mini-ork"
+    since_epoch = time.time() - days * 86400
+    rows = instrument_traces.report(
+        home, ctx.db_or_default(), since_epoch=since_epoch)
+
+    if json_flag:
+        payload = {"rows": [_display_row(row) for row in rows]}
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write("key\tstate\ttraces\tnewest\tassessment\n")
+        for row in rows:
+            shown = _display_row(row)
+            sys.stdout.write(
+                f"{shown['key']}\t{shown['state']}\t{shown['traces']}\t"
+                f"{shown['newest']}\t{shown['assessment']}\n")
+
+    dormant = [row for row in rows if row["assessment"] == "dormant"]
+    return 1 if strict and dormant else 0
 
 
 def _oracle_integrity(argv: list[str]) -> int:
@@ -358,6 +457,8 @@ def main(argv=None) -> int:
     if sub in ("--help", "-h", "help"):
         sys.stdout.write(_usage())
         return 0
+    if sub == "status":
+        return _status(argv[1:])
     if sub == "oracle-integrity":
         return _oracle_integrity(argv[1:])
     if sub == "verifier-mutation":

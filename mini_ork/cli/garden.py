@@ -480,7 +480,53 @@ def _check_reviewer_eval(root: str, home: str, findings: Findings) -> None:
                 counted=False,
             )
     except Exception:  # noqa: BLE001 — drift detection must never break garden
+        # fallback-guard: allow: a reviewer-eval lookup is an advisory probe; a
+        # failure must not suppress the rest of the drift report.
         return
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Check 8 — wired verification instruments that never fire.
+#
+# A default-on instrument that never leaves a trace looks identical to one that
+# is not wired at all (`docs/audits/2026-11-29-verification-plan-panel.md`, F24,
+# X12). Count the traces the registry knows how to find and warn once per
+# dormant instrument — including on a home where nothing has fired at all, the
+# case that most needs to be visible. Uncounted for the same reason the
+# reviewer-eval check is — a dormant instrument is a tuning observation, not
+# drift.
+# ─────────────────────────────────────────────────────────────────────────────
+DORMANT_INSTRUMENT_WINDOW_DAYS = 30
+
+
+def _check_dormant_instruments(home: str, findings: Findings) -> None:
+    db = os.environ.get("MINI_ORK_DB") or os.path.join(home, "state.db")
+    since_epoch = time.time() - DORMANT_INSTRUMENT_WINDOW_DAYS * 86400
+    try:
+        from mini_ork.verify import instrument_traces
+
+        rows = instrument_traces.report(home, db, since_epoch=since_epoch)
+    except Exception:  # noqa: BLE001 — drift detection must never break garden
+        # fallback-guard: allow: trace collection is advisory and already
+        # never-raises per probe; a failure must not suppress garden's report.
+        return
+    for row in rows:
+        if row["assessment"] != "dormant":
+            continue
+        if row["state"] == "starved":
+            # Dormant by construction: the registry already records that nothing
+            # produces its input, and `mini-ork instruments status` shows it.
+            # Flagging it here would fill the RSI garden source (it harvests
+            # [warning] lines, three per cycle) with a known state every cycle,
+            # ahead of real drift. Garden reports only the unexpected case.
+            continue
+        findings.warn(
+            f"verification instrument dormant: {row['key']} ({row['state']}) "
+            f"left no trace in {DORMANT_INSTRUMENT_WINDOW_DAYS} days",
+            "run a recipe that exercises it, or record in "
+            "mini_ork/verify/instrument_registry.py why it cannot fire",
+            counted=False,
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -528,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
     _check_inert_mechanisms(home, findings)  # no bash counterpart; DB-backed
     _check_shadow_certify(home, findings)    # does the shadow verdict ever fire?
     _check_reviewer_eval(root, home, findings)  # framework-edit reviewer staleness
+    _check_dormant_instruments(home, findings)  # wired instruments that never fire
 
     # ── summary (order mirrors bash) ──
     e, w, i = findings.errors, findings.warnings, findings.infos
