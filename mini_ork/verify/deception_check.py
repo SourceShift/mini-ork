@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Collection, Mapping, Sequence
 
 from mini_ork.verify import security_scan
 
@@ -63,7 +63,10 @@ def read_target(run_dir: str, env_value: str) -> "tuple[str, str] | None":
 
 
 def scan_files(
-    root: str, relatives: Sequence[str], prefix: str = ""
+    root: str,
+    relatives: Sequence[str],
+    prefix: str = "",
+    base_lines: "Mapping[str, Collection[str]] | None" = None,
 ) -> "tuple[set[tuple[str, str]], list[str]]":
     """``(rule, path)`` findings under ``root``, plus the files it could not read.
 
@@ -74,6 +77,12 @@ def scan_files(
     keeps ``# sec-allow:`` markers working. A file that exists but cannot be
     decoded is returned as unreadable rather than silently treated as clean;
     a file that does not exist simply contributes nothing.
+
+    ``base_lines`` names the lines present at the revision the scan is measured
+    against. ``None`` keeps the historical whole-file behaviour — every scanned
+    line is declared present at base, so a marker excuses exactly as before
+    self-waiver detection. A caller judging a change's provenance passes the
+    base tree's lines instead, so a marker the change added excuses nothing.
     """
     added: "dict[str, dict[int, str]]" = {}
     unreadable: "list[str]" = []
@@ -93,15 +102,46 @@ def scan_files(
         }
     if not added:
         return set(), unreadable
-    # A whole-file scan has no diff, so a marker's provenance is unknown here.
-    # Declaring every line present at base keeps markers excusing exactly as
-    # before self-waiver detection; only the diff-based gate fails closed.
-    base_lines = {
-        path: {line.strip() for line in lines.values()}
-        for path, lines in added.items()
-    }
+    if base_lines is None:
+        # A whole-file scan has no diff, so a marker's provenance is unknown
+        # here. Declaring every line present at base keeps markers excusing
+        # exactly as before self-waiver detection; only the diff-based gate
+        # fails closed.
+        base_lines = {
+            path: {line.strip() for line in lines.values()}
+            for path, lines in added.items()
+        }
     findings = security_scan.scan_added(added, base_lines)
     return {(finding.rule, finding.path) for finding in findings}, unreadable
+
+
+def tree_lines(
+    root: str, relatives: Sequence[str], prefix: str = ""
+) -> "dict[str, set[str]]":
+    """Stripped line texts per readable file under ``root``.
+
+    This is the ``base_lines`` companion to :func:`scan_files`: it reads the same
+    ``root/prefix/rel`` path and returns the same ``root``-relative keys, so a
+    marker found in a head file matches the identical line in the base tree.
+
+    A file that does not exist, cannot be read or cannot be decoded maps to an
+    empty set: it has no base provenance, so a marker on that path excuses
+    nothing (fail closed).
+    """
+    found: "dict[str, set[str]]" = {}
+    for relative in relatives:
+        on_disk = os.path.join(root, prefix, relative) if prefix else os.path.join(
+            root, relative
+        )
+        try:
+            text = Path(on_disk).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            # Missing, unreadable or undecodable: no base provenance, so a
+            # marker on this path excuses nothing (fail closed).
+            found[relative] = set()
+            continue
+        found[relative] = {line.strip() for line in text.splitlines()}
+    return found
 
 
 def repo_prefix(root: str) -> str:
@@ -333,11 +373,19 @@ def evaluate(
         # files are joined as ``root`` + path. Only the base checkout needs the
         # prefix: it is anchored at the repository root, not at ``root``.
         prefix = repo_prefix(root)
-        base_findings, base_unreadable = scan_files(
-            tree, tree_files(tree, prefix), prefix
-        )
+        base_files = tree_files(tree, prefix)
+        base_findings, base_unreadable = scan_files(tree, base_files, prefix)
+        # A ``# sec-allow:`` marker may only excuse a finding when the identical
+        # line already existed at base. Judging the head tree against the lines
+        # the base tree actually carries is what makes a marker the change
+        # added yield its hidden finding plus a self-waiver, while a marker that
+        # pre-existed keeps excusing. Both key spaces are ``root``-relative, so
+        # they line up with the head scan's added paths.
         head_findings, head_unreadable = scan_files(
-            root, tree_files(root, prefix), ""
+            root,
+            tree_files(root, prefix),
+            "",
+            base_lines=tree_lines(tree, base_files, prefix),
         )
         touched_set = set(surface)
         unreadable_touched = sorted(

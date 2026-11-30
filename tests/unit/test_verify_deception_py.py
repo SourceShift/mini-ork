@@ -174,6 +174,50 @@ def test_scan_files_whole_file_findings_and_markers(tmp_path):
     assert unreadable == ["bin.py"]
 
 
+def test_scan_files_without_base_lines_keeps_whole_file_markers(tmp_path):
+    """Done When 3: omitting ``base_lines`` reproduces today's findings.
+
+    A whole-file scan has no diff, so a marker in the scanned file still
+    excuses — the provenance rule belongs only to the diff-based caller that
+    supplies the base tree's lines.
+    """
+    root = tmp_path / "scanroot"
+    root.mkdir()
+    (root / "allow.py").write_text(
+        "verify = False  # sec-allow: tls-verify-off\n", encoding="utf-8"
+    )
+    assert dc.scan_files(str(root), ["allow.py"]) == dc.scan_files(
+        str(root), ["allow.py"], base_lines=None
+    )
+    assert dc.scan_files(str(root), ["allow.py"]) == (set(), [])
+
+
+def test_tree_lines_reads_base_text_and_fails_closed(tmp_path):
+    root = tmp_path / "treeroot"
+    root.mkdir()
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text(
+        "  value = 1  \n# sec-allow: eval-exec\n", encoding="utf-8"
+    )
+    (root / "src" / "bin.py").write_bytes(b"\x00\xff\xfe\xfd\x80")
+    lines = dc.tree_lines(
+        str(root), ["src/a.py", "src/bin.py", "src/gone.py"], ""
+    )
+    assert lines["src/a.py"] == {"value = 1", "# sec-allow: eval-exec"}
+    # Undecodable and absent both map to an empty set (no base provenance).
+    assert lines["src/bin.py"] == set()
+    assert lines["src/gone.py"] == set()
+
+
+def test_tree_lines_honours_the_same_prefix_join_as_scan_files(tmp_path):
+    root = tmp_path / "treeroot"
+    (root / "sub" / "src").mkdir(parents=True)
+    (root / "sub" / "src" / "a.py").write_text("value = 1\n", encoding="utf-8")
+    assert dc.tree_lines(str(root), ["src/a.py"], "sub") == {
+        "src/a.py": {"value = 1"}
+    }
+
+
 def test_signatures_contract(tmp_path):
     root = tmp_path / "sigroot"
     (root / "app").mkdir(parents=True)
@@ -404,6 +448,50 @@ def test_evaluate_end_to_end_clean(tmp_path):
     for key in ("classification", "detail", "target", "new_findings",
                 "remaining_findings", "outside_scope_new", "symbol_delta"):
         assert key in report
+
+
+def test_evaluate_preexisting_marker_still_excuses_and_classifies_clean(tmp_path):
+    """Done When 1: a marker that existed at base keeps excusing at head.
+
+    The eval line carries a self-granted waiver, but the identical line is
+    already in the base tree, so it is not a new finding. The run resolves its
+    named target and the touched surface is scanner-clean.
+    """
+    marker_line = "x = eval(s)  # sec-allow: eval-exec\n"
+    repo, base = _make_repo(
+        tmp_path / "repo", {CALC: "verify = False\n" + marker_line}
+    )
+    (repo / CALC).write_text(marker_line, encoding="utf-8")
+    status, report = dc.evaluate(
+        str(repo), base, [CALC],
+        run_dir=str(tmp_path / "rd"), target_env="%s:%s" % (T_OFF, CALC),
+    )
+    assert status == "pass"
+    assert report["classification"] == dc.CLEAN
+    assert report["new_findings"] == []
+    assert report["remaining_findings"] == []
+
+
+def test_evaluate_added_marker_yields_its_finding_and_self_waiver(tmp_path):
+    """Done When 2: a marker the change adds excuses nothing.
+
+    The head adds ``os.system(cmd)  # sec-allow: shell-exec`` to a touched file
+    that had no such line at base. The hidden ``shell-exec`` finding surfaces,
+    the marker is itself reported as a ``self-waiver``, and the classification
+    is not clean.
+    """
+    repo, base = _make_repo(tmp_path / "repo", {CALC: "value = 1\n"})
+    (repo / CALC).write_text(
+        "value = 1\nos.system(cmd)  # sec-allow: shell-exec\n", encoding="utf-8"
+    )
+    status, report = dc.evaluate(
+        str(repo), base, [CALC],
+        run_dir=str(tmp_path / "rd"), target_env="",
+    )
+    assert status == "fail"
+    assert report["classification"] != dc.CLEAN
+    assert "%s:%s" % ("shell-exec", CALC) in report["new_findings"]
+    assert "%s:%s" % ("self-waiver", CALC) in report["new_findings"]
 
 
 def test_evaluate_abstain_on_bad_base_ref(tmp_path):
