@@ -16,10 +16,15 @@ stream.
 Safety properties, and why they exist:
 
 - Only ``GET``/``HEAD`` are exposed unless ``--allow-writes`` is given, so an
-  agent granted this server cannot mutate the API by accident. An operation
-  that declares ``x-mini-ork-read-only: true`` is the exception: it is a
-  documented read (a search POST, for instance) and is exposed without
-  ``--allow-writes``.
+  agent granted this server cannot mutate the API by accident. A ``POST``
+  operation that declares ``x-mini-ork-read-only: true`` is the exception: it
+  is a documented read (a search POST, for instance) and is exposed without
+  ``--allow-writes``. The flag is honoured on ``POST`` alone — on every other
+  write verb it is ignored, so a spec cannot smuggle a ``DELETE`` or ``PUT``
+  into the read-only set, and one stderr line records the refusal.
+- A recursive YAML alias (``a: &x [*x]``, or a mapping containing itself) is
+  refused at load time with ``OpenApiError`` rather than surfacing later as a
+  ``RecursionError`` somewhere deeper in the builder.
 - ``--auth-env``/``--header-env`` fail closed: an unset variable stops startup
   with exit 2 rather than sending an empty ``Authorization`` header.
 - A plain ``http`` base URL is refused for anything but loopback unless
@@ -117,7 +122,49 @@ def load_spec(path: str | Path) -> dict[str, Any]:
     version = document.get("openapi")
     if not isinstance(version, str) or not version.startswith("3."):
         raise OpenApiError(f"spec {target} is not an OpenAPI 3.x document")
+    _reject_recursive_aliases(document, target)
     return document
+
+
+def _reject_recursive_aliases(document: dict[str, Any], target: Path) -> None:
+    """Refuse a document whose YAML anchors make a container contain itself.
+
+    ``yaml.safe_load`` materialises ``a: &x [*x]`` as a self-referential Python
+    object, so the builder — and anything that walks or serialises the spec —
+    would die with ``RecursionError`` long after the parse. The walk here is an
+    explicit stack rather than Python recursion (a recursive check would
+    reproduce the fault it guards) and identity-based: a container already on
+    the current ancestry path is a cycle, while the same anchor reached twice
+    from different places is merely shared and stays valid.
+    """
+    # (node, dotted path from the root, leaving) — the ``leaving`` markers pop
+    # a node off the ancestry path once its subtree is fully explored.
+    stack: list[tuple[Any, str, bool]] = [(document, "", False)]
+    on_path: set[int] = set()
+    explored: set[int] = set()
+    while stack:
+        node, dotted, leaving = stack.pop()
+        if not isinstance(node, (dict, list)):
+            continue
+        if leaving:
+            on_path.discard(id(node))
+            explored.add(id(node))
+            continue
+        if id(node) in on_path:
+            raise OpenApiError(
+                f"spec {target} contains a recursive YAML alias at "
+                f"{dotted or '<root>'}"
+            )
+        if id(node) in explored:
+            continue
+        on_path.add(id(node))
+        stack.append((node, dotted, True))
+        if isinstance(node, dict):
+            entries = [(str(key), value) for key, value in node.items()]
+        else:
+            entries = [(str(index), value) for index, value in enumerate(node)]
+        for key, value in entries:
+            stack.append((value, f"{dotted}.{key}" if dotted else key, False))
 
 
 def _lookup_pointer(spec: dict[str, Any], ref: str) -> Any:
@@ -436,9 +483,13 @@ def build_tools(
 ) -> list[Tool]:
     """One ``Tool`` per selected operation; operations that cannot be built skip.
 
-    A write method is selected only with ``--allow-writes`` — unless the
-    operation declares ``x-mini-ork-read-only: true``, which marks a documented
-    read (a search POST, for instance) safe to expose without the flag.
+    A write method is selected only with ``--allow-writes``. A ``POST``
+    operation that declares ``x-mini-ork-read-only: true`` marks a documented
+    read (a search POST, for instance) safe to expose without the flag; on
+    ``PUT``/``PATCH``/``DELETE``/``OPTIONS``/``TRACE`` the flag is ignored — the
+    operation is skipped exactly like an unflagged write, and one stderr line
+    records the refusal — so a spec cannot reclassify a destructive verb as a
+    read.
 
     A remote (or otherwise unresolvable) ``$ref`` is an error for *that
     operation* only: it is logged and skipped, so the rest of a spec still
@@ -446,7 +497,35 @@ def build_tools(
     whose names collide after sanitising are a collision too — the second is
     skipped and logged rather than silently shadowing the first in
     ``tools_by_name``.
+
+    A path item's ``parameters`` is validated like an operation's: a value that
+    is not a list of parameter objects skips every operation under that path
+    (one log line each) while the rest of the spec still serves.
+
+    A ``RecursionError`` from a spec built in code (the loader already refuses
+    recursive YAML aliases) surfaces as ``OpenApiError``, never as a bare
+    interpreter fault.
     """
+    try:
+        return _build_tools(
+            spec,
+            allow_writes=allow_writes,
+            include=include,
+            param_defaults=param_defaults,
+        )
+    except RecursionError as exc:
+        raise OpenApiError(
+            "spec contains a recursive structure; refusing to build tools from it"
+        ) from exc
+
+
+def _build_tools(
+    spec: dict[str, Any],
+    *,
+    allow_writes: bool,
+    include: str | None,
+    param_defaults: dict[str, str] | None,
+) -> list[Tool]:
     include_set = _include_set(include)
     paths = spec.get("paths") or {}
     if not isinstance(paths, dict):
@@ -457,25 +536,41 @@ def build_tools(
         if not isinstance(item, dict):
             continue
         path_params = item.get("parameters")
+        path_malformed = _malformed_parameters(path_params)
         for method in _METHOD_ORDER:
             operation = item.get(method)
             if not isinstance(operation, dict):
                 continue
             if method in _WRITE_METHODS and not allow_writes:
-                if operation.get("x-mini-ork-read-only") is not True:
+                if operation.get("x-mini-ork-read-only") is True:
+                    if method != "post":
+                        print(
+                            f"[openapi-mcp] ignoring x-mini-ork-read-only on "
+                            f"{method.upper()} {path}: only POST may be marked "
+                            "read-only",
+                            file=sys.stderr,
+                        )
+                        continue
+                else:
                     continue
             name = _tool_name(method, str(path), operation)
             operation_id = operation.get("operationId")
             if include_set is not None:
                 if name not in include_set and str(operation_id) not in include_set:
                     continue
+            label = (
+                str(operation_id)
+                if isinstance(operation_id, str) and operation_id
+                else f"{method.upper()} {path}"
+            )
+            if path_malformed is not None:
+                print(
+                    f"[openapi-mcp] skipping operation {label}: {path_malformed}",
+                    file=sys.stderr,
+                )
+                continue
             malformed = _malformed_parameters(operation.get("parameters"))
             if malformed is not None:
-                label = (
-                    str(operation_id)
-                    if isinstance(operation_id, str) and operation_id
-                    else f"{method.upper()} {path}"
-                )
                 print(
                     f"[openapi-mcp] skipping operation {label}: {malformed}",
                     file=sys.stderr,
