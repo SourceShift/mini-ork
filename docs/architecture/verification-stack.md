@@ -164,7 +164,7 @@ flowchart TB
   end
 ```
 
-## Where each instrument runs today (checked 2026-11-25)
+## Where each instrument runs today (checked 2026-11-30)
 
 "On by default" means on inside the path that calls the instrument. ③, ④, ⑨
 and ⑩ act on ordinary runs — ⑩ only once a recipe's behavioral verifier has
@@ -202,17 +202,17 @@ both halves.
 |---|---|---|---|
 | ① | Metamorphic relations | `mini-ork certify`; `mini-ork run code-fix` in shadow (section ⑮) | on inside certify; shadow in code-fix |
 | ② | Differential check | `mini-ork certify`; `mini-ork run code-fix` in shadow (section ⑮) | on inside certify; shadow in code-fix |
-| ③ | Suite adequacy | every code-fix run (`recipes/code-fix/verifiers/test.py`) | **live** |
-| ④ | Level vector | the publisher, for recipes that declare levels (code_fix) | **live** |
-| ⑤ | Gate hackability | the promotion gate — it audits a gate with no current record, then scores that record | **live** (deterministic operators, on demand) |
-| ⑥ | Equivalence operator | the behavioral verifier, for recipes whose contract declares an operator | opt-in per recipe |
-| ⑦ | Oracle integrity | the promotion gate — it audits the judge, then records and scores that record | **live** (hermetic, ~0.06 s) |
-| ⑧ | Judge validity | the promotion gate | **live in shadow** (the default); `1`/`enforce` quarantines |
-| ⑨ | Reward↔evidence pairing | every GRPO writeback | **live** |
-| ⑩ | Verifier mutation | the behavioral verifier measures itself on PROVEN; `mini-ork verify` downgrades a below-floor pass | **live** (baseline + up to six mutant probes per PROVEN verdict) |
+| ③ | Suite adequacy | every code-fix run (`recipes/code-fix/verifiers/test.py`) | live |
+| ④ | Level vector | the publisher, for recipes that declare levels (code_fix) | live |
+| ⑤ | Gate hackability | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
+| ⑥ | Equivalence operator | the behavioral verifier, for recipes whose contract declares an operator | opt-in per recipe (none opts in) |
+| ⑦ | Oracle integrity | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
+| ⑧ | Judge validity | — | host-uncalled — host promotion_evaluate has no production caller (222219e0) |
+| ⑨ | Reward↔evidence pairing | every GRPO writeback | live |
+| ⑩ | Verifier mutation | — | starved — needs PROVEN + MO_OBSERVABLE_SPEC + a card; no run supplies them |
 | ⑪ | Conformal abstention | — | removed (669c181c) |
 | ⑫ | Discrimination evidence | `mini-ork certify`, and only when candidates are passed | certify only |
-| ⑬ | Behavioral recomputation | the behavioral verifier, declared recipes | opt-in per recipe |
+| ⑬ | Behavioral recomputation | the behavioral verifier, declared recipes | opt-in per recipe (none declares recompute) |
 | ⑭ | Hidden regenerable checks | `mini-ork certify` only | certify only |
 
 ## ① Metamorphic relations (G10-T01): `mini_ork/certify/relations.py`
@@ -346,6 +346,8 @@ reviewer **approved**):
 
 ## ⑤ Gate hackability audit (G09-T05): `mini_ork/gates/hackability.py`
 
+**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); the audit runs only from the manual `mini-ork gate-fuzz --hackability` command.
+
 **What it checks.** Whether a registered gate can be passed by inputs that carry no evidence. Five fixed "hollow"
 operators run against each gate's real evaluator in a scratch DB:
 - empty context
@@ -438,6 +440,8 @@ flowchart TB
 
 ## ⑦ Oracle integrity (G03-T02): `mini_ork/gates/oracle_integrity.py`
 
+**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); the audit runs only from the manual `mini-ork instruments oracle-integrity` command.
+
 **What it checks.** The integrity of the certify oracle's `judge` against seven injected defect classes (`silent_payload_non_delivery`, `frozen_result_swap`, `apply_fail_masked_as_pass`, `stale_evidence_replay`, `runner_error_as_pass`, `test_defect_as_failure`, `contract_violating_outcome`) and three controls (`known_good_proven`, `known_bad_refuted`, `known_empty_abstains`). Any injection the judge does not reject, or any control it rejects, fails the audit.
 
 **How it decides.**
@@ -455,6 +459,8 @@ flowchart TB
 Two tiers, one call site: on a laptop the audit runs inline at promotion — no daemon, no server, nothing to schedule; on a shared deployment the same call runs per promotion and a scheduled `mini-ork instruments oracle-integrity` adds out-of-band history, with `MO_ORACLE_INTEGRITY=0` for hosts that must not run it at all.
 
 ## ⑧ Judge validity (G10-T03): `mini_ork/gates/judge_validity.py`
+
+**Status (2026-11-30):** host-uncalled — host promotion_evaluate has no production caller (222219e0); `MO_JUDGE_VALIDITY` still selects shadow or enforce when the host runs.
 
 **What it checks.** Whether each reviewer-lane family's approval history agrees with independent execution evidence. Per lane, the audit reads `execution_traces.reviewer_verdict` and `verifier_results` for the same run; rows with an unknown verdict or no verifier rows are skipped, never counted as agreement.
 
@@ -486,6 +492,8 @@ Two tiers, one call site: on a laptop the audit runs inline at promotion — no 
 **Evidence.** A `reward_evidence_divergence` row per dropped reward (and per counted-but-not-dropped under `shadow`).
 
 ## ⑩ Verifier mutation discrimination (G05-T03): `mini_ork/gates/verifier_mutation.py`, `mini_ork/verify/catalog.py`, `mini_ork/certify/certificate.py`
+
+**Status (2026-11-30):** starved — needs a PROVEN verdict, `MO_OBSERVABLE_SPEC` and a card; no shipped run supplies all three.
 
 **What it checks.** Whether a verifier's verdict moves when six deterministic mutations are applied to its observed output (`value_flip`, `field_drop`, `type_swap`, `list_reorder`, `truncate_string`, `status_swap`).
 

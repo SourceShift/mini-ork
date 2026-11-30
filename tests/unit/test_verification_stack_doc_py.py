@@ -6,60 +6,36 @@ nobody: the table was dated "checked 2026-10-27" and the date was the only
 evidence. A renamed module, a removed knob, or a row claiming a state the code
 no longer has would leave the doc confidently wrong.
 
-Four assertions, each tied to a claim the doc actually makes:
+Five assertions, each tied to a claim the doc actually makes:
 
 * every module path it names exists (and a *removed* section's module is gone);
 * every ``MO_*`` knob it names is read somewhere in the runtime;
 * every table row has a numbered section, and every ``section ⑮``-style
   cross-reference resolves to one;
-* the state column equals :data:`PINNED_STATES` — changing the doc's claim is
-  a test edit, which is the point.
+* the state column equals :data:`PINNED_STATES`, which is now
+  :func:`mini_ork.verify.instrument_registry.doc_states` — changing a row's
+  claim means changing the registry, which the wiring test checks against code;
+* no row is allowed to say ``live`` when the registry records any other state.
 
-What this does NOT prove: that a "live" row runs where the doc says it runs.
-That is the runtime's job (the verify catalog and the publisher's level gate),
-and pretending a text parser settles it would be worse than the date.
+Whether a "live" row actually runs is the wiring test's job
+(``tests/unit/test_instrument_wiring.py``), not this text parser's.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
+from mini_ork.verify import instrument_registry
+
 REPO = Path(__file__).resolve().parents[2]
 DOC = REPO / "docs" / "architecture" / "verification-stack.md"
 
 NUMBERS = ("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭")
 
-#: The table's state column, verbatim. Editing a row's claim means editing this
-#: map — a reviewer then has to look at the section too.
-PINNED_STATES = {
-    "①": "on inside certify; shadow in code-fix",
-    "②": "on inside certify; shadow in code-fix",
-    "③": "live",
-    "④": "live",
-    # 2026-11-25: the promotion gate measures a gate that has no current record
-    # (deterministic operators only), so the consumer is also a producer — the
-    # same shape ⑦ took. `MO_GATE_HACKABILITY_PRODUCE=0` restores read-only.
-    "⑤": "live (deterministic operators, on demand)",
-    "⑥": "opt-in per recipe",
-    # 693dc18c made promotion_check the producer it used to only consume from:
-    # the hermetic audit runs inside the gate (~0.06 s, no network, no model).
-    "⑦": "live (hermetic, ~0.06 s)",
-    # 2026-11-11: unset now means `shadow` (the audit ran only when asked,
-    # which made a measured lane and an empty one read identically). The state
-    # column changes with it; enforcement is still the opt-in half.
-    "⑧": "live in shadow (the default); `1`/`enforce` quarantines",
-    "⑨": "live",
-    # 2026-11-25: the producer is the PROVEN behavioral verdict itself (it
-    # measures its own discrimination before exiting), and `mini-ork verify`
-    # is the consumer `rank_verifiers` never had — a below-floor pass is
-    # downgraded to unmeasured. `MO_VERIFIER_MUTATION_PRODUCE=0` restores
-    # production to the manual command.
-    "⑩": "live (baseline + up to six mutant probes per PROVEN verdict)",
-    "⑪": "removed (669c181c)",
-    "⑫": "certify only",
-    "⑬": "opt-in per recipe",
-    "⑭": "certify only",
-}
+#: The table's state column, verbatim, from the instrument registry. Editing a
+#: row's claim means editing the registry — a reviewer then has to look at the
+#: section too, and the wiring test re-derives the fact from the code.
+PINNED_STATES = instrument_registry.doc_states()
 
 _PATH_RE = re.compile(r"`((?:mini_ork|recipes|docs|db|config)/[^`]+?\.(?:py|md|sql|yaml|sh)|recipes/[^`]+/)`")
 _KNOB_RE = re.compile(r"`(MO_[A-Z0-9_]+)`")
@@ -125,6 +101,25 @@ def test_every_state_column_matches_the_pinned_claim():
     for num, cells in rows.items():
         actual[num] = cells[2].replace("**", "")
     assert actual == PINNED_STATES
+
+
+def test_no_row_claims_live_for_a_non_live_state():
+    """A row may say "live" only when the registry records live or shadow.
+
+    The registry's ``state`` is the source of truth, not the doc's own state
+    cell: a doc cell that still says "live" while the registry has moved on to
+    host-uncalled/starved must fail here.
+    """
+    rows = _rows(_doc())
+    bad = {}
+    for num, cells in rows.items():
+        instrument = instrument_registry.by_key(num)
+        state = instrument.state if instrument is not None else None
+        if state in ("live", "shadow"):
+            continue
+        if re.search(r"\blive\b", cells[2], re.IGNORECASE):
+            bad[num] = (state, cells[2])
+    assert not bad, f"these rows claim 'live' but are not live: {bad}"
 
 
 def test_every_named_module_exists():
