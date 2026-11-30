@@ -88,7 +88,7 @@ _DOC_STATE = {
     "⑪": "removed (669c181c)",
     "⑫": "certify only",
     "⑬": "opt-in per recipe (none declares recompute)",
-    "⑭": "certify only",
+    "⑭": "certify; code-fix when the kickoff supplies an independent check (shadow)",
 }
 
 
@@ -216,8 +216,11 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         "⑫", "Discrimination-anchored test evidence",
         "mini_ork/certify/discrimination.py", "score", "certify-only",
         entries=("mini_ork/certify/oracle.py::judge",),
-        note="only reached through mini-ork certify, and only when candidates "
-             "are passed.",
+        note="pool-based score() runs only through mini-ork certify, when "
+             "candidates are passed. Code-fix runs the single-pair form of this "
+             "evidence (base fails, patch passes) on a kickoff-supplied "
+             "independent check in mini_ork/certify/codefix_terms.py::"
+             "_discrimination_slot — record-only.",
     ),
     _inst(
         "⑬", "Behavioral recomputation", "mini_ork/certify/recompute.py",
@@ -234,9 +237,14 @@ INSTRUMENTS: tuple[Instrument, ...] = (
     ),
     _inst(
         "⑭", "Hidden regenerable checks", "mini_ork/certify/hidden_checks.py",
-        "plan_for", "certify-only",
-        entries=("mini_ork/certify/oracle.py::judge",),
-        note="only reached through mini-ork certify.",
+        "plan_for", "opt-in",
+        entries=(
+            "mini_ork/certify/oracle.py::judge",
+            "mini_ork/certify/codefix_terms.py::evaluate",
+        ),
+        note="on inside mini-ork certify; opt-in in code-fix, only when the "
+             "kickoff supplies an independent check (record-only in every "
+             "MO_CODEFIX_CERTIFY mode).",
     ),
     # ── the two code-fix shadow terms (⑮–⑯) ────────────────────────────────
     _inst(

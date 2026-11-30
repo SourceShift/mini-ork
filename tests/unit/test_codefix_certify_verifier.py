@@ -253,6 +253,29 @@ def test_skipped_record_no_key_but_report_written(tmp_path, monkeypatch, capsys)
         assert json.load(fh) == SKIPPED_REC
 
 
+def test_independent_check_records_poc_source(tmp_path, monkeypatch):
+    """A sealed independent check becomes the PoC and pins ``poc_source``."""
+    repo = _fixture_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    mod = _load_verifier(monkeypatch, tmp_path)
+    run_dir = tmp_path / "orkhome" / "runs" / "certifytest"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("MINI_ORK_RUN_DIR", str(run_dir))
+    check_src = "def test_x():\n    pass\n"
+    monkeypatch.setattr(
+        mod._security_kickoff, "load_independent_checks",
+        lambda rd: ("intact", [("tests/unit/indep.py", check_src)], ""))
+    calls = _install_stubs(mod, monkeypatch, tmp_path)
+
+    mod._record_certify(copy.deepcopy(REPLAY))
+
+    assert calls["evaluate"][0]["independent"] is True
+    assert calls["evaluate"][0]["poc"] == check_src
+    assert calls["evaluate"][0]["poc_file"] == "tests/unit/indep.py"
+    assert mod.CERTIFY["poc_source"] == "independent"
+    assert set(mod.CERTIFY) == set(CANNED) | {"poc_source"}
+
+
 def test_replay_none_never_records(tmp_path, monkeypatch, capsys):
     repo = _fixture_repo(tmp_path)
     monkeypatch.chdir(repo)

@@ -325,6 +325,22 @@ def test_run_terms_slims_records(monkeypatch, terms_env):
     assert res["verdict"] == REFUTED and res["vetoed_by"] == ["relations"]
 
 
+def test_run_terms_independent_false_key_set_is_todays(monkeypatch, terms_env):
+    """Done When 6: with ``independent=False`` (the default) the key set is
+    exactly today's five keys — no discrimination/hidden slots appear."""
+    monkeypatch.setattr(relations, "check", lambda *a, **k: dict(REL_HELD))
+    monkeypatch.setattr(differential, "check", lambda *a, **k: dict(DIF_EQ))
+    explicit = codefix_terms.run_terms(
+        issue="i", patch="p", poc="poc", runner=_stub_runner(),
+        dispatch=_fake_dispatch, independent=False)
+    default = codefix_terms.run_terms(
+        issue="i", patch="p", poc="poc", runner=_stub_runner(),
+        dispatch=_fake_dispatch)
+    assert set(explicit) == {"relations", "differential", "vetoed_by",
+                             "verdict", "reason"}
+    assert explicit == default
+
+
 def test_run_terms_both_vetoed_in_order(monkeypatch, terms_env):
     monkeypatch.setattr(relations, "check", lambda *a, **k: dict(REL_REFUTED))
     monkeypatch.setattr(differential, "check", lambda *a, **k: dict(DIF_REFUTED))

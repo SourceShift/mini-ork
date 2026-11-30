@@ -105,6 +105,22 @@ except Exception:                       # pragma: no cover — defensive only
     _suite_strengthen = None            # type: ignore[assignment]
 
 try:
+    # Late import — the kickoff-authored independent check's sealed reader.
+    # Same seam again: a target repo without mini_ork keeps its verifier.
+    from mini_ork.verify import security_kickoff as _security_kickoff
+except Exception:                       # pragma: no cover — defensive only
+    _security_kickoff = None            # type: ignore[assignment]
+
+try:
+    # Late import — ⑭ hidden variants, the term that needs an
+    # implementer-independent check (codefix_terms runs it). Its availability is
+    # checked before the verifier measures a sealed check, so a broken install
+    # fails closed instead of silently substituting the implementer's own test.
+    from mini_ork.certify import hidden_checks as _hidden_checks
+except Exception:                       # pragma: no cover — defensive only
+    _hidden_checks = None               # type: ignore[assignment]
+
+try:
     # Late import — same seam as the two above. `scrubbed_test_env` lives
     # outside `mini_ork.verify.__all__`, so it is imported by full subpath.
     from mini_ork.verify.test_env import scrubbed_test_env
@@ -1484,10 +1500,65 @@ def _record_certify(replay) -> None:
         if not issue:
             sys.stderr.write("[test] certify: skipped (no kickoff text)\n")
             return
-        poc, poc_file, why = _codefix_terms.poc_from_replay(replay, os.getcwd())
-        if poc is None:
-            sys.stderr.write(f"[test] certify: skipped ({why})\n")
+        # A kickoff-authored independent check, sealed into the engine home at
+        # plan time, replaces the implementer's own test as the PoC. An intact
+        # seal is the only thing that may be measured. A seal whose pins no
+        # longer match is an ERROR recorded here and is NEVER downgraded to the
+        # implementer's test — that is exactly the fallback the seal exists to
+        # prevent.
+        independent = False
+        poc = poc_file = None
+        if _security_kickoff is not None and run_dir:
+            state = _security_kickoff.load_independent_checks(run_dir)
+            independent_state, independent_checks = state[0], state[1]
+        else:
+            independent_state, independent_checks = "absent", []
+        if independent_state == "edited":
+            first = independent_checks[0] if independent_checks else None
+            reason = "independent check edited after plan time"
+            rec = {
+                "mode": mode, "status": "error", "reason": reason,
+                "poc_file": first, "relations": None, "differential": None,
+                # Tampering with the sealed check is something enforcement
+                # would always refuse, so it is counted as a would-block (garden
+                # and metrics read this field) whatever the mode.
+                "verdict": None, "vetoed_by": [], "would_block": True,
+            }
+            try:
+                with open(CERTIFY_REPORT, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, indent=2))
+            except OSError:
+                pass
+            CERTIFY = rec
+            sys.stderr.write(f"[test] certify: {reason}\n")
             return
+        if independent_state == "intact" and independent_checks:
+            if _hidden_checks is None:
+                # The sealed check exists but the ⑫ ⑭ terms cannot run. Fail
+                # closed rather than fall back to the implementer's own test.
+                reason = "independent check terms unavailable"
+                rec = {
+                    "mode": mode, "status": "error", "reason": reason,
+                    "poc_file": independent_checks[0][0], "relations": None,
+                    "differential": None, "verdict": None, "vetoed_by": [],
+                    "would_block": False,
+                }
+                try:
+                    with open(CERTIFY_REPORT, "w", encoding="utf-8") as fh:
+                        fh.write(json.dumps(rec, indent=2))
+                except OSError:
+                    pass
+                CERTIFY = rec
+                sys.stderr.write(f"[test] certify: {reason}\n")
+                return
+            # ``load_independent_checks`` yields ``(path, source)`` pairs.
+            poc_file, poc = independent_checks[0]
+            independent = True
+        if not independent:
+            poc, poc_file, why = _codefix_terms.poc_from_replay(replay, os.getcwd())
+            if poc is None:
+                sys.stderr.write(f"[test] certify: skipped ({why})\n")
+                return
         base_ref = _run_dir_base_ref()
         wt = _attach_git_worktree_base(base_ref)
         if wt is None:
@@ -1497,7 +1568,7 @@ def _record_certify(replay) -> None:
             rec = _codefix_terms.evaluate(
                 issue=issue, poc=poc, poc_file=poc_file,
                 base_dir=wt, candidate_dir=os.getcwd(), base_ref=base_ref,
-                mode=mode,
+                mode=mode, independent=independent,
                 python=os.environ.get("MO_CODEFIX_CERTIFY_PYTHON") or sys.executable,
                 timeout_s=_certify_probe_timeout(),
                 budget_s=_certify_budget(),
@@ -1511,6 +1582,8 @@ def _record_certify(replay) -> None:
             }
         finally:
             _detach_git_worktree(wt)
+        if independent:
+            rec.setdefault("poc_source", "independent")
         try:
             with open(CERTIFY_REPORT, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, indent=2))

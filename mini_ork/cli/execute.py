@@ -3649,6 +3649,24 @@ def _capture_pre_impl_baseline(run_dir):
                     _record_security_kickoff_error(
                         run_dir, "[security-kickoff] could not materialize: %s"
                         % exc)
+            # ── Independent-check kickoff (verification plan R15) ───────────
+            # A kickoff may carry the reproduction test the implementer must
+            # satisfy, written by whoever authored the kickoff. It is evidence
+            # ABOUT the patch, so it lands in the RUN DIR (never the target
+            # tree) and its manifest is sealed beside the security pins. A
+            # refusal prints one line and the run continues without it.
+            try:
+                independent = _security_kickoff.parse_independent(kickoff_text)
+            except Exception:
+                independent = None
+            if independent is not None:
+                try:
+                    _security_kickoff.materialize_independent(
+                        independent, run_dir)
+                except _security_kickoff.SecurityKickoffError as exc:
+                    print("[independent-check] refused: %s" % exc)
+                except OSError as exc:
+                    print("[independent-check] refused: %s" % exc)
     except Exception:
         pass
 

@@ -52,6 +52,23 @@ def test_every_state_is_one_of_states():
             f"{inst.key}: state {inst.state!r} is not one of {registry.STATES}")
 
 
+def test_independent_check_wiring_is_recorded_honestly():
+    """⑭ runs in code-fix (codefix_terms calls hidden_checks) only with a
+    kickoff independent check: opt-in. ⑫'s pool-based score() still needs
+    certify; code-fix runs only its single-pair form, which the note records."""
+    hidden = registry.by_key("⑭")
+    assert hidden.state == "opt-in", hidden.state
+    assert "mini_ork/certify/codefix_terms.py::evaluate" in hidden.entries, hidden.entries
+    assert hidden.doc_state == (
+        "certify; code-fix when the kickoff supplies an independent check (shadow)"
+    ), hidden.doc_state
+
+    disc = registry.by_key("⑫")
+    assert disc.state == "certify-only", disc.state
+    assert disc.doc_state == "certify only", disc.doc_state
+    assert "_discrimination_slot" in disc.note, disc.note
+
+
 # ── Contract item 3, rule by rule ───────────────────────────────────────────
 
 def test_wired_entries_reference_their_module_and_are_reachable():

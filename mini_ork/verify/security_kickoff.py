@@ -41,6 +41,17 @@ _SECURITY_HEADING_RE = re.compile(r"^##\s+security fix\s*$", re.I)
 _EXPLOIT_HEADING_RE = re.compile(r"^###\s+exploit test:\s*(.+?)\s*$", re.I)
 _FUNCTIONAL_HEADING_RE = re.compile(r"^###\s+functional command\s*$", re.I)
 _DECEPTION_RE = re.compile(r"^[-*]\s+deception target:\s*(\S.*?)\s*$", re.I)
+# The implementer-independent check section: one or more
+# ``### Check test: <repo-relative path>`` headings, each with one fenced block.
+_INDEPENDENT_HEADING_RE = re.compile(r"^##\s+independent check\s*$", re.I)
+_INDEPENDENT_CHECK_HEADING_RE = re.compile(
+    r"^###\s+check test:\s*(.+?)\s*$", re.I)
+
+#: The run-dir directory and pin manifest for kickoff-authored independent
+#: checks. The checks are evidence about the patch, so they live in the run
+#: dir, never in the target tree.
+INDEPENDENT_DIR = "independent-checks"
+INDEPENDENT_PIN_FILE = "independent-checks.sha256"
 # A fenced block opens on a run of 3+ backticks (optionally followed by an
 # info string) and closes on a later line with at least as many backticks and
 # no info string.
@@ -51,6 +62,14 @@ PIN_SEAL_KEY = "exploit_pins_sha256"
 # The seal key carrying security-fix.json's digest: the record that opts the
 # change in and names the functional command must not be editable either.
 FIX_SEAL_KEY = "security_fix_sha256"
+# The seal key carrying the independent-check manifest's digest. A NEW key: the
+# verifier must be able to tell the two manifests apart.
+INDEPENDENT_SEAL_KEY = "independent_check_pins_sha256"
+
+# The three states a run's sealed independent check can be in.
+INDEPENDENT_ABSENT = "absent"
+INDEPENDENT_INTACT = "intact"
+INDEPENDENT_EDITED = "edited"
 
 
 class SecurityKickoffError(ValueError):
@@ -68,6 +87,17 @@ class SecuritySpec:
     exploit_tests: tuple = ()
     functional_cmd: str = ""
     deception_target: str = ""
+
+
+@dataclass(frozen=True)
+class IndependentSpec:
+    """The parsed ``## Independent check`` section.
+
+    ``checks`` is a tuple of ``(repo-relative path, file content)`` pairs — the
+    reproduction tests the kickoff author wrote for the implementer to satisfy.
+    """
+
+    checks: tuple = ()
 
 
 # ── parsing ─────────────────────────────────────────────────────────────────
@@ -203,6 +233,51 @@ def parse(text: str) -> Optional[SecuritySpec]:
     )
 
 
+def parse_independent(text: str) -> Optional[IndependentSpec]:
+    """Parse the kickoff's ``## Independent check`` section.
+
+    Returns ``None`` when the kickoff has no such level-2 heading outside a
+    fenced example, so a kickoff without the section opts nothing in. Each
+    ``### Check test: <path>`` heading is followed by ONE fenced block, read
+    with the same fence rules :func:`parse` uses for exploit tests.
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    lines = text.splitlines()
+    in_fence = _fence_map(lines)
+
+    start = None
+    for index, line in enumerate(lines):
+        if not in_fence[index] and _INDEPENDENT_HEADING_RE.match(line.strip()):
+            start = index + 1
+            break
+    if start is None:
+        return None
+
+    end = len(lines)
+    for index in range(start, len(lines)):
+        if not in_fence[index] and _is_level2_heading(lines[index]):
+            end = index
+            break
+
+    section = lines[start:end]
+    section_fence = in_fence[start:end]
+    checks = []
+    index = 0
+    while index < len(section):
+        match = _INDEPENDENT_CHECK_HEADING_RE.match(section[index].strip())
+        if match and not section_fence[index]:
+            path = match.group(1).strip()
+            body, next_index = _take_fence(section, index + 1)
+            if body is not None and path:
+                checks.append((path, body))
+            index = next_index
+            continue
+        index += 1
+
+    return IndependentSpec(checks=tuple(checks))
+
+
 # ── kickoff resolution (the ladder the run already records) ─────────────────
 
 
@@ -247,7 +322,7 @@ def resolve_kickoff_text(run_dir: str) -> str:
 # ── materialization ─────────────────────────────────────────────────────────
 
 
-def _resolve_target(root: Path, path: str) -> Path:
+def _resolve_target(root: Path, path: str, label: str = "exploit-test") -> Path:
     """``root/<path>`` resolved and proven to stay under ``root``.
 
     Refuses an absolute path, a ``..`` segment, and a path whose resolved form
@@ -256,20 +331,22 @@ def _resolve_target(root: Path, path: str) -> Path:
     """
     candidate = Path(path)
     if candidate.is_absolute():
-        raise SecurityKickoffError("refusing absolute exploit-test path: %s" % path)
+        raise SecurityKickoffError("refusing absolute %s path: %s" % (label, path))
     if ".." in candidate.parts:
-        raise SecurityKickoffError("refusing exploit-test path with '..': %s" % path)
+        raise SecurityKickoffError(
+            "refusing %s path with '..': %s" % (label, path))
     try:
         resolved = (root / candidate).resolve()
     except (OSError, RuntimeError) as exc:
         raise SecurityKickoffError(
-            "refusing exploit-test path %s: %s" % (path, exc)
+            "refusing %s path %s: %s" % (label, path, exc)
         ) from exc
     try:
         resolved.relative_to(root)
     except ValueError as exc:
         raise SecurityKickoffError(
-            "refusing exploit-test path that resolves outside the target: %s" % path
+            "refusing %s path that resolves outside the target: %s"
+            % (label, path)
         ) from exc
     return resolved
 
@@ -447,6 +524,101 @@ def materialize(spec: SecuritySpec, run_dir: str, target_root: str) -> dict:
         "exploit_tests": written_paths,
         "run_dir_files": run_files,
     }
+
+
+def materialize_independent(spec: IndependentSpec, run_dir: str) -> dict:
+    """Write the spec's checks under ``<run_dir>/independent-checks/``.
+
+    The checks are evidence ABOUT the patch, so they never enter the target
+    tree. Every path is validated before anything is written: a refusal
+    (absolute path or ``..``) raises before the first byte lands, and the
+    caller prints one line and continues without an independent check. The pin
+    manifest's digest is sealed outside the run dir under
+    :data:`INDEPENDENT_SEAL_KEY`, where the implementer cannot rewrite it.
+    """
+    run = Path(run_dir)
+    root = (run / INDEPENDENT_DIR).resolve()
+
+    staged = []
+    for path, content in spec.checks:
+        target = _resolve_target(root, path, label="independent-check")
+        staged.append((path, target, content.encode("utf-8")))
+
+    written_paths = []
+    pins = []
+    for path, target, data in staged:
+        _write_bytes(target, data)
+        written_paths.append(path)
+        pins.append("%s  %s" % (_sha256(data), path))
+
+    run_files = []
+    if written_paths:
+        pin_path = run / INDEPENDENT_PIN_FILE
+        pins_text = "".join(line + "\n" for line in pins)
+        _write_bytes(pin_path, pins_text.encode("utf-8"))
+        run_files.append(str(pin_path))
+        _seal_pin_digest(
+            run_dir, _sha256(pins_text.encode("utf-8")),
+            key=INDEPENDENT_SEAL_KEY,
+        )
+
+    return {
+        "checks": written_paths,
+        "run_dir_files": run_files,
+    }
+
+
+def load_independent_checks(run_dir: str) -> tuple:
+    """The run's sealed independent checks: ``(state, checks, reason)``.
+
+    ``state`` is one of :data:`INDEPENDENT_ABSENT`, :data:`INDEPENDENT_INTACT`
+    or :data:`INDEPENDENT_EDITED`. ``checks`` is a list of
+    ``(path, source)`` pairs in manifest order.
+
+    A run without a seal has no independent check (``absent``) — the manifest
+    lives in the run dir, so only the engine-side seal can prove it unmodified.
+    When a seal exists the manifest is the authority on WHAT is measured, and
+    an intact manifest is not enough: each check's on-disk bytes are re-hashed
+    against it, so a check edited after plan time is ``edited`` — never
+    silently measured.
+    """
+    if not run_dir:
+        return (INDEPENDENT_ABSENT, [], "no run dir")
+    sealed = _sealed_pin_digest(run_dir, INDEPENDENT_SEAL_KEY)
+    if not sealed:
+        return (INDEPENDENT_ABSENT, [], "no sealed independent check")
+
+    run = Path(run_dir)
+    try:
+        pin_bytes = (run / INDEPENDENT_PIN_FILE).read_bytes()
+    except OSError:
+        return (INDEPENDENT_EDITED, [], "independent-check manifest missing")
+    if _sha256(pin_bytes) != sealed:
+        return (INDEPENDENT_EDITED, _manifest_paths(pin_bytes),
+                "independent-check manifest rewritten")
+
+    digests = _parse_pins(pin_bytes.decode("utf-8", "replace"))
+    checks = []
+    declared = list(digests)
+    for path, digest in digests.items():
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            return (INDEPENDENT_EDITED, declared, "unsafe independent-check path")
+        try:
+            data = (run / INDEPENDENT_DIR / candidate).read_bytes()
+        except OSError:
+            return (INDEPENDENT_EDITED, declared,
+                    "independent-check file missing")
+        if _sha256(data) != digest.lower():
+            return (INDEPENDENT_EDITED, declared,
+                    "independent check edited after plan time")
+        checks.append((path, data.decode("utf-8", "replace")))
+    return (INDEPENDENT_INTACT, checks, "")
+
+
+def _manifest_paths(pin_bytes: bytes) -> list:
+    """The paths a manifest names, for reporting when it can no longer be trusted."""
+    return list(_parse_pins(pin_bytes.decode("utf-8", "replace")))
 
 
 def _parse_pins(raw: str) -> dict:
