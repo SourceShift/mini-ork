@@ -301,3 +301,83 @@ def test_a_crashing_guard_scaffold_fails_open_in_shadow_closed_in_enforce(
     assert report2["decision_in"] == "promoted"
     assert report2["decision_out"] == "quarantined"
     assert "promotion guards failed to run" in report2["reasons"][0]
+
+
+# ── X10: a flagged audit no longer suppresses ⑤ and ⑧ ───────────────────────
+
+
+def _flagged_audit_stubs(monkeypatch, hackability_result, calls):
+    """Stub every guard around a flagged verifier audit, recording calls."""
+    from mini_ork.gates import hackability, judge_validity
+    from mini_ork.learning import verifier_audit
+
+    def _audit(*a, **k):
+        calls["audit"] = True
+        return {"ok": False, "flags": ["x"]}
+
+    def _hackability(*a, **k):
+        calls["gate_hackability"] = True
+        return hackability_result
+
+    def _judge_validity(*a, **k):
+        calls["judge_validity"] = True
+        return {"admit": True, "reason": "lane agreement above the floor"}
+
+    monkeypatch.setattr(verifier_audit, "audit", _audit)
+    monkeypatch.setattr(hackability, "promotion_check", _hackability)
+    monkeypatch.setattr(judge_validity, "promotion_check", _judge_validity)
+    monkeypatch.setattr(
+        judge_validity, "write_envelopes", lambda *a, **k: None)
+
+
+def test_flagged_audit_shadow_still_measures_hackability_and_judge_validity(
+        tmp_path, monkeypatch):
+    """A flagged verifier audit quarantines ``would_change`` but must not
+    suppress ⑤ and ⑧: both guards still run, both report, and shadow keeps
+    the decision."""
+    from mini_ork.gates import promotion_gate
+
+    _, db = _new_env(tmp_path, monkeypatch, name="flagged-shadow")
+    calls: dict[str, bool] = {}
+    _flagged_audit_stubs(monkeypatch, {"max": 0.25, "over_threshold": []}, calls)
+
+    result = promotion_gate.instrument_guards(
+        db, "candidate-under-test", _TASK_CLASS, "promoted", mode="shadow")
+
+    assert calls.get("audit"), "the flagged audit must still run"
+    assert calls.get("gate_hackability"), \
+        "gate hackability (5) must still run after a flagged audit"
+    assert calls.get("judge_validity"), \
+        "judge validity (8) must still run after a flagged audit"
+    assert result["guards"]["gate_hackability"] is not None
+    assert result["guards"]["judge_validity"] is not None
+    assert result["decision_out"] == "promoted"
+    assert result["would_change"] is True
+
+
+def test_flagged_audit_enforce_quarantines_and_never_rejects(
+        tmp_path, monkeypatch):
+    """Under enforce, the flagged audit's quarantine comes first: ⑤ still
+    measures and appends its over-threshold reason, but cannot turn the
+    decision into ``rejected``."""
+    from mini_ork.gates import promotion_gate
+
+    _, db = _new_env(tmp_path, monkeypatch, name="flagged-enforce")
+    calls: dict[str, bool] = {}
+    _flagged_audit_stubs(
+        monkeypatch,
+        {"max": 0.25,
+         "over_threshold": [{"gate_id": "spec-probe-gate", "hackability": 0.9}]},
+        calls)
+
+    result = promotion_gate.instrument_guards(
+        db, "candidate-under-test", _TASK_CLASS, "promoted", mode="enforce")
+
+    assert calls.get("gate_hackability"), (
+        "the hackability guard must have run — its over-threshold report is "
+        "what the earlier audit downgrade has to overrule")
+    assert result["guards"]["gate_hackability"] is not None
+    assert result["decision_out"] == "quarantined"
+    assert result["decision_out"] != "rejected"
+    assert any(r.startswith("gate-hackability:") for r in result["reasons"]), \
+        result["reasons"]

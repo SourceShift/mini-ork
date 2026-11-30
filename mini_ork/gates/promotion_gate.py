@@ -314,8 +314,11 @@ def instrument_guards(
 
     Scope: the verifier audit, ⑤ and ⑧ are promote-scoped — they run only when
     the decision under evaluation is ``"promoted"``, exactly the branch
-    ``promotion_evaluate`` ran them on before this refactor. ⑦ is a producer on
-    every call, so a non-promote decision still writes
+    ``promotion_evaluate`` ran them on before this refactor. Each of the three
+    runs independently of the others' results: ⑤ and ⑧ still measure and write
+    their records after a flagged verifier audit, which cannot suppress their
+    measurement — it only takes precedence in the downgrade order below. ⑦ is
+    a producer on every call, so a non-promote decision still writes
     ``oracle-integrity/latest.json`` (and, by design, produces only that
     record).
 
@@ -360,95 +363,102 @@ def instrument_guards(
                     "verifier-audit:" + ",".join(audit.get("flags", [])))
                 if effective == "promoted":
                     effective = "quarantined"
-            else:
-                # ── Gate-hackability consumer (G09-T05) ───────────────────
-                # A promote resting on a gate measured above the ceiling is a
-                # reject, never a quarantine: the defect is the instrument's.
-                hk_enabled = os.environ.get(
-                    "MO_PROMOTION_GATE_HACKABILITY", "1") != "0"
-                if hk_enabled:
-                    try:
-                        from mini_ork.gates import hackability
-                        guards["gate_hackability"] = hackability.promotion_check(
-                            db_path, task_class)
-                    except Exception as exc:  # noqa: BLE001 — fail-open
-                        print(
-                            f"promotion_evaluate: gate-hackability check "
-                            f"failed: {exc}",
-                            file=sys.stderr,
-                        )
-                        guards["gate_hackability"] = _guard_error(exc)
-                    gate_hk = guards["gate_hackability"]
-                    if (isinstance(gate_hk, dict)
-                            and gate_hk.get("over_threshold")):
-                        over = gate_hk["over_threshold"]
-                        parts = ",".join(
-                            f"{o['gate_id']}={o['hackability']:.3f}"
-                            for o in over)
-                        reasons.append(
-                            f"gate-hackability:{parts}>{gate_hk['max']:g}")
-                        if effective == "promoted":
-                            effective = "rejected"
 
-                # ── Judge-validity consumer (G10-T03) ─────────────────────
+            # ── Gate-hackability consumer (G09-T05) ───────────────────────
+            # A promote resting on a gate measured above the ceiling is a
+            # reject, never a quarantine: the defect is the instrument's.
+            # Promote-scoped and independent of the audit above: ⑤ measures
+            # and records even when the audit already flagged (it cannot then
+            # change the decision — the audit's downgrade came first).
+            hk_enabled = os.environ.get(
+                "MO_PROMOTION_GATE_HACKABILITY", "1") != "0"
+            if hk_enabled:
                 try:
-                    from mini_ork.gates import judge_validity
-                    jv_mode = judge_validity.mode()
+                    from mini_ork.gates import hackability
+                    guards["gate_hackability"] = hackability.promotion_check(
+                        db_path, task_class)
                 except Exception as exc:  # noqa: BLE001 — fail-open
                     print(
-                        f"promotion_evaluate: judge-validity import failed: "
+                        f"promotion_evaluate: gate-hackability check "
+                        f"failed: {exc}",
+                        file=sys.stderr,
+                    )
+                    guards["gate_hackability"] = _guard_error(exc)
+                gate_hk = guards["gate_hackability"]
+                if (isinstance(gate_hk, dict)
+                        and gate_hk.get("over_threshold")):
+                    over = gate_hk["over_threshold"]
+                    parts = ",".join(
+                        f"{o['gate_id']}={o['hackability']:.3f}"
+                        for o in over)
+                    reasons.append(
+                        f"gate-hackability:{parts}>{gate_hk['max']:g}")
+                    if effective == "promoted":
+                        effective = "rejected"
+
+            # ── Judge-validity consumer (G10-T03) ─────────────────────────
+            # Promote-scoped and independent of the audit: ⑧ measures and
+            # writes its envelope even after a flagged audit. Only an
+            # ``enforce`` run whose decision is still promoted appends a reason
+            # and is downgraded.
+            try:
+                from mini_ork.gates import judge_validity
+                jv_mode = judge_validity.mode()
+            except Exception as exc:  # noqa: BLE001 — fail-open
+                print(
+                    f"promotion_evaluate: judge-validity import failed: "
+                    f"{exc}",
+                    file=sys.stderr,
+                )
+                jv_mode = "off"
+            if jv_mode != "off":
+                from mini_ork.gates import judge_validity
+
+                jv: dict[str, Any] | None = None
+                try:
+                    jv = judge_validity.promotion_check(db_path)
+                except Exception as exc:  # noqa: BLE001 — fail-open
+                    print(
+                        f"promotion_evaluate: judge-validity check failed: "
                         f"{exc}",
                         file=sys.stderr,
                     )
-                    jv_mode = "off"
-                if jv_mode != "off":
-                    from mini_ork.gates import judge_validity
-
-                    jv: dict[str, Any] | None = None
+                if jv is not None:
+                    judge_val: dict[str, Any] = {
+                        "status": "measured",
+                        "reason": jv.get("reason", ""),
+                        "admit": jv.get("admit"),
+                    }
+                    if jv_mode == "shadow":
+                        judge_val["mode"] = "shadow"
                     try:
-                        jv = judge_validity.promotion_check(db_path)
+                        judge_validity.write_envelopes(db_path, jv)
                     except Exception as exc:  # noqa: BLE001 — fail-open
                         print(
-                            f"promotion_evaluate: judge-validity check failed: "
-                            f"{exc}",
+                            f"promotion_evaluate: judge-validity envelope "
+                            f"write failed: {exc}",
                             file=sys.stderr,
                         )
-                    if jv is not None:
-                        judge_val: dict[str, Any] = {
-                            "status": "measured",
-                            "reason": jv.get("reason", ""),
-                            "admit": jv.get("admit"),
-                        }
-                        if jv_mode == "shadow":
-                            judge_val["mode"] = "shadow"
-                        try:
-                            judge_validity.write_envelopes(db_path, jv)
-                        except Exception as exc:  # noqa: BLE001 — fail-open
-                            print(
-                                f"promotion_evaluate: judge-validity envelope "
-                                f"write failed: {exc}",
-                                file=sys.stderr,
-                            )
-                        if (jv_mode == "enforce"
-                                and jv.get("admit") is False
-                                and effective == "promoted"):
-                            reasons.append(
-                                "judge_validity_below_threshold:"
-                                f"{jv.get('reason', '')}")
-                            effective = "quarantined"
-                    else:
-                        reason = "no measured lanes"
-                        try:
-                            unmeasured = judge_validity.audit(
-                                db_path, limit=judge_validity.rows_limit())
-                            reason = unmeasured.get("reason", reason)
-                            judge_validity.write_envelopes(db_path, unmeasured)
-                        except Exception as exc:  # noqa: BLE001 — fail-open
-                            reason = f"audit unavailable: {exc}"
-                        judge_val = {"status": "unmeasured", "reason": reason}
-                        if jv_mode == "shadow":
-                            judge_val["mode"] = "shadow"
-                    guards["judge_validity"] = judge_val
+                    if (jv_mode == "enforce"
+                            and jv.get("admit") is False
+                            and effective == "promoted"):
+                        reasons.append(
+                            "judge_validity_below_threshold:"
+                            f"{jv.get('reason', '')}")
+                        effective = "quarantined"
+                else:
+                    reason = "no measured lanes"
+                    try:
+                        unmeasured = judge_validity.audit(
+                            db_path, limit=judge_validity.rows_limit())
+                        reason = unmeasured.get("reason", reason)
+                        judge_validity.write_envelopes(db_path, unmeasured)
+                    except Exception as exc:  # noqa: BLE001 — fail-open
+                        reason = f"audit unavailable: {exc}"
+                    judge_val = {"status": "unmeasured", "reason": reason}
+                    if jv_mode == "shadow":
+                        judge_val["mode"] = "shadow"
+                guards["judge_validity"] = judge_val
 
         # ── Oracle-integrity producer (vt8) — every call ──────────────────
         oi_mod = None
