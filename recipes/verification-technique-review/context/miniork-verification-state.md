@@ -92,11 +92,6 @@ most are blocked on an input the runtime does not yet produce, not on code.
   request/response (RESTOR 2607.23963). The declared `checklist` is what makes the
   check complete; an incomplete checklist is the dominant agentic-verification
   failure mode (WebTestBench 2603.25226).
-- **Committee aggregation** — `mini_ork/verify/committee.py`. REFUTED outranks;
-  confidence-weighted strict-majority PROVEN vs UNVERIFIED; DECORRELATION guard
-  requires PROVEN from ≥2 distinct surfaces.
-- **Reward write-back** — `mini_ork/verify/reward.py`. PROVEN→1.0, REFUTED→0.0,
-  **UNVERIFIED→None (no training target)**.
 - **Verifier catalog + ranking** — `mini_ork/verify/catalog.py`. `VerifierCard`
   (kind, surface, cost, stats) scored by `discrimination × consistency /
   (1+cost) − fuzz_penalty`; cards in `verifiers/*.card.yaml`.
@@ -106,10 +101,14 @@ most are blocked on an input the runtime does not yet produce, not on code.
   liveness_gate, custom; extensions register via
   `register_gate_evaluator(type, fn)` (e.g. `abstain_gate`, `agent_s_gui`).
   Unknown type → `defer`, never `pass`. Oracle gates seeded by `gate_bootstrap`.
-- **Promotion gate** — `mini_ork/gates/promotion_gate.py`. No measurement →
-  rejected; Δutility ≤ 0 → quarantined; counts DISTINCT `run_id`; verifier/oracle
-  VALIDITY audit sub-family (frozen-control phantom gains, pass@k misuse). Now
-  also refuses a promote resting on a hackable gate (⑤). No human-approval branch.
+- **Promotion gate** — `mini_ork/gates/promotion_gate.py`. `promotion_evaluate` has
+  had no production caller since `222219e0` deleted the promote path; the entry
+  remains only as the test-facing host. The instrument guards it hosts — ⑤
+  hackability, ⑦ oracle integrity, ⑧ judge validity — run at `mini-ork apply`
+  through `promotion_gate.instrument_guards` (`ed3f3b3d`), in shadow by default:
+  `MO_PROMOTION_GUARDS` records the audit without changing the decision, and
+  enforce quarantines. Apply itself is default-off and has not run in the live
+  install since 2026-10-13, so the guards have no live firing data.
 - **Frozen probe scorer** — `mini_ork/learning/probe_scorer.py` (GRASP 2605.29668).
   Accepts a directive mutation only when fix-rate improves on a FROZEN balanced
   probe set and the per-task no-regression budget holds.
@@ -121,7 +120,7 @@ most are blocked on an input the runtime does not yet produce, not on code.
   executes, target, preserve. REFUTED → fail+rollback; anything else → withhold
   commit, keep the fix in the tree. `REQUIRED_LEVELS` lives in
   `mini_ork/verify/levels.py:51`.
-- **Other acting gates** — `artifact_contract.py`, `honest_ci_gate.py`,
+- **Other acting gates** — `artifact_contract.py`,
   `panel_bias.py`, `coord_gate.py` / `coalition_gate.py` / `scope_overlap.py`,
   `cw_por.py` (fails CLOSED), `refute_or_promote_gate.py`,
   `mutation_adversary.py`, `gate_fuzzer.py`, `rubric_scoring.py` /
@@ -170,6 +169,27 @@ most are blocked on an input the runtime does not yet produce, not on code.
   **Default OFF** — the loop does not stop for a human unless configured.
 - **Agent-S GUI gate** — `mini_ork/gates/agent_s_smoke.py`,
   `agent_s_driver.py` (56015c8f, 39a485b4). Advisory; drives gui-agents 0.3.2.
+
+## Present but not called (registry state `orphan`)
+
+Before calling anything "shipped" or "acting", check the registry: `mini-ork
+instruments status` (backed by `mini_ork/verify/instrument_registry.py`) records
+where each instrument actually runs, and a row whose state is `orphan` has no
+production importer — it ships nothing today. Each module below is such a row:
+no production file imports it; only its own module and tests reference it (a
+package `__init__` re-export is not a caller).
+
+- `mini_ork/verify/mutant_audit.py` — no production file imports it.
+- `mini_ork/verify/untrusted_content.py` — no production file imports it.
+- `mini_ork/gates/krippendorff_alpha_gate.py` — no production file imports it.
+- `mini_ork/gates/citation_verifier_mechanical.py` — no production file imports
+  it.
+- `mini_ork/gates/honest_ci_gate.py` — no production file imports it (it was
+  listed among the acting gates above until 2026-11-30).
+- `mini_ork/verify/committee.py` — no production file imports it (a package
+  `__init__` re-export is not a caller).
+- `mini_ork/verify/reward.py` — no production file imports it (a package
+  `__init__` re-export is not a caller).
 
 ## Shipped as MEASUREMENT only (acting half deliberately not wired)
 

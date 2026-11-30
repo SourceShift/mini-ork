@@ -8,10 +8,12 @@ this module calls the two veto terms directly, in shadow: the verdict is recorde
 in the verifier payload (`verifier_test.json` key `certify`) and in
 `certify_terms.json`, and never changes the verifier's `pass` or exit code.
 
-The replay has already proven the delta gate with a real test that fails on the
-base and passes on the candidate, so that test is the PoC. Discrimination (needs
-a pool of known-correct/known-bad patches) and hidden checks (the PoC is the
-implementer's own test) are deliberately left out.
+By default the replay's already-proven delta test — a real test that fails on the
+base and passes on the candidate — is the PoC. When the kickoff supplies a sealed
+independent check, that check is the PoC instead (the implementer did not author
+it), and the two layers the replay's own test cannot feed run too, in shadow:
+single-pair discrimination (⑫'s base-fails/patch-passes shape,
+`_discrimination_slot`) and hidden identity-renamed variants (⑭, `_hidden_slot`).
 """
 from __future__ import annotations
 
