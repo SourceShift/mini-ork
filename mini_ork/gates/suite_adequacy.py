@@ -12,9 +12,10 @@ Design constraints (all load-bearing):
 * stdlib-only and offline — no LLM, no network, no ``mini_ork.dispatch``, and
   nothing imported from ``mini_ork.gates.mutation_adversary`` (that module
   mutates LLM-authored ``git apply``-able diffs, not AST nodes; there is no
-  reusable AST mutator there). The only mini-ork import is ``scrubbed_test_env``
-  so the child suite cannot leak the operator's credentials or mini-ork state
-  pointers into the audit.
+  reusable AST mutator there). The only mini-ork imports are
+  ``scrubbed_test_env`` so the child suite cannot leak the operator's
+  credentials or mini-ork state pointers into the audit, and the stdlib-only
+  ``verify.knobs`` token parser.
 * copy, never touch — the live tree is never opened for writing. The audit runs
   inside a ``tempfile.mkdtemp`` + ``shutil.copytree`` copy that is always
   ``rmtree``-d in ``finally``.
@@ -46,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mini_ork.verify import knobs
 from mini_ork.verify.test_env import scrubbed_test_env
 
 __all__ = [
@@ -129,9 +131,14 @@ class _Site:
 
 
 def enabled(environ=None) -> bool:
-    """True only when ``MO_SUITE_ADEQUACY == "1"`` (DEFAULT ON; ``"0"`` disables)."""
+    """True unless ``MO_SUITE_ADEQUACY`` is an off token (DEFAULT ON).
+
+    Delegates to :func:`mini_ork.verify.knobs.flag`, so ``0``/``off``/``false``/
+    ``no`` disable the audit while ``1``/``on``/``true``/``yes`` (and unset) keep
+    it on; an unrecognised token falls back to ON with a one-time warning.
+    """
     src = os.environ if environ is None else environ
-    return src.get("MO_SUITE_ADEQUACY", "1") == "1"
+    return knobs.flag("MO_SUITE_ADEQUACY", src.get("MO_SUITE_ADEQUACY"), True)
 
 
 def settings(environ=None) -> dict:

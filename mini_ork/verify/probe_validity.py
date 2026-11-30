@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+from mini_ork.verify import knobs
+
 FLAG = "MO_PROBE_VALIDITY"
 DEFAULT_PROBE_TIMEOUT_S = 120.0
 OUTPUT_TAIL_CHARS = 2000
@@ -51,7 +53,13 @@ BASE_TREE_UNAVAILABLE = "base_tree_unavailable"
 
 
 def mode(environ: dict | None = None) -> str:
-    """``off`` (default), ``enforce`` (``MO_PROBE_VALIDITY=1``) or ``shadow``.
+    """``off`` (default), ``enforce`` or ``shadow`` from ``MO_PROBE_VALIDITY``.
+
+    Delegates the token decision to :func:`mini_ork.verify.knobs.mode`, so
+    ``1`` and ``enforce`` (and ``true``/``on``/``yes``) both mean *enforce* and
+    ``0``/``off``/``false``/``no`` mean *off*; an unrecognised token falls back
+    to the ``off`` default with a one-time warning instead of being silently
+    dropped.
 
     Shadow runs every check and records what it WOULD block
     (``probe-validity.json`` + a task_runs note) but never blocks — the data
@@ -63,7 +71,7 @@ def mode(environ: dict | None = None) -> str:
         from mini_ork.context import context_env
 
         raw = context_env(FLAG, "0")
-    return {"1": "enforce", "shadow": "shadow"}.get(raw, "off")
+    return knobs.mode(FLAG, raw, "off")
 
 
 def enabled(environ: dict | None = None) -> bool:

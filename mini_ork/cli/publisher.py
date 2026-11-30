@@ -689,13 +689,15 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             set_status(db, run_id, "failed")
             return 0, "levels_unverified"
         print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
-    # ── probe validity (I1, MO_PROBE_VALIDITY=1|shadow, default OFF): a verify
-    # that proved nothing, an aliased probe, or a probe that already passes on
-    # the untouched tree cannot publish. `shadow` evaluates and records what it
-    # would block, but never blocks and prints nothing.
-    _pv_mode = context_env("MO_PROBE_VALIDITY", "0")
-    if _pv_mode in ("1", "shadow"):
-        from mini_ork.verify import probe_validity as _pv  # noqa: PLC0415
+    # ── probe validity (I1, MO_PROBE_VALIDITY=1|shadow|enforce, default OFF): a
+    # verify that proved nothing, an aliased probe, or a probe that already
+    # passes on the untouched tree cannot publish. `shadow` evaluates and
+    # records what it would block, but never blocks and prints nothing. The
+    # mode comes from probe_validity.mode() so this block can never drift from
+    # the module's own token parser.
+    from mini_ork.verify import probe_validity as _pv  # noqa: PLC0415
+    _pv_mode = _pv.mode()
+    if _pv_mode != "off":
         roots = load_run_roots(run_dir) if run_dir else None
         target = (roots.target if roots else "") or context_env("MO_TARGET_CWD", "")
         plan_path = context_env("MINI_ORK_PLAN_PATH", "") or (os.path.join(run_dir, "plan.json") if run_dir else "")

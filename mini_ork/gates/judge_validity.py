@@ -26,7 +26,9 @@ Env knobs (read at call time, never cached at import):
                               and records envelopes but never quarantines.
                               ``"0"``/``"off"``/``"false"``/``"no"`` disable it
                               outright; ``"enforce"``/``"1"`` enables the
-                              quarantine path. The audit's *inputs* come from
+                              quarantine path; an unrecognised token resolves
+                              to the ``shadow`` default (never ``enforce``).
+                              The audit's *inputs* come from
                               the runtime (``execution_traces`` and
                               ``verifier_results`` are written whether or not
                               this runs); the knob only decides when the
@@ -86,10 +88,6 @@ _REJECT_TOKENS = frozenset(
 # to the family vocabulary.
 _FAMILY_TOKENS = ("opus", "glm", "minimax", "deepseek", "kimi", "codex")
 
-_OFF_VALUES = frozenset({"", "0", "off", "false", "no"})
-_SHADOW_VALUES = frozenset({"shadow"})
-
-
 # ── env knobs ────────────────────────────────────────────────────────────────
 
 
@@ -104,16 +102,17 @@ def mode() -> str:
     decides to ask. ``enforce`` (``"1"``, ``"true"``, ``"enforce"``, …) keeps
     today's quarantine path. ``off`` covers
     ``""``/``"0"``/``"false"``/``"no"``/``"off"``.
+
+    Delegates to :func:`mini_ork.verify.knobs.mode` with ``empty="off"``, so an
+    unset knob is ``shadow``, an empty string is ``off``, and an unrecognised
+    token falls back to the ``shadow`` default (never ``enforce``) with a
+    one-time warning instead of being silently applied as a downgrade.
     """
-    raw = os.environ.get("MO_JUDGE_VALIDITY")
-    if raw is None:
-        return "shadow"
-    token = str(raw).strip().lower()
-    if token in _OFF_VALUES:
-        return "off"
-    if token in _SHADOW_VALUES:
-        return "shadow"
-    return "enforce"
+    from mini_ork.verify import knobs  # noqa: PLC0415 — keep import-time stdlib-only
+
+    return knobs.mode(
+        "MO_JUDGE_VALIDITY", os.environ.get("MO_JUDGE_VALIDITY"), "shadow", empty="off"
+    )
 
 
 def enabled() -> bool:

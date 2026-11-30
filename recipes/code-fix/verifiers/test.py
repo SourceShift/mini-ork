@@ -91,6 +91,13 @@ except Exception:                       # pragma: no cover — defensive only
     _suite_adequacy = None              # type: ignore[assignment]
 
 try:
+    # Late import — the shared verification-knob token parser (stdlib-only).
+    # Same seam again: a target repo without mini_ork keeps its verifier.
+    from mini_ork.verify import knobs as _knobs
+except Exception:                       # pragma: no cover — defensive only
+    _knobs = None                       # type: ignore[assignment]
+
+try:
     # Late import — the shadow certify terms (relations ① + differential ②).
     # Same seam again: a target repo without mini_ork keeps its verifier.
     from mini_ork.certify import codefix_terms as _codefix_terms
@@ -1689,7 +1696,12 @@ def _green_pass(reason, post_rc, replay=None, require_adequate=False):
     """
     if replay is not None:
         _record_certify(replay)
-    if os.environ.get("MO_SUITE_ADEQUACY", "1") != "1":
+    _adequacy_raw = os.environ.get("MO_SUITE_ADEQUACY", "1")
+    if _knobs is not None:
+        _adequacy_on = _knobs.flag("MO_SUITE_ADEQUACY", _adequacy_raw, True)
+    else:  # pragma: no cover — mini_ork unavailable: keep the default-on rule
+        _adequacy_on = _adequacy_raw.strip().lower() not in {"0", "off", "false", "no"}
+    if not _adequacy_on:
         if require_adequate:
             return emit_unverified(
                 post_rc,

@@ -628,7 +628,7 @@ def test_publish_decision_na():
 def test_enabled_knob():
     assert L.enabled({}) is True
     assert L.enabled({"MO_LEVEL_VECTOR": "0"}) is False
-    assert L.enabled({"MO_LEVEL_VECTOR": "true"}) is False
+    assert L.enabled({"MO_LEVEL_VECTOR": "true"}) is True
     assert L.enabled({"MO_LEVEL_VECTOR": "1"}) is True
 
 

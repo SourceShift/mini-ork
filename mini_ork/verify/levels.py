@@ -29,8 +29,9 @@ to ``"n/a"`` when the replay instrument does not apply to the test runner
 
 Opt-out knob ``MO_LEVEL_VECTOR`` (DEFAULT ON; ``"0"`` disables). The knob is
 read ONLY by :func:`enabled`; :func:`derive_levels` / :func:`level_report`
-never read it. Only ``"1"`` (or unset) enables — ``"0"``, ``"true"`` and any
-other value are OFF.
+never read it. ``"0"``/``"off"``/``"false"``/``"no"`` disable it and
+``"1"``/``"on"``/``"true"``/``"yes"`` (or unset) keep it on, via the shared
+``mini_ork.verify.knobs`` token parser.
 
 Import-time contract: stdlib + ``mini_ork.context.context_env`` + the three
 status constants. No ``subprocess``, no ``mini_ork.cli`` / ``mini_ork.dispatch``,
@@ -42,6 +43,7 @@ import json
 import os
 
 from mini_ork.context import context_env
+from mini_ork.verify import knobs
 from mini_ork.verify.behavioral import PROVEN, REFUTED, UNVERIFIED
 
 LEVELS = ("applies", "executes", "target", "preserve", "contract")
@@ -90,13 +92,19 @@ def required_levels(task_class):
 
 
 def enabled(environ=None):
-    """True only when ``MO_LEVEL_VECTOR == "1"`` (DEFAULT ON; ``"0"`` disables).
+    """True unless ``MO_LEVEL_VECTOR`` is an off token (DEFAULT ON).
 
-    Reads ``environ`` when given, else ``context_env("MO_LEVEL_VECTOR", "1")``.
+    Reads ``environ`` when given, else ``context_env("MO_LEVEL_VECTOR", "1")``,
+    and delegates the token decision to :func:`mini_ork.verify.knobs.flag`, so
+    ``0``/``off``/``false``/``no`` disable the gate and ``1``/``on``/``true``/
+    ``yes`` (and unset) keep it on; an unrecognised token falls back to ON with
+    a one-time warning.
     """
     if environ is not None:
-        return environ.get("MO_LEVEL_VECTOR", "1") == "1"
-    return context_env("MO_LEVEL_VECTOR", "1") == "1"
+        raw = environ.get("MO_LEVEL_VECTOR", "1")
+    else:
+        raw = context_env("MO_LEVEL_VECTOR", "1")
+    return knobs.flag("MO_LEVEL_VECTOR", raw, True)
 
 
 def target_waiver_allowed(environ=None):

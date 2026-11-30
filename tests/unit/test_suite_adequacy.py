@@ -258,7 +258,7 @@ def test_enabled_knob():
     assert suite_adequacy.enabled({}) is True
     assert suite_adequacy.enabled({"MO_SUITE_ADEQUACY": "0"}) is False
     assert suite_adequacy.enabled({"MO_SUITE_ADEQUACY": "1"}) is True
-    assert suite_adequacy.enabled({"MO_SUITE_ADEQUACY": "true"}) is False
+    assert suite_adequacy.enabled({"MO_SUITE_ADEQUACY": "true"}) is True
 
 
 def test_settings_defaults():

@@ -346,7 +346,11 @@ def test_sdd_test_validity_flags_aliasing_only_with_the_flag(tmp_path, monkeypat
 def test_mode_parsing() -> None:
     assert pv.mode({}) == "off" and pv.mode({"MO_PROBE_VALIDITY": "0"}) == "off"
     assert pv.mode({"MO_PROBE_VALIDITY": "1"}) == "enforce" and pv.mode({"MO_PROBE_VALIDITY": "shadow"}) == "shadow"
-    assert pv.mode({"MO_PROBE_VALIDITY": "yes"}) == "off"
+    # ``enforce`` is the token the settings catalogue documents; the shared
+    # parser must resolve it (and the other on-tokens) to enforce, not off.
+    assert pv.mode({"MO_PROBE_VALIDITY": "enforce"}) == "enforce"
+    assert pv.mode({"MO_PROBE_VALIDITY": "true"}) == "enforce"
+    assert pv.mode({"MO_PROBE_VALIDITY": "yes"}) == "enforce"
     assert pv.enabled({"MO_PROBE_VALIDITY": "1"}) and not pv.enabled({"MO_PROBE_VALIDITY": "shadow"})
 
 

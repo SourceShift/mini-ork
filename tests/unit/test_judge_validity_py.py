@@ -790,6 +790,18 @@ def test_mode_and_enabled_pairing(monkeypatch, raw, expected):
     assert judge_validity.enabled() == (expected != "off")
 
 
+def test_an_unknown_token_resolves_to_shadow(monkeypatch):
+    """An unknown token falls back to the default, never silently to enforce."""
+    monkeypatch.setenv("MO_JUDGE_VALIDITY", "not-a-token")
+    assert judge_validity.mode() == "shadow"
+
+
+def test_an_empty_string_resolves_to_off(monkeypatch):
+    """An empty value keeps its pre-existing meaning: off (``empty="off"``)."""
+    monkeypatch.setenv("MO_JUDGE_VALIDITY", "")
+    assert judge_validity.mode() == "off"
+
+
 def test_gate_shadow_records_below_floor_without_quarantining(
         tmp_path, isolated_gate_env, monkeypatch):
     db = _gate_db(tmp_path, judge_history="failing")

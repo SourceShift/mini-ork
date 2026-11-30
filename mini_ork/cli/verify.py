@@ -25,6 +25,7 @@ from mini_ork.context import context_env
 
 from mini_ork.gates import gate_registry
 from mini_ork.runtime.contract import run_check  # routing helper (kickoff §2)
+from mini_ork.verify import knobs
 from mini_ork.verify.levels import ABSTAIN_RC, abstain_kind
 
 _USAGE = """Usage: mini-ork verify <artifact-path> [--plan <plan.json>] [--task-class <name>] [--dry-run]
@@ -684,10 +685,11 @@ def _write_verification_manifest(
         })
 
     adequacy = os.environ.get("MO_SUITE_ADEQUACY", "1")
+    adequacy_on = knobs.flag("MO_SUITE_ADEQUACY", adequacy, True)
     instruments.append({
         "instrument": "suite_adequacy",
-        "status": ("ran" if adequacy == "1" else "skipped") if codefix_recipe else "not_applicable",
-        "knob": "" if adequacy == "1" else f"MO_SUITE_ADEQUACY={adequacy}",
+        "status": ("ran" if adequacy_on else "skipped") if codefix_recipe else "not_applicable",
+        "knob": "" if adequacy_on else f"MO_SUITE_ADEQUACY={adequacy}",
         "detail": "" if codefix_recipe else "not a code-fix recipe",
     })
 
