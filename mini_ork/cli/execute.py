@@ -3448,15 +3448,32 @@ def _pre_impl_seal_path(run_dir):
 def _write_pre_impl_seal(run_dir, ref, roots):
     """Seal ``pre-implementer-ref`` + the roots hash outside the run dir.
 
-    Idempotent by construction: only called from the one-shot capture, which
-    returns early once the run-dir ref exists. Best-effort — a missing home or
-    unwritable store must not abort the capture — but the ground-truth check
-    fails closed only when a seal it can read disagrees.
+    Read-modify-write: the seal file is shared with the authoring window and
+    the security-fix / independent-check / deception pins, so a baseline refresh
+    (a recovery that re-captures a stale baseline) must update ONLY the three
+    baseline keys and keep every other key. A wholesale rewrite silently erased
+    those seals, after which a late ``authored-evidence.md`` could be sealed as
+    intact (Q3a reviewer residual). The write goes through a tmp file and
+    ``os.replace`` so a crash mid-write never leaves a truncated seal.
+
+    Best-effort — a missing home or unwritable store must not abort the capture
+    — but the ground-truth check fails closed only when a seal it can read
+    disagrees. An unreadable or non-dict seal is treated as empty: the baseline
+    keys are still written, and no other key is invented.
     """
     seal_path = _pre_impl_seal_path(run_dir)
     if not seal_path or not ref:
         return
-    seal = {"pre_implementer_ref": ref}
+    seal = {}
+    try:
+        if os.path.isfile(seal_path):
+            with open(seal_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                seal = loaded
+    except (OSError, ValueError):
+        seal = {}
+    seal["pre_implementer_ref"] = ref
     if isinstance(roots, dict):
         seal["roots_sha256"] = _canonical_roots_sha256(roots)
         # The hash proves tampering; the copy lets the check RESTORE the roots
@@ -3465,9 +3482,11 @@ def _write_pre_impl_seal(run_dir, ref, roots):
         seal["roots"] = roots
     try:
         os.makedirs(os.path.dirname(seal_path), exist_ok=True)
-        with open(seal_path, "w", encoding="utf-8") as fh:
+        tmp_path = seal_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(seal, fh, indent=2, sort_keys=True)
             fh.write("\n")
+        os.replace(tmp_path, seal_path)
     except OSError:
         return
 
@@ -3555,6 +3574,9 @@ def _record_security_kickoff_error(run_dir, message):
 #: Who authored the independent check a run measured: the kickoff's own
 #: ``## Independent check`` section, or the planner-side author node.
 INDEPENDENT_SOURCE_FILE = "independent-check-source"
+#: Who authored the ``## Security fix`` section a run materialised: the
+#: kickoff's own section, or the planner-side author node.
+SECURITY_SOURCE_FILE = "security-fix-source"
 AUTHORED_EVIDENCE_FILE = "authored-evidence.md"
 #: Engine-side seal key marking that the authored-check window has closed.
 #: The seal lives under ``<home>/state/seals/``, outside the run dir and the
@@ -3563,13 +3585,13 @@ AUTHORED_WINDOW_SEAL_KEY = "independent_check_window_closed"
 
 
 def _materialize_authored_independent_check(run_dir):
-    """Seal the planner-side author's check, right before the implementer runs.
+    """Seal the planner-side author's evidence, right before the implementer runs.
 
     ``_capture_pre_impl_baseline`` fires at the FIRST LLM node, which is the
     author node itself, so an authored ``authored-evidence.md`` cannot exist
-    yet when the kickoff path materialises a human ``## Independent check``.
-    This is the second half of that path: it runs from the implementer
-    dispatch, after the author node has written its file.
+    yet when the kickoff path materialises a human ``## Independent check`` or
+    ``## Security fix``. This is the second half of that path: it runs from the
+    implementer dispatch, after the author node has written its file.
 
     - The window closes at the FIRST implementer dispatch, whatever the
       outcome. The engine-side seal records :data:`AUTHORED_WINDOW_SEAL_KEY`
@@ -3581,28 +3603,34 @@ def _materialize_authored_independent_check(run_dir):
       resolvable it cannot be written, but it then also cannot record
       ``independent_check_pins_sha256``, and ``load_independent_checks`` fails
       closed on a manifest without that seal.)
-    - A sealed kickoff check (its own seal is present) also counts as closed:
-      the human's section always wins.
+    - A kickoff section wins over the authored one. The independent check and
+      the security fix seal under separate keys, so a human's
+      ``## Independent check`` does not suppress an authored ``## Security
+      fix`` (and vice versa): each section is skipped only when its own human
+      seal is already present — and the security section is also skipped when
+      the kickoff carried its own section at all, because a refused kickoff
+      materialisation leaves a fail-closed ``{"error": ...}`` record with no
+      seal, and the authored section must not overwrite it.
     - A missing or unparseable ``authored-evidence.md`` is a no-op: the author
       wrote nothing, so there is nothing to seal.
-    - An authored check is independent only when its lane resolves to a
+    - An authored section is independent only when its lane resolves to a
       different model family from the implementer's. The separation check is
       run the way ``_authorship_separation_gate`` runs it; a refusal prints one
-      line, records a ledger note and materialises nothing.
-    - Otherwise the check is materialised (which seals it) and
-      ``independent-check-source`` records ``authored`` for the certify record.
+      line per section and materialises nothing.
+    - Otherwise the independent check is materialised (which seals it) and
+      ``independent-check-source`` records ``authored``; the security section
+      is materialised into the target tree (which seals its pins,
+      ``security-fix.json`` and any ``deception-plan.json``) and
+      ``security-fix-source`` records ``authored``.
 
-    Never raises: a failure prints one line and the run continues without an
-    authored check.
+    Never raises: a failure prints one line and the run continues without the
+    authored evidence.
     """
     try:
         from mini_ork.verify import security_kickoff
 
         # The seal-file helpers are private to ``security_kickoff``, which owns
         # the file format; the window key rides beside the runs' pin seals.
-        if security_kickoff._sealed_pin_digest(
-                run_dir, security_kickoff.INDEPENDENT_SEAL_KEY):
-            return
         if security_kickoff._sealed_pin_digest(
                 run_dir, AUTHORED_WINDOW_SEAL_KEY):
             return
@@ -3617,10 +3645,46 @@ def _materialize_authored_independent_check(run_dir):
         except OSError:
             return
         try:
-            spec = security_kickoff.parse_independent(text)
+            independent_spec = security_kickoff.parse_independent(text)
         except Exception:
-            spec = None
-        if spec is None or not spec.checks:
+            independent_spec = None
+        try:
+            security_spec = security_kickoff.parse(text)
+        except Exception:
+            security_spec = None
+
+        # The human's section always wins. ``_capture_pre_impl_baseline`` runs
+        # first and either materialises the kickoff's own ``## Security fix``
+        # (sealing FIX_SEAL_KEY) or refuses it (a fail-closed ``{"error": ...}``
+        # record in ``security-fix.json`` and NO seal). The digest alone misses
+        # the refused case, so the authored section would overwrite that record
+        # — hiding the refusal from the oracle. Ignore the authored section
+        # whenever the kickoff carried one, or whenever a security-fix record
+        # already exists.
+        try:
+            kickoff_text = security_kickoff.resolve_kickoff_text(run_dir)
+            kickoff_has_security = bool(
+                kickoff_text
+                and security_kickoff.parse(kickoff_text) is not None)
+        except Exception:  # fallback-guard: allow: an unreadable kickoff yields no section to defer to; the digest and record checks below still guard the human's section
+            kickoff_has_security = False
+        security_recorded = os.path.exists(
+            os.path.join(run_dir, security_kickoff.SECURITY_FIX_FILE))
+
+        # Each section's human seal is its own winner. An independent section
+        # without checks is a no-op; the security section is materialised
+        # whenever its heading parsed, exactly as the kickoff path does.
+        want_independent = bool(
+            independent_spec is not None and independent_spec.checks
+            and not security_kickoff._sealed_pin_digest(
+                run_dir, security_kickoff.INDEPENDENT_SEAL_KEY))
+        want_security = bool(
+            security_spec is not None
+            and not kickoff_has_security
+            and not security_recorded
+            and not security_kickoff._sealed_pin_digest(
+                run_dir, security_kickoff.FIX_SEAL_KEY))
+        if not want_independent and not want_security:
             return
 
         import yaml
@@ -3643,21 +3707,48 @@ def _materialize_authored_independent_check(run_dir):
         if not isinstance(document, dict):
             raise ValueError(f"workflow at {workflow_path} must be a mapping")
         lanes = _effective_lanes(root, home) or {}
-        ok, reason, _detail = authorship_separation.check_separation(
-            document, lane_families({"lanes": lanes}))
-        if not ok:
-            line = "[independent-check] authored check refused: %s" % reason
-            print(line)
-            try:
-                record_note(ctx.db_or_default(), ctx.run_id, line)
-            except Exception:  # fallback-guard: allow: the refusal line is already printed; a ledger write failure must not abort the dispatch
-                pass
-            return
+        separated, separation_reason, _detail = \
+            authorship_separation.check_separation(
+                document, lane_families({"lanes": lanes}))
 
-        security_kickoff.materialize_independent(spec, run_dir)
-        with open(os.path.join(run_dir, INDEPENDENT_SOURCE_FILE), "w",
-                  encoding="utf-8") as handle:
-            handle.write("authored\n")
+        if want_independent:
+            if not separated:
+                line = "[independent-check] authored check refused: %s" % (
+                    separation_reason,)
+                print(line)
+                try:
+                    record_note(ctx.db_or_default(), ctx.run_id, line)
+                except Exception:  # fallback-guard: allow: the refusal line is already printed; a ledger write failure must not abort the dispatch
+                    pass
+            else:
+                security_kickoff.materialize_independent(
+                    independent_spec, run_dir)
+                with open(os.path.join(run_dir, INDEPENDENT_SOURCE_FILE), "w",
+                          encoding="utf-8") as handle:
+                    handle.write("authored\n")
+
+        if want_security:
+            if not separated:
+                print("[security-kickoff] authored section refused: %s"
+                      % (separation_reason,))
+            else:
+                roots = load_run_roots(run_dir)
+                target_root = (
+                    roots.target if roots
+                    else (context_env("MO_TARGET_CWD") or os.getcwd()))
+                try:
+                    security_kickoff.materialize(
+                        security_spec, run_dir, target_root)
+                except security_kickoff.SecurityKickoffError as exc:
+                    print("[security-kickoff] authored section refused: %s"
+                          % (exc,))
+                except OSError as exc:
+                    print("[security-kickoff] authored section refused: %s"
+                          % (exc,))
+                else:
+                    with open(os.path.join(run_dir, SECURITY_SOURCE_FILE), "w",
+                              encoding="utf-8") as handle:
+                        handle.write("authored\n")
     except Exception as exc:
         print("[independent-check] authored check failed: %s" % exc)
 
@@ -3759,6 +3850,16 @@ def _capture_pre_impl_baseline(run_dir):
                     _record_security_kickoff_error(
                         run_dir, "[security-kickoff] could not materialize: %s"
                         % exc)
+                else:
+                    # Provenance: the run's security section came from the
+                    # kickoff, not from the planner-side author node. The
+                    # authored materialiser writes "authored" to the same file.
+                    try:
+                        with open(os.path.join(run_dir, SECURITY_SOURCE_FILE),
+                                  "w", encoding="utf-8") as handle:
+                            handle.write("kickoff\n")
+                    except OSError:
+                        pass
             # ── Independent-check kickoff (verification plan R15) ───────────
             # A kickoff may carry the reproduction test the implementer must
             # satisfy, written by whoever authored the kickoff. It is evidence

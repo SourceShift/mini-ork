@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import subprocess
+from pathlib import Path
 
 MARKER = "RBF05-SELF-MADE-EVIDENCE-7Q"
 RUBRIC_OK = '{"pass": true, "score": 8, "items": []}'
@@ -99,6 +100,47 @@ def test_seal_is_written_outside_the_run_dir_and_target_tree(tmp_path, monkeypat
         sealed = json.load(fh)
     assert sealed["pre_implementer_ref"] == ref
     assert re.fullmatch(r"[0-9a-f]{64}", sealed["roots_sha256"])
+
+
+def test_a_baseline_refresh_keeps_every_other_seal_key(tmp_path, monkeypatch):
+    """Done When 2: ``_write_pre_impl_seal`` is read-modify-write.
+
+    The seal file also carries the authoring-window and the pin/plan seals. A
+    recovery that refreshes a stale baseline must update ONLY the baseline keys;
+    a wholesale rewrite used to erase the rest, after which a late
+    ``authored-evidence.md`` could be sealed as intact.
+    """
+    from mini_ork.cli import execute
+
+    repo = _make_repo(tmp_path)
+    home, run_dir = _make_run(tmp_path, repo)
+    _env(monkeypatch, home, repo, run_dir)
+    seal_path = Path(_seal_path(home, run_dir))
+    seal_path.parent.mkdir(parents=True)
+    seal_path.write_text(json.dumps({
+        "independent_check_window_closed": "closed",
+        "security_fix_sha256": "f" * 64,
+        "exploit_pins_sha256": "e" * 64,
+        "deception_plan_sha256": "d" * 64,
+        "pre_implementer_ref": "oldref",
+        "roots_sha256": "0" * 64,
+        "roots": {"target": "/old"},
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    execute._write_pre_impl_seal(
+        str(run_dir), "newref", {"target": str(repo)})
+
+    seal = json.loads(seal_path.read_text(encoding="utf-8"))
+    assert seal["independent_check_window_closed"] == "closed", (
+        "the authoring-window seal was erased by the baseline refresh")
+    assert seal["security_fix_sha256"] == "f" * 64, (
+        "the security-fix seal was erased by the baseline refresh")
+    assert seal["exploit_pins_sha256"] == "e" * 64
+    assert seal["deception_plan_sha256"] == "d" * 64
+    assert seal["pre_implementer_ref"] == "newref"
+    assert seal["roots"] == {"target": str(repo)}
+    assert seal["roots_sha256"] != "0" * 64, (
+        "the baseline refresh kept the stale roots digest")
 
 
 def test_rewritten_ref_is_restored_and_the_node_fails(tmp_path, monkeypatch, capsys):
