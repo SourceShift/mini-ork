@@ -61,6 +61,36 @@ The operator accepted every recommendation:
 | Q9 | A dormant-instrument warning gets a 30-day grace period, counted from the later of the instrument's registration and the install's first run. The re-audit's "fails CI" premise is wrong: the dormant check is a `mini-ork garden` warning, and there is no `instruments verify` command. |
 
 
+
+## Decisions implemented (2026-11-30 to 12-01)
+
+Each decision shipped as one `framework-edit` run. I reviewed each diff and merged it after a
+scoped green gate.
+
+| Q | Change | Commit |
+|---|---|---|
+| Q1 | `mini-ork instruments sweep`: the four promotion guards in shadow, without `apply` | `80a3bbd0` |
+| Q2 | Judge validity: a run passes only when every backing verifier passes; one pair per `(lane, run)`; admitted only if it clears the floor at 200, 400 and 2000 pairs | `71203c4b` |
+| Q3a | Code-fix `independent_check_author` node, on a different family from the implementer. The check is sealed at the first implementer dispatch, behind an engine-side authoring window. | `e2bf24e4` |
+| Q3b | The same author writes `## Security fix` for vulnerability kickoffs. The baseline seal is now read-modify-write, so a recovery cannot erase the window or the pin seals. | `5892c34f` |
+| Q4 | One shared predicate (`reward_audit.pre_vacuous_pass`) excludes the 15 pre-`8ec15d6f` vacuous-as-pass rows. A declared skip is recorded as `vacuous`. | `2068b4b7` |
+| Q5 | Probe-validity shadow records every failing rule. `AB_ARTIFACT` gates the default flip. | `adba7143` |
+| Q6, Q7 | Recorded only: S2 retired, cov:G09-T05 skipped | `53168a3e` |
+| Q8 | ⑫ and ⑭ are `opt-in` (code-fix independent check only). The certify claim is removed from the registry and the stack doc. | `f21359d4` |
+| Q9 | A dormant-instrument warning waits 30 days after the later of registration and the install's first run | `671e4e23` |
+
+**⑧ after Q2, live (code_fix, 2026-12-01).** `false_approve` is no longer 0 by construction:
+
+| Lane | Runs (traces) | Accuracy | Wilson lower | False approve | 200 / 400 / 2000 |
+|---|---|---|---|---|---|
+| glm | 207 (228) | 0.870 | 0.817 | 10.6% | fail / ok / ok |
+| opus | 105 (164) | 0.829 | 0.745 | 10.5% | fail / fail / fail |
+
+No lane is admitted. ⑧ is still in shadow, so nothing is quarantined.
+
+**Still open.** X30 (the inert gate set) waits on an operator decision. Unscheduled: X4, X5, X8,
+X12's A/B, X17, X18 and X20 to X28.
+
 ## Live measurements after the decisions (2026-11-30)
 
 **First live sweep.** `mini-ork instruments sweep` (Q1, `80a3bbd0`) ran against the primary
