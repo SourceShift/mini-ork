@@ -27,7 +27,8 @@ FLAG = "MO_AUTHORSHIP_SEPARATION"
 #: ``type`` a workflow node may declare to say "I write acceptance probes".
 PROBE_AUTHOR_TYPE = "probe_author"
 #: Prompt basenames that mark a probe-author node whatever the node is named.
-PROBE_AUTHOR_PROMPTS = frozenset({"spec-test-author.md", "test-author.md"})
+PROBE_AUTHOR_PROMPTS = frozenset(
+    {"spec-test-author.md", "test-author.md", "independent-check-author.md"})
 IMPLEMENTER_TYPE = "implementer"
 
 # Named reasons the gate reports (task_runs notes, authorship-separation-gate.json, stderr).
@@ -69,8 +70,9 @@ def _nodes(workflow: Any) -> list[dict]:
 def probe_author_nodes(workflow: dict) -> list[dict]:
     """Nodes that write acceptance probes, identified STRUCTURALLY (never by node name).
 
-    ``type == "probe_author"`` or a ``prompt_ref`` whose basename is
-    ``spec-test-author.md`` or ``test-author.md``. A node merely *named*
+    ``type == "probe_author"`` or a ``prompt_ref`` whose basename is one of
+    :data:`PROBE_AUTHOR_PROMPTS` (``spec-test-author.md``, ``test-author.md``,
+    ``independent-check-author.md``). A node merely *named*
     ``spec_test_author`` with an unrelated prompt is not matched.
     """
     out: list[dict] = []

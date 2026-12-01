@@ -3552,6 +3552,116 @@ def _record_security_kickoff_error(run_dir, message):
         return
 
 
+#: Who authored the independent check a run measured: the kickoff's own
+#: ``## Independent check`` section, or the planner-side author node.
+INDEPENDENT_SOURCE_FILE = "independent-check-source"
+AUTHORED_EVIDENCE_FILE = "authored-evidence.md"
+#: Engine-side seal key marking that the authored-check window has closed.
+#: The seal lives under ``<home>/state/seals/``, outside the run dir and the
+#: target tree, so the implementer cannot reopen the window.
+AUTHORED_WINDOW_SEAL_KEY = "independent_check_window_closed"
+
+
+def _materialize_authored_independent_check(run_dir):
+    """Seal the planner-side author's check, right before the implementer runs.
+
+    ``_capture_pre_impl_baseline`` fires at the FIRST LLM node, which is the
+    author node itself, so an authored ``authored-evidence.md`` cannot exist
+    yet when the kickoff path materialises a human ``## Independent check``.
+    This is the second half of that path: it runs from the implementer
+    dispatch, after the author node has written its file.
+
+    - The window closes at the FIRST implementer dispatch, whatever the
+      outcome. The engine-side seal records :data:`AUTHORED_WINDOW_SEAL_KEY`
+      before any work, and later dispatches no-op. The run dir is the
+      implementer's own edit surface, so a manifest-only guard would let a
+      revise round write ``authored-evidence.md`` into a window that had
+      already closed, or — after deleting the manifest — re-seal a check the
+      implementer edited. (The seal write is best-effort; when no home is
+      resolvable it cannot be written, but it then also cannot record
+      ``independent_check_pins_sha256``, and ``load_independent_checks`` fails
+      closed on a manifest without that seal.)
+    - A sealed kickoff check (its own seal is present) also counts as closed:
+      the human's section always wins.
+    - A missing or unparseable ``authored-evidence.md`` is a no-op: the author
+      wrote nothing, so there is nothing to seal.
+    - An authored check is independent only when its lane resolves to a
+      different model family from the implementer's. The separation check is
+      run the way ``_authorship_separation_gate`` runs it; a refusal prints one
+      line, records a ledger note and materialises nothing.
+    - Otherwise the check is materialised (which seals it) and
+      ``independent-check-source`` records ``authored`` for the certify record.
+
+    Never raises: a failure prints one line and the run continues without an
+    authored check.
+    """
+    try:
+        from mini_ork.verify import security_kickoff
+
+        # The seal-file helpers are private to ``security_kickoff``, which owns
+        # the file format; the window key rides beside the runs' pin seals.
+        if security_kickoff._sealed_pin_digest(
+                run_dir, security_kickoff.INDEPENDENT_SEAL_KEY):
+            return
+        if security_kickoff._sealed_pin_digest(
+                run_dir, AUTHORED_WINDOW_SEAL_KEY):
+            return
+        # Close the window BEFORE the work below: a failure or a refusal must
+        # not leave it open for a later implementer round.
+        security_kickoff._seal_pin_digest(
+            run_dir, "closed", key=AUTHORED_WINDOW_SEAL_KEY)
+        try:
+            with open(os.path.join(run_dir, AUTHORED_EVIDENCE_FILE),
+                      encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            return
+        try:
+            spec = security_kickoff.parse_independent(text)
+        except Exception:
+            spec = None
+        if spec is None or not spec.checks:
+            return
+
+        import yaml
+
+        from mini_ork.dispatch.agents_config import lane_families
+        from mini_ork.dispatch.llm_dispatch import _effective_lanes
+        from mini_ork.verify import authorship_separation
+        from mini_ork.verify.probe_validity import record_note
+
+        ctx = RunContext.from_env()
+        root = ctx.root or os.environ.get("MINI_ORK_ROOT", "")
+        home = ctx.home or os.environ.get("MINI_ORK_HOME", "")
+        workflow_path = ctx.workflow or os.environ.get("MINI_ORK_WORKFLOW", "")
+        if not workflow_path and ctx.recipe:
+            workflow_path = os.path.join(
+                _recipe_root(root or os.getcwd()), "recipes", ctx.recipe,
+                "workflow.yaml")
+        with open(workflow_path, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle) or {}
+        if not isinstance(document, dict):
+            raise ValueError(f"workflow at {workflow_path} must be a mapping")
+        lanes = _effective_lanes(root, home) or {}
+        ok, reason, _detail = authorship_separation.check_separation(
+            document, lane_families({"lanes": lanes}))
+        if not ok:
+            line = "[independent-check] authored check refused: %s" % reason
+            print(line)
+            try:
+                record_note(ctx.db_or_default(), ctx.run_id, line)
+            except Exception:  # fallback-guard: allow: the refusal line is already printed; a ledger write failure must not abort the dispatch
+                pass
+            return
+
+        security_kickoff.materialize_independent(spec, run_dir)
+        with open(os.path.join(run_dir, INDEPENDENT_SOURCE_FILE), "w",
+                  encoding="utf-8") as handle:
+            handle.write("authored\n")
+    except Exception as exc:
+        print("[independent-check] authored check failed: %s" % exc)
+
+
 def _capture_pre_impl_baseline(run_dir):
     """Snapshot the working-tree state BEFORE the implementer edits, so the
     reviewer diff (below) captures ONLY the implementer's delta — never
@@ -3667,6 +3777,17 @@ def _capture_pre_impl_baseline(run_dir):
                     print("[independent-check] refused: %s" % exc)
                 except OSError as exc:
                     print("[independent-check] refused: %s" % exc)
+                else:
+                    # Provenance for the certify record: this check came from
+                    # the kickoff, not from the planner-side author node.
+                    if independent.checks:
+                        try:
+                            with open(os.path.join(
+                                    run_dir, INDEPENDENT_SOURCE_FILE), "w",
+                                    encoding="utf-8") as handle:
+                                handle.write("kickoff\n")
+                        except OSError:
+                            pass
     except Exception:
         pass
 

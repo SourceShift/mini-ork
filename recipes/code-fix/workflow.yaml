@@ -18,6 +18,22 @@ nodes:
       native: [Read]
       mcp: [codegraph]
 
+  # Blindness argument: this author writes the reproduction check from the
+  # KICKOFF and the pre-fix tree alone, before the implementer runs, and on a
+  # lane whose model family differs from the implementer's (codex_lens, never
+  # `worker`). Its output is materialised and sealed under the run dir before
+  # the implementer is dispatched; the seal's manifest digest lives in the
+  # engine-side seal, so the implementer may read the check but cannot edit it
+  # or reopen the seal. See `independent-check-author.md` and the
+  # framework-edit precedent.
+  - name: independent_check_author
+    type: researcher
+    model_lane: codex_lens
+    prompt_ref: prompts/independent-check-author.md
+    dispatch_mode: serial
+    tools:
+      native: [Read, Bash]
+
   - name: implementer
     type: implementer
     model_lane: worker
@@ -153,6 +169,13 @@ nodes:
 
 edges:
   - { from: planner,     to: implementer, edge_type: depends_on   }
+  # The author runs upstream of the implementer (the seal must predate the
+  # fix); `planner → implementer` stays for the plan dependency. The executor
+  # blocks a node whose depends_on parent failed, so a failed or timed-out
+  # author blocks the implementer and fails the run — by design: a check that
+  # cannot be sealed before the fix exists must not be measured.
+  - { from: planner,              to: independent_check_author, edge_type: depends_on }
+  - { from: independent_check_author, to: implementer,          edge_type: depends_on }
   - { from: implementer, to: typecheck,   edge_type: depends_on      }
   - { from: implementer, to: fallbacks,   edge_type: depends_on      }
   - { from: implementer, to: test,        edge_type: depends_on      }

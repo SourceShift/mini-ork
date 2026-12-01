@@ -273,7 +273,10 @@ def test_independent_check_records_poc_source(tmp_path, monkeypatch):
     assert calls["evaluate"][0]["poc"] == check_src
     assert calls["evaluate"][0]["poc_file"] == "tests/unit/indep.py"
     assert mod.CERTIFY["poc_source"] == "independent"
-    assert set(mod.CERTIFY) == set(CANNED) | {"poc_source"}
+    # Contract 4: an independent check records its author, ``unknown`` when no
+    # ``independent-check-source`` file is present.
+    assert mod.CERTIFY["poc_author"] == "unknown"
+    assert set(mod.CERTIFY) == set(CANNED) | {"poc_source", "poc_author"}
 
 
 def test_replay_none_never_records(tmp_path, monkeypatch, capsys):

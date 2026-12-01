@@ -290,6 +290,8 @@ _intervention_decision = _execute_delegate("_intervention_decision")
 _learned_block = _execute_delegate("_learned_block")
 _refresh_stale_pre_impl_baseline = _execute_delegate("_refresh_stale_pre_impl_baseline")
 _load_review_json = _execute_delegate("_load_review_json")
+_materialize_authored_independent_check = _execute_delegate(
+    "_materialize_authored_independent_check")
 _review_delta = _execute_delegate("_review_delta")
 _review_worktree_and_specs = _execute_delegate("_review_worktree_and_specs")
 _required_artifacts_ok = _execute_delegate("_required_artifacts_ok")
@@ -1174,6 +1176,13 @@ def dispatch_node(fields, *, root, run_dir, plan_path, task_class, db, run_id,
         artifact_context=artifact_context, artifact_ledger=artifact_ledger,
         compiled_workflow=compiled_workflow,
     )
+    # Seal the planner-side author's independent check before the implementer
+    # is dispatched. The author node runs after `_capture_pre_impl_baseline`,
+    # so its file can only be seen here; the materialiser closes the window on
+    # the first implementer dispatch and never raises.
+    if node_type == "implementer":
+        _materialize_authored_independent_check(run_dir_eff)
+
     # Node-type handler registry (OCP): a new node type is
     # register_node_handler("type", fn) — no edit to this function. Unknown
     # types fall through to (0, "done") exactly as the bash catch-all did.

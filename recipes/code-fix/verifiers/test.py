@@ -1611,6 +1611,21 @@ def _record_certify(replay) -> None:
             _detach_git_worktree(wt)
         if independent:
             rec.setdefault("poc_source", "independent")
+        if independent:
+            # Who authored the check that was measured: the kickoff's own
+            # ``## Independent check`` section (``kickoff``) or the planner-side
+            # author node (``authored``). The engine writes this file whenever
+            # it materialises a check; a run without one records ``unknown``.
+            source_file = (os.path.join(run_dir, "independent-check-source")
+                           if run_dir else "")
+            poc_author = "unknown"
+            if source_file and os.path.isfile(source_file):
+                try:
+                    with open(source_file, encoding="utf-8") as fh:
+                        poc_author = fh.read().strip() or "unknown"
+                except OSError:
+                    poc_author = "unknown"
+            rec["poc_author"] = poc_author
         try:
             with open(CERTIFY_REPORT, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, indent=2))

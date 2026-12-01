@@ -79,11 +79,20 @@ def test_probe_author_matched_by_type():
     assert sep.probe_author_nodes(_wf(node)) == [node]
 
 
-@pytest.mark.parametrize("basename", ["spec-test-author.md", "test-author.md"])
+@pytest.mark.parametrize("basename", ["spec-test-author.md", "test-author.md",
+                                      "independent-check-author.md"])
 def test_probe_author_matched_by_prompt_basename_under_a_renamed_node(basename):
     node = {"name": "blind_probes", "type": "researcher", "model_lane": "glm_lens",
             "prompt_ref": f"prompts/{basename}"}
     assert sep.probe_author_nodes(_wf(node)) == [node]
+
+
+def test_the_codefix_author_node_is_matched_by_probe_author_nodes():
+    """Done When 2: the independent-check author is covered by the separation check."""
+    workflow = yaml.safe_load(
+        (REPO / "recipes" / "code-fix" / "workflow.yaml").read_text(encoding="utf-8"))
+    names = [node.get("name") for node in sep.probe_author_nodes(workflow)]
+    assert "independent_check_author" in names
 
 
 def test_node_named_spec_test_author_with_unrelated_prompt_is_not_matched():

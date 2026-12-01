@@ -24,13 +24,18 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
+import sqlite3
 import subprocess
 from pathlib import Path
 
+import jsonschema
 import mini_ork
 import pytest
+import yaml
 
 from mini_ork.certify import codefix_terms
+from mini_ork.cli import execute
 from mini_ork.verify import security_kickoff
 
 REPO_ROOT = Path(mini_ork.__file__).resolve().parents[1]
@@ -444,3 +449,381 @@ def test_hidden_variants_do_not_run_after_an_incoherent_pass(monkeypatch):
         independent=True)
     assert terms["hidden_checks"]["state"] == "not_run"
     assert "hidden_checks" not in terms["vetoed_by"]
+
+
+# ── the planner-side author: materialise + seal right before the implementer ──
+
+AUTHORED_SOURCE = (
+    "from buggy import add\n\n\ndef test_repro():\n"
+    "    assert add(1, 2) == 3\n"
+)
+AUTHORED_EVIDENCE = (
+    "# Authored evidence\n\n## Independent check\n\n"
+    "### Check test: check_authored_repro.py\n\n```python\n"
+    + AUTHORED_SOURCE.rstrip("\n") + "\n```\n"
+)
+HUMAN_EVIDENCE = (
+    "## Independent check\n\n### Check test: check_human.py\n\n```python\n"
+    "def test_human():\n    assert True\n```\n"
+)
+
+#: A workflow the materialiser can resolve, whose author lane differs from the
+#: implementer's.
+AUTHORED_WORKFLOW = """\
+version: "0.1.0"
+task_class: code_fix
+description: "authored-check probe"
+
+nodes:
+  - name: planner
+    type: planner
+    model_lane: planner
+    prompt_ref: prompts/planner.md
+    dispatch_mode: serial
+
+  - name: independent_check_author
+    type: researcher
+    model_lane: codex_lens
+    prompt_ref: prompts/independent-check-author.md
+    dispatch_mode: serial
+    tools:
+      native: [Read, Bash]
+
+  - name: implementer
+    type: implementer
+    model_lane: worker
+    prompt_ref: prompts/implementer.md
+    dispatch_mode: serial
+
+edges:
+  - { from: planner, to: independent_check_author, edge_type: depends_on }
+  - { from: independent_check_author, to: implementer, edge_type: depends_on }
+  - { from: planner, to: implementer, edge_type: depends_on }
+"""
+
+#: Lane names resolve to themselves in the providers registry, so the author
+#: and implementer are provably different families without a network call.
+AUTHORED_AGENTS = """\
+lanes:
+  codex_lens: spec_author_lane
+  worker: spec_impl_lane
+  planner: spec_planner_lane
+"""
+
+
+@pytest.fixture
+def authored_env(tmp_path, monkeypatch):
+    """A run dir, a resolvable workflow, resolvable lanes and a ledger db."""
+    root = tmp_path / "root"
+    home = tmp_path / "home"
+    run = home / "runs" / "authored-run-1"
+    (root / "recipes" / "code-fix").mkdir(parents=True)
+    for config_dir in (root / "config", home / "config", run / "config"):
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "agents.yaml").write_text(AUTHORED_AGENTS, encoding="utf-8")
+
+    workflow = root / "recipes" / "code-fix" / "workflow.yaml"
+    workflow.write_text(AUTHORED_WORKFLOW, encoding="utf-8")
+    kickoff = tmp_path / "authored-kickoff.md"
+    kickoff.write_text("# Kickoff\n\nFix the thing.\n", encoding="utf-8")
+
+    db = home / "state.db"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE task_runs (id TEXT PRIMARY KEY, notes TEXT)")
+        con.execute(
+            "INSERT INTO task_runs (id, notes) VALUES (?, NULL)",
+            ("authored-run-1",))
+        con.commit()
+    finally:
+        con.close()
+
+    (run / "run_profile.json").write_text(json.dumps({
+        "recipe": "code-fix",
+        "task_class": "code_fix",
+        "kickoff_path": str(kickoff),
+        "roots": {"home": str(home), "run_dir": str(run),
+                  "target": str(root), "engine": str(root)},
+    }), encoding="utf-8")
+
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    monkeypatch.setenv("MINI_ORK_RUN_DIR", str(run))
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "authored-run-1")
+    monkeypatch.setenv("MINI_ORK_ROOT", str(root))
+    monkeypatch.setenv("MINI_ORK_DB", str(db))
+    monkeypatch.setenv("MINI_ORK_RECIPE", "code-fix")
+    monkeypatch.setenv("MINI_ORK_WORKFLOW", str(workflow))
+    monkeypatch.setenv("MO_AUTHORSHIP_SEPARATION", "1")
+    for name in ("MINI_ORK_AGENTS", "MO_LANE_OVERRIDES", "MINI_ORK_KICKOFF"):
+        monkeypatch.delenv(name, raising=False)
+    return run
+
+
+def _notes(db_path: str, run_id: str) -> str:
+    con = sqlite3.connect(db_path, timeout=5.0)
+    try:
+        row = con.execute(
+            "SELECT notes FROM task_runs WHERE id = ?", (run_id,)).fetchone()
+    finally:
+        con.close()
+    return str(row[0] or "") if row else ""
+
+
+def test_authored_evidence_is_materialised_sealed_and_attributed(authored_env):
+    """Done When 1(a): one authored check, no kickoff section → sealed intact."""
+    run = authored_env
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+
+    execute._materialize_authored_independent_check(str(run))
+
+    assert (run / "independent-checks.sha256").is_file()
+    state, checks, reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_INTACT, reason
+    assert [path for path, _source in checks] == ["check_authored_repro.py"]
+    assert (run / "independent-check-source").read_text(
+        encoding="utf-8").strip() == "authored"
+
+
+def test_a_materialised_kickoff_check_wins_over_the_authored_file(authored_env):
+    """Done When 1(b): the human's section was already sealed → authored ignored."""
+    run = authored_env
+    security_kickoff.materialize_independent(
+        security_kickoff.parse_independent(HUMAN_EVIDENCE), str(run))
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+
+    execute._materialize_authored_independent_check(str(run))
+
+    state, checks, reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_INTACT, reason
+    assert [path for path, _source in checks] == ["check_human.py"]
+    source = run / "independent-check-source"
+    if source.is_file():
+        assert source.read_text(encoding="utf-8").strip() != "authored"
+
+
+def test_a_separation_refusal_materialises_nothing(authored_env, monkeypatch, capsys):
+    """Done When 1(c): the author shares the implementer's family → refuse."""
+    from mini_ork.verify import authorship_separation
+
+    def _refuse(*args, **kwargs):
+        return (False, "author_family_is_implementer: x", {})
+
+    monkeypatch.setattr(authorship_separation, "check_separation", _refuse)
+    run = authored_env
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+
+    execute._materialize_authored_independent_check(str(run))
+
+    printed = "".join(capsys.readouterr())
+    assert "[independent-check] authored check refused" in printed
+    assert "author_family_is_implementer" in printed
+    state, checks, _reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_ABSENT
+    assert checks == []
+    assert not (run / "independent-check-source").exists()
+    notes = _notes(os.environ["MINI_ORK_DB"], "authored-run-1")
+    assert "author_family_is_implementer" in notes
+
+
+def test_a_second_call_never_reopens_the_seal(authored_env):
+    """Done When 1(d): a rewrite between rounds leaves the sealed check alone."""
+    run = authored_env
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+    execute._materialize_authored_independent_check(str(run))
+
+    (run / "authored-evidence.md").write_text(
+        AUTHORED_EVIDENCE.replace("check_authored_repro.py", "check_rewritten.py"),
+        encoding="utf-8")
+    execute._materialize_authored_independent_check(str(run))
+
+    state, checks, reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_INTACT, reason
+    assert [path for path, _source in checks] == ["check_authored_repro.py"]
+
+
+def test_authored_evidence_without_a_check_materialises_nothing(authored_env):
+    """Done When 1: an author that wrote no check is a no-op, not an error."""
+    run = authored_env
+    (run / "authored-evidence.md").write_text(
+        "# Authored evidence\n\nNo reproducible behaviour; no check written.\n",
+        encoding="utf-8")
+
+    execute._materialize_authored_independent_check(str(run))
+
+    state, checks, _reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_ABSENT
+    assert checks == []
+    assert not (run / "independent-check-source").exists()
+
+
+def test_a_late_authored_file_is_not_sealed_after_the_window_closes(authored_env):
+    """F1: the window closes at the FIRST implementer dispatch, even with no
+    evidence file. The run dir is the implementer's edit surface, so a revise
+    round that writes ``authored-evidence.md`` must not get it sealed."""
+    run = authored_env
+
+    # First implementer dispatch: the author wrote nothing.
+    execute._materialize_authored_independent_check(str(run))
+    assert not (run / "independent-checks.sha256").exists()
+
+    # A later round (or the implementer itself) writes the file.
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+    execute._materialize_authored_independent_check(str(run))
+
+    assert not (run / "independent-checks.sha256").exists()
+    state, checks, _reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_ABSENT
+    assert checks == []
+    assert not (run / "independent-check-source").exists()
+
+
+def test_deleting_the_manifest_does_not_reseal_an_edited_check(authored_env):
+    """F1: an edited check plus a deleted manifest and a rewritten evidence
+    file must not be laundered back into an intact seal by a revise round."""
+    run = authored_env
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+    execute._materialize_authored_independent_check(str(run))
+    state, _checks, reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_INTACT, reason
+
+    # Tampering: edit the sealed check, delete the manifest, rewrite the
+    # evidence to a vacuous check.
+    (run / "independent-checks" / "check_authored_repro.py").write_text(
+        "def test_repro():\n    assert True\n", encoding="utf-8")
+    (run / "independent-checks.sha256").unlink()
+    (run / "authored-evidence.md").write_text(
+        AUTHORED_EVIDENCE.replace(
+            AUTHORED_SOURCE.rstrip("\n"),
+            "def test_repro():\n    assert True\n"),
+        encoding="utf-8")
+
+    execute._materialize_authored_independent_check(str(run))
+
+    assert not (run / "independent-checks.sha256").exists()
+    state, _checks, reason = security_kickoff.load_independent_checks(str(run))
+    assert state == security_kickoff.INDEPENDENT_EDITED, reason
+
+
+class _FakeTerms:
+    """Stands in for the certify terms; the terms are not what this measures."""
+
+    def mode(self, environ=None):
+        return "shadow"
+
+    def evaluate(self, **kwargs):
+        return {
+            "mode": "shadow", "status": "ok", "reason": "probe",
+            "poc_file": kwargs.get("poc_file"), "relations": None,
+            "differential": None, "verdict": None, "vetoed_by": [],
+            "would_block": False,
+        }
+
+    def poc_from_replay(self, replay, cwd):
+        return ("from buggy import add\n\n\ndef test_impl():\n"
+                "    assert add(1, 2) == 3\n", "tests/unit/test_impl.py", "")
+
+
+def test_the_certify_record_carries_the_authored_provenance(authored_env, monkeypatch):
+    """Done When 1(e): `_record_certify` records `poc_author: "authored"`."""
+    run = authored_env
+    (run / "authored-evidence.md").write_text(AUTHORED_EVIDENCE, encoding="utf-8")
+    execute._materialize_authored_independent_check(str(run))
+
+    verifier = _load_verifier()
+    monkeypatch.setattr(
+        verifier, "_attach_git_worktree_base", lambda ref="": str(run.parents[1]))
+    monkeypatch.setattr(verifier, "_detach_git_worktree", lambda wt: None)
+    monkeypatch.setattr(verifier, "_codefix_terms", _FakeTerms())
+
+    verifier._record_certify({"results": []})
+
+    record = json.loads(Path(verifier.CERTIFY_REPORT).read_text(encoding="utf-8"))
+    assert record.get("poc_author") == "authored"
+
+
+def test_the_certify_record_carries_the_kickoff_provenance(authored_env, monkeypatch):
+    """Done When 4: a kickoff-authored check records `poc_author: "kickoff"`."""
+    run = authored_env
+    security_kickoff.materialize_independent(
+        security_kickoff.parse_independent(HUMAN_EVIDENCE), str(run))
+    (run / "independent-check-source").write_text("kickoff\n", encoding="utf-8")
+
+    verifier = _load_verifier()
+    monkeypatch.setattr(
+        verifier, "_attach_git_worktree_base", lambda ref="": str(run.parents[1]))
+    monkeypatch.setattr(verifier, "_detach_git_worktree", lambda wt: None)
+    monkeypatch.setattr(verifier, "_codefix_terms", _FakeTerms())
+
+    verifier._record_certify({"results": []})
+
+    record = json.loads(Path(verifier.CERTIFY_REPORT).read_text(encoding="utf-8"))
+    assert record.get("poc_author") == "kickoff"
+
+
+def test_an_independent_check_without_a_source_records_unknown(
+        authored_env, monkeypatch):
+    """Contract 4: with an independent check but no source file → ``unknown``."""
+    run = authored_env
+    security_kickoff.materialize_independent(
+        security_kickoff.parse_independent(HUMAN_EVIDENCE), str(run))
+    assert not (run / "independent-check-source").exists()
+
+    verifier = _load_verifier()
+    monkeypatch.setattr(
+        verifier, "_attach_git_worktree_base", lambda ref="": str(run.parents[1]))
+    monkeypatch.setattr(verifier, "_detach_git_worktree", lambda wt: None)
+    monkeypatch.setattr(verifier, "_codefix_terms", _FakeTerms())
+
+    verifier._record_certify({"results": []})
+
+    record = json.loads(Path(verifier.CERTIFY_REPORT).read_text(encoding="utf-8"))
+    assert record.get("poc_author") == "unknown"
+
+
+def test_a_replay_poc_records_no_poc_author(authored_env, monkeypatch):
+    """Contract 4: ``poc_author`` describes the INDEPENDENT check, so a
+    replay-derived PoC records none even when a source file is on disk."""
+    run = authored_env
+    (run / "independent-check-source").write_text("authored\n", encoding="utf-8")
+
+    verifier = _load_verifier()
+    monkeypatch.setattr(
+        verifier, "_attach_git_worktree_base", lambda ref="": str(run.parents[1]))
+    monkeypatch.setattr(verifier, "_detach_git_worktree", lambda wt: None)
+    monkeypatch.setattr(verifier, "_codefix_terms", _FakeTerms())
+
+    verifier._record_certify({"results": []})
+
+    record = json.loads(Path(verifier.CERTIFY_REPORT).read_text(encoding="utf-8"))
+    assert "poc_author" not in record
+
+
+# ── the recipe's author node ─────────────────────────────────────────────────
+
+
+def test_codefix_workflow_declares_the_author_node_upstream_of_the_implementer():
+    """Done When 3: the node exists, upstream of the implementer, off `worker`,
+    and the workflow still validates against the shared schema."""
+    path = REPO_ROOT / "recipes" / "code-fix" / "workflow.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    nodes = {node.get("name"): node for node in document.get("nodes") or []}
+    author = nodes.get("independent_check_author")
+    assert author is not None, "no independent_check_author node in code-fix"
+    assert author.get("type") == "researcher"
+    assert author.get("model_lane") != "worker"
+    assert author.get("dispatch_mode") == "serial"
+
+    edges = document.get("edges") or []
+    def _edge(source, target):
+        return [edge for edge in edges
+                if edge.get("from") == source and edge.get("to") == target]
+
+    assert any(edge.get("edge_type") == "depends_on"
+               for edge in _edge("planner", "independent_check_author"))
+    assert any(edge.get("edge_type") == "depends_on"
+               for edge in _edge("independent_check_author", "implementer"))
+    assert _edge("planner", "implementer"), "the planner -> implementer edge is gone"
+
+    schema = json.loads(
+        (REPO_ROOT / "schemas" / "workflow.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(document, schema)
