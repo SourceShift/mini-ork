@@ -291,16 +291,20 @@ def test_audit_false_reject_is_reject_plus_pass(tmp_path):
 
 
 def test_audit_pass_requires_genuine_unflagged_pass(tmp_path):
+    # Updated for the 2026-11-30 re-audit rule: an execution pass requires
+    # *all* backing verifiers to pass. The third run has both a ``fail`` and a
+    # ``pass``, so it is an execution failure even though one verifier passed
+    # (previously "any pass wins" scored it as a pass).
     db = _history_db(tmp_path)
     _populate(db, [
         ("deepseek-v3", "approve", [("pass", 0)]),
         ("deepseek-v3", "approve", [("pass", 1)]),  # flagged: not a pass
-        ("deepseek-v3", "approve", [("fail", 0), ("pass", 0)]),  # any pass wins
+        ("deepseek-v3", "approve", [("fail", 0), ("pass", 0)]),  # fail wins
     ])
     lane = judge_validity.audit(db)["lanes"]["deepseek"]
     assert lane["n"] == 3
-    assert lane["accuracy"] == pytest.approx(2 / 3)
-    assert lane["false_approve"] == pytest.approx(1 / 3)
+    assert lane["accuracy"] == pytest.approx(1 / 3)
+    assert lane["false_approve"] == pytest.approx(2 / 3)
 
 
 def test_audit_skips_unknown_verdicts_and_unmeasured_runs(tmp_path):
@@ -999,3 +1003,222 @@ def test_a_table_without_verifier_name_still_reads(tmp_path, monkeypatch):
         assert judge_validity._execution_side(con, "r-vac") is None
     finally:
         con.close()
+
+
+# ── (7) re-audit X3: all backing verifiers, one pair per run, all windows ───
+
+#: Later than reward_audit.VACUOUS_RECORDING_SINCE (1796031016), so a ``pass``
+#: row is a real measurement and is never dropped as a pre-cutoff vacuous one.
+POST_CUTOFF = 1_800_000_000
+
+
+def test_one_backing_pass_and_one_backing_fail_is_false(
+        evidence_db, monkeypatch):
+    """(a) A run with one backing ``pass`` and one backing ``fail`` is False.
+
+    The ``pass`` is written first on purpose: a rule that stops at the first
+    pass would report True for this run.
+    """
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-mixed", "unit", "pass")
+    _insert_result(evidence_db, "run-mixed", "unit", "fail")
+    assert judge_validity._execution_side(evidence_db, "run-mixed") is False
+
+
+def test_two_backing_passes_is_true(evidence_db, monkeypatch):
+    """(b) A run whose backing verifiers all pass is True."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-two", "unit", "pass")
+    _insert_result(evidence_db, "run-two", "lint", "pass")
+    assert judge_validity._execution_side(evidence_db, "run-two") is True
+
+
+def test_only_non_backing_passes_is_none(evidence_db, monkeypatch):
+    """(c) Only non-backing passes leave the run unmeasured (None)."""
+    monkeypatch.delenv(_NON_BACKING_ENV, raising=False)
+    _insert_result(evidence_db, "run-nb", "dep_guard", "pass")
+    assert judge_validity._execution_side(evidence_db, "run-nb") is None
+
+
+def test_approve_everything_lane_with_half_backing_fails_is_not_admitted(
+        tmp_path):
+    """(d) An approve-everything reviewer over runs half of which have a
+    backing fail agrees with execution at most 0.6 and is not admitted."""
+    db = _history_db(tmp_path, name="approve_all.db")
+    rows = []
+    for i in range(60):
+        verifier_rows = [("pass", 0)]
+        if i < 30:
+            # Half the runs carry a second, failing backing verifier, so the
+            # run as a whole did not pass.
+            verifier_rows.append(("fail", 0))
+        rows.append(("glm-4.7", "approve", verifier_rows))
+    _populate(db, rows)
+
+    out = judge_validity.audit(db)
+    lane = out["lanes"]["glm"]
+    assert lane["n"] == 60
+    assert lane["accuracy"] <= 0.6
+    assert lane["admit"] is False
+    assert out["admit"] is False
+
+
+def test_four_traces_for_one_run_make_one_pair(tmp_path):
+    """(e) Four reviewer traces for one run on one lane are one pair, and the
+    raw trace count is reported as ``pairs_deduped_from``."""
+    db = _history_db(tmp_path, name="dedup.db")
+    con = sqlite3.connect(db)
+    try:
+        for i in range(4):
+            con.execute(
+                "INSERT INTO execution_traces (trace_id, run_id,"
+                " reviewer_verdict, agent_version_id, created_at)"
+                " VALUES (?,?,?,?,?)",
+                (f"t{i}", "r-dup", "approve", "opus-lane",
+                 POST_CUTOFF + i),
+            )
+        con.execute(
+            "INSERT INTO verifier_results (result_id, run_id, verdict,"
+            " is_false_positive, created_at) VALUES (?,?,?,?,?)",
+            ("v0", "r-dup", "pass", 0, POST_CUTOFF),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    lane = judge_validity.audit(db)["lanes"]["opus"]
+    assert lane["n"] == 1
+    assert lane["pairs_deduped_from"] == 4
+
+
+def _window_db(tmp_path, name="windows.db"):
+    """400 glm runs of which 85% pass, one trace each.
+
+    Deduplication changes nothing here, so the windows differ only in how many
+    pairs they measure. Wilson lower bound: 0.7939 over 200 pairs (below the
+    0.80 floor) and 0.8117 over 400 (above it), which is the re-audit's glm
+    split.
+    """
+    db = _history_db(tmp_path, name=name)
+    con = sqlite3.connect(db)
+    try:
+        kinds = (["agree"] * 170 + ["disagree"] * 30) * 2
+        for i, kind in enumerate(kinds):
+            run_id = f"run-{i:04d}"
+            created_at = POST_CUTOFF + i
+            con.execute(
+                "INSERT INTO execution_traces (trace_id, run_id,"
+                " reviewer_verdict, agent_version_id, created_at)"
+                " VALUES (?,?,?,?,?)",
+                (f"t{i}", run_id, "approve", "glm-test-lane", created_at),
+            )
+            con.execute(
+                "INSERT INTO verifier_results (result_id, run_id, verdict,"
+                " is_false_positive, verifier_name, created_at)"
+                " VALUES (?,?,?,?,?,?)",
+                (
+                    f"v{i}",
+                    run_id,
+                    "pass" if kind == "agree" else "fail",
+                    0,
+                    "unit",
+                    created_at,
+                ),
+            )
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def test_lane_that_clears_at_400_but_not_at_200_blocks_promotion(
+        tmp_path, monkeypatch):
+    """(f) A lane clearing 0.80 at 400 rows but not at 200 is not admitted;
+    ``windows`` shows the split."""
+    monkeypatch.delenv("MO_JUDGE_VALIDITY_ROWS", raising=False)
+    db = _window_db(tmp_path)
+    out = judge_validity.promotion_check(db)
+
+    assert out is not None
+    assert {str(k): v for k, v in out["windows"].items()} == {
+        "200": False, "400": True, "2000": True,
+    }
+    assert out["admit"] is False
+    assert out["lanes"]["glm"]["admit_all_windows"] is False
+    # The 400-row reason ("all measured lanes meet the floor") would contradict
+    # admit=False; the folded reason must name the failing window and lane.
+    assert "200" in out["reason"]
+    assert "glm" in out["reason"]
+
+
+def _sparse_window_db(tmp_path, name="sparse.db"):
+    """400 agreeing runs: 180 ``opus`` are newest, then 20 ``glm``, then 200
+    more ``glm``.
+
+    The newest 200 pairs therefore hold 180 opus + only 20 glm (below the
+    30-pair overlap floor), while the 400/2000 windows hold all 220 glm. Every
+    anchor agrees, so no window's own audit fails — only the per-lane
+    "measured in every window" rule can see the sparse-200 split.
+    """
+    db = _history_db(tmp_path, name=name)
+    con = sqlite3.connect(db)
+    # Descending created_at: opus first (newest), then 20 glm, then 200 glm.
+    plan = [("opus-newest", 180), ("glm-sparse", 20), ("glm-sparse", 200)]
+    idx = 0
+    base = POST_CUTOFF + 10_000
+    total = sum(count for _, count in plan)
+    try:
+        for lane, count in plan:
+            for _ in range(count):
+                run_id = f"run-{idx:04d}"
+                created_at = base - idx
+                con.execute(
+                    "INSERT INTO execution_traces (trace_id, run_id,"
+                    " reviewer_verdict, agent_version_id, created_at)"
+                    " VALUES (?,?,?,?,?)",
+                    (f"t{idx}", run_id, "approve", lane, created_at),
+                )
+                con.execute(
+                    "INSERT INTO verifier_results (result_id, run_id, verdict,"
+                    " is_false_positive, verifier_name, created_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (f"v{idx}", run_id, "pass", 0, "unit", created_at),
+                )
+                idx += 1
+        assert idx == total
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def test_lane_sparse_at_200_rows_is_not_admitted_and_blocks_promotion(
+        tmp_path, monkeypatch):
+    """(h) A lane under the 30-pair floor in the newest 200 rows is *unmeasured*
+    there, not admitted; clearing at 400/2000 does not make it stably admitted."""
+    monkeypatch.delenv("MO_JUDGE_VALIDITY_ROWS", raising=False)
+    db = _sparse_window_db(tmp_path)
+    out = judge_validity.promotion_check(db)
+
+    assert out is not None
+    # No window's own audit fails (glm is unmeasured at 200, so non-blocking
+    # there; it admits at 400/2000) — the bug was that this alone admitted.
+    assert {str(k): v for k, v in out["windows"].items()} == {
+        "200": True, "400": True, "2000": True,
+    }
+    assert out["admit"] is False
+    assert out["lanes"]["glm"]["admit_all_windows"] is False
+    assert out["lanes"]["opus"]["admit_all_windows"] is True
+    assert "glm" in out["reason"]
+    assert "200=unmeasured" in out["reason"]
+
+
+def test_explicit_rows_knob_evaluates_only_that_window(tmp_path, monkeypatch):
+    """(g) With ``MO_JUDGE_VALIDITY_ROWS=400`` only the 400 window is used."""
+    db = _window_db(tmp_path)
+    monkeypatch.setenv("MO_JUDGE_VALIDITY_ROWS", "400")
+    out = judge_validity.promotion_check(db)
+
+    assert out is not None
+    assert {str(k): v for k, v in out["windows"].items()} == {"400": True}
+    assert out["admit"] is True

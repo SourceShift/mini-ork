@@ -13,10 +13,12 @@ Disciplines (mirroring the sibling guards):
     evidence, or a lane below the overlap floor all resolve to ``admit=True``.
   * **Per lane, not global.** Wilson lower bounds are computed per lane family;
     a strong lane cannot mask a weak one.
-  * **Execution side is independent.** A run "passed" only when a
-    ``verifier_results`` row says ``verdict='pass'`` and is not operator-marked
-    ``is_false_positive``. The judge's own verdict is the *other* half of the
-    pair, never the ground truth.
+  * **Execution side is independent.** A run "passed" only when *every*
+    backing ``verifier_results`` row says ``verdict='pass'`` and none is
+    operator-marked ``is_false_positive`` — one ``fail`` (or flagged pass)
+    fails the run, and no pass elsewhere masks it. ``vacuous``/``indeterminate``
+    rows neither pass nor fail. The judge's own verdict is the *other* half of
+    the pair, never the ground truth.
   * **Tighten-only floor.** ``MO_JUDGE_VALIDITY_MIN`` may raise the 0.80 floor,
     never lower it.
 
@@ -36,8 +38,13 @@ Env knobs (read at call time, never cached at import):
                               ``shadow`` is what makes that measurement part of
                               every promotion result instead of a number an
                               operator had to already know to ask for.
-  ``MO_JUDGE_VALIDITY_ROWS``  usable judge/execution *pairs* to audit
-                              (default 200). The audit filters
+  ``MO_JUDGE_VALIDITY_ROWS``  usable judge/execution *pairs* in one audit
+                              window. :func:`audit` defaults to 200; when the
+                              knob is unset, :func:`promotion_check` instead
+                              sweeps :data:`ADMISSION_WINDOWS` (200/400/2000)
+                              and admits only when every window admits.
+                              Setting it explicitly restricts promotion to
+                              that single window. The audit filters
                               ``execution_traces`` in SQL and pages
                               newest-first until that many pairs are
                               collected, so unusable-but-newer rows cannot
@@ -60,6 +67,13 @@ import time
 DEFAULT_MIN_AGREEMENT = 0.80
 DEFAULT_MIN_OVERLAP = 30
 DEFAULT_ROWS = 200
+
+#: Row windows a lane must clear to be admitted. A lane that clears 0.80 at
+#: 400 rows but not at 200 (the 2026-11-30 re-audit's glm case) is not stable,
+#: so :func:`promotion_check` admits only when every window agrees. The 400-row
+#: result is the one reported (its keys are unchanged); the rest are folded
+#: into ``windows`` and ``admit``.
+ADMISSION_WINDOWS = (200, 400, 2000)
 
 # Rows fetched per SQL page while scanning for usable pairs.
 _SCAN_PAGE = 500
@@ -288,12 +302,13 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
     shared predicate for rows recorded before a vacuous envelope was recorded
     as ``vacuous``.
 
-    Of the rows that remain: any ``pass`` with ``is_false_positive=0`` means
-    pass (``True``) — ``is_false_positive=1`` marks an operator-rejected pass,
-    so it does not count; any other remaining row (a ``fail``, or a flagged
-    pass) means fail (``False``). No rows at all, or no *evidence* rows, means
-    the run is unmeasured (``None``), and the audit skips it rather than
-    scoring the reviewer against a failure that never happened.
+    Of the rows that remain: any ``fail`` row, or any ``pass`` with
+    ``is_false_positive=1`` (an operator-rejected pass), makes the run fail
+    (``False``) — one failing backing verifier is enough, no pass elsewhere
+    can mask it. Otherwise at least one backing ``pass`` makes the run pass
+    (``True``). No rows at all, or no *evidence* rows, means the run is
+    unmeasured (``None``), and the audit skips it rather than scoring the
+    reviewer against a failure that never happened.
     """
     # Lazy import at call time: reward_audit lives in the learning layer this
     # module must not pull in at import, and the env override selects the set,
@@ -322,13 +337,16 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
         return None
 
     non_backing = _non_backing_verifiers()
-    remaining = 0
+    failed = False
+    backing_pass = False
     for verdict, is_false_positive, verifier_name in rows:
         token = str(verdict or "").strip().lower()
         if token in ("vacuous", "indeterminate"):
             continue
         if token != "pass":
-            remaining += 1
+            # Any failing verifier fails the run; a pass elsewhere cannot
+            # mask it (the pre-2026-11-30 rule stopped at the first pass).
+            failed = True
             continue
         try:
             flagged = int(is_false_positive or 0)
@@ -338,12 +356,14 @@ def _execution_side(con: sqlite3.Connection, run_id: object) -> bool | None:
             # An operator rejected this pass — for a hazard scanner that means
             # it missed a real hazard. That is ground truth against the run
             # whichever verifier wrote it (reward_audit reads it the same way).
-            remaining += 1
+            failed = True
             continue
         if str(verifier_name) in non_backing:
             continue
-        return True
-    return False if remaining else None
+        backing_pass = True
+    if failed:
+        return False
+    return True if backing_pass else None
 
 
 def _usable_verdict_sql() -> tuple[str, tuple[str, ...]]:
@@ -410,6 +430,13 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
     (candidates actually read), ``skipped_no_verdict`` (candidates the Python
     stage dropped — the SQL/Python drift alarm) and ``skipped_no_evidence``
     (candidates whose run has no ``verifier_results``). The audit never writes.
+
+    Each ``(lane, run_id)`` contributes at most one pair — the reviewer verdict
+    recorded last for that run on that lane — so a run with several revise
+    rounds is not counted several times. The overlap count, agreement and
+    Wilson bound are computed over the deduplicated pairs; ``rows`` stays the
+    raw usable-pair count the window collected, and each lane reports the raw
+    trace count it was deduplicated from as ``pairs_deduped_from``.
     """
     try:
         limit = int(limit)
@@ -452,11 +479,19 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
         )
         max_scan = max(10 * limit, _MIN_SCAN)
 
-        by_lane: dict[str, list[tuple[bool, bool]]] = {}
+        # lane -> run_id -> pair. One pair per (lane, run_id): the scan is
+        # newest-first, so the first verdict seen for a run is the last one
+        # recorded for it; later (older) traces for the same run are folded in
+        # as duplicate evidence and only counted in ``pairs_deduped_from``.
+        by_lane: dict[str, dict[object, tuple[bool, bool]]] = {}
+        raw_pairs: dict[str, int] = {}
         rows = 0
         scanned = 0
         skipped_no_verdict = 0
         skipped_no_evidence = 0
+        # Several revise-round traces share a run_id; the execution side is a
+        # property of the run, not the trace, so resolve it once per run.
+        execution_cache: dict[object, bool | None] = {}
         cursor: tuple | None = None
         exhausted = False
         while scanned < max_scan and rows < limit and not exhausted:
@@ -480,13 +515,21 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
                 if judge_approve is None:
                     skipped_no_verdict += 1  # SQL/Python drift alarm
                     continue
-                execution_pass = _execution_side(con, run_id)
+                if run_id in execution_cache:
+                    execution_pass = execution_cache[run_id]
+                else:
+                    execution_pass = _execution_side(con, run_id)
+                    execution_cache[run_id] = execution_pass
                 if execution_pass is None:
                     skipped_no_evidence += 1
                     continue
-                by_lane.setdefault(
-                    _lane_family(agent_version_id), []
-                ).append((judge_approve, execution_pass))
+                lane_name = _lane_family(agent_version_id)
+                bucket = by_lane.setdefault(lane_name, {})
+                raw_pairs[lane_name] = raw_pairs.get(lane_name, 0) + 1
+                # Newest-first scan: ``setdefault`` keeps the last recorded
+                # verdict for this (lane, run_id) and drops older revise-round
+                # traces for the same run.
+                bucket.setdefault(run_id, (judge_approve, execution_pass))
                 rows += 1
                 if rows >= limit:
                     break
@@ -502,8 +545,9 @@ def audit(db_path: str, *, limit: int = DEFAULT_ROWS) -> dict:
 
     lanes: dict[str, dict] = {}
     for lane_name in sorted(by_lane):
-        pairs = by_lane[lane_name]
+        pairs = list(by_lane[lane_name].values())
         envelope = agreement(pairs)
+        envelope["pairs_deduped_from"] = raw_pairs[lane_name]
         if not envelope["measured"]:
             # The lane stays UNMEASURED for admission (measured=False,
             # accuracy_lower=None, admit=True) — but the raw observed rates are
@@ -617,16 +661,112 @@ def write_envelopes(db_path: str, result: dict) -> list[str]:
 # ── promotion consumer ───────────────────────────────────────────────────────
 
 
-def promotion_check(db_path: str) -> dict | None:
-    """Run the audit for the promotion gate.
+def _rows_knob_is_explicit() -> bool:
+    """True when ``MO_JUDGE_VALIDITY_ROWS`` names a window on purpose.
 
-    Returns ``None`` when the guard is off or the audit is unmeasured (no
-    measured lane); otherwise returns the audit dict including ``admit``. This
+    An explicitly set knob means the operator chose one window; the audit then
+    runs only at that size and no cross-window folding happens. Unset (or an
+    empty value, which :func:`rows_limit` also treats as unset) selects the
+    :data:`ADMISSION_WINDOWS` sweep.
+    """
+    raw = os.environ.get("MO_JUDGE_VALIDITY_ROWS")
+    return raw is not None and str(raw).strip() != ""
+
+
+def promotion_check(db_path: str) -> dict | None:
+    """Run the audit for the promotion gate across the admission windows.
+
+    Returns ``None`` when the guard is off or no window measured a lane;
+    otherwise returns the 400-row audit dict (its keys are unchanged) with
+    ``windows`` and a top-level ``admit`` that is the AND over every window in
+    :data:`ADMISSION_WINDOWS`. Each lane gains ``admit_all_windows``: it is
+    admitted only if it is **measured** in every window *and* admitted there —
+    fewer than ``min_overlap`` pairs is not evidence, so a lane that clears the
+    floor at 400 rows but has too few pairs at 200 is not stably admitted. A
+    lane measured in no window is non-blocking. Any lane measured somewhere
+    but not admitted in every window folds the top-level ``admit`` to False
+    and is named (with its per-window state) in ``reason``.
+
+    When ``MO_JUDGE_VALIDITY_ROWS`` is set explicitly the operator chose one
+    window: run only that one and record ``"windows": {"<n>": <admit>}``. This
     is the production producer — the audit runs here, not only in tests.
     """
     if not enabled():
         return None
-    result = audit(db_path, limit=rows_limit())
-    if not any(lane.get("measured") for lane in result.get("lanes", {}).values()):
+
+    explicit = _rows_knob_is_explicit()
+    windows = (rows_limit(),) if explicit else ADMISSION_WINDOWS
+    by_window = {window: audit(db_path, limit=window) for window in windows}
+
+    if not any(
+        lane.get("measured")
+        for result in by_window.values()
+        for lane in result.get("lanes", {}).values()
+    ):
         return None
+
+    # Report the 400-row window (the documented default), or the sole explicit
+    # window when the operator chose one.
+    base_window = 400 if 400 in by_window else windows[0]
+    result = by_window[base_window]
+    window_admits = {
+        str(window): bool(by_window[window].get("admit")) for window in windows
+    }
+    result["windows"] = window_admits
+
+    # A lane is admitted in a window only if it is *measured* there (fewer
+    # than ``min_overlap`` pairs is not evidence) and admitted there. A lane
+    # measured in no window is non-blocking; a lane measured somewhere but not
+    # admitted in every window folds the top-level admit to False.
+    measured_anywhere: set[str] = set()
+    for window in windows:
+        for lane_name, envelope in by_window[window].get("lanes", {}).items():
+            if envelope.get("measured"):
+                measured_anywhere.add(lane_name)
+
+    failing_lanes: list[str] = []
+    for lane_name in sorted(measured_anywhere):
+        admitted_everywhere = True
+        for window in windows:
+            envelope = by_window[window].get("lanes", {}).get(lane_name, {})
+            if not envelope.get("measured") or not envelope.get("admit"):
+                admitted_everywhere = False
+                break
+        if lane_name in result.get("lanes", {}):
+            result["lanes"][lane_name]["admit_all_windows"] = admitted_everywhere
+        if not admitted_everywhere:
+            failing_lanes.append(lane_name)
+    # Lanes the base window reports but no window measured stay non-blocking.
+    for envelope in result.get("lanes", {}).values():
+        envelope.setdefault("admit_all_windows", True)
+
+    result["admit"] = all(window_admits.values()) and not failing_lanes
+
+    if not result["admit"]:
+        # Replace the base window's "all measured lanes meet the floor" text:
+        # when a different window (or a lane unmeasured there) is what folded
+        # the decision, the reason must name it.
+        segments: list[str] = []
+        failing_windows = [
+            window for window in windows if not window_admits[str(window)]
+        ]
+        if failing_windows:
+            segments.append(
+                "window(s) "
+                + ", ".join(str(window) for window in failing_windows)
+                + " below threshold"
+            )
+        for lane_name in failing_lanes:
+            marks = []
+            for window in windows:
+                envelope = by_window[window].get("lanes", {}).get(lane_name, {})
+                if not envelope.get("measured"):
+                    marks.append(f"{window}=unmeasured")
+                elif not envelope.get("admit"):
+                    marks.append(f"{window}=fail")
+                else:
+                    marks.append(f"{window}=ok")
+            segments.append(f"lane {lane_name} [{', '.join(marks)}]")
+        if segments:
+            result["reason"] = "; ".join(segments)
     return result
