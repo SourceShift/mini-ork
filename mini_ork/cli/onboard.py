@@ -40,7 +40,19 @@ CONTEXTNEST_DIR_ENV = "CONTEXTNEST_INSTALL_DIR"
 CONTEXTNEST_REF_ENV = "CONTEXTNEST_REF"
 
 #: Components the wizard can offer. Order is the order they are presented in.
-COMPONENTS = ("contextnest", "zed")
+COMPONENTS = ("contextnest", "zed", "claude", "codex", "gemini")
+
+#: The executable whose presence makes a component worth offering by default.
+_TOOLCHAIN = {
+    "contextnest": "cargo",
+    "zed": "zed",
+    "claude": "claude",
+    "codex": "codex",
+    "gemini": "gemini",
+}
+
+#: Agent harnesses the repo-root plugin is installed into (``mini-ork hosts``).
+HOST_COMPONENTS = ("claude", "codex", "gemini")
 
 _USAGE = """Usage:
   mini-ork onboard [options]
@@ -51,9 +63,12 @@ prerequisites → workspace → provider lanes → optional components.
 Options:
   -y, --yes                Accept every default; no prompts (for scripts/CI)
       --workspace <dir>    Project directory to initialize (default: $PWD)
-      --with <list>        Extra components to install: contextnest,zed
+      --with <list>        Extra components to install: contextnest,zed,claude,codex,gemini
       --no-contextnest     Skip ContextNest even if it is installed
       --no-zed             Leave Zed's settings.json untouched
+      --no-claude          Do not install the plugin into Claude Code
+      --no-codex           Do not install the plugin into Codex
+      --no-gemini          Do not install the extension into Gemini CLI
       --secure             Fail closed instead of writing local secret files
       --skip-build         Build nothing; report what is missing (for dry runs)
       --dry-run            Print the plan and every command; change nothing
@@ -124,23 +139,19 @@ def resolve_plan(argv: Sequence[str], *, cwd: str | Path | None = None) -> Plan:
     args = build_parser().parse_args(list(argv))
 
     chosen = list(_split_components(args.with_components))
-    if args.no_contextnest and "contextnest" in chosen:
-        raise ValueError("--with contextnest conflicts with --no-contextnest")
-    if args.no_zed and "zed" in chosen:
-        raise ValueError("--with zed conflicts with --no-zed")
+    for name in COMPONENTS:
+        if getattr(args, f"no_{name}") and name in chosen:
+            raise ValueError(f"--with {name} conflicts with --no-{name}")
 
     components: list[str] = []
     for name in COMPONENTS:
-        blocked = args.no_contextnest if name == "contextnest" else args.no_zed
-        if blocked:
+        if getattr(args, f"no_{name}"):
             continue
         if name in chosen:
             components.append(name)
         elif not args.with_components:
             # Nothing was named explicitly: offer what the machine can host.
-            if name == "contextnest" and shutil.which("cargo"):
-                components.append(name)
-            elif name == "zed" and shutil.which("zed"):
+            if shutil.which(_TOOLCHAIN[name]):
                 components.append(name)
 
     workspace = Path(args.workspace).expanduser() if args.workspace else Path(cwd or os.getcwd())
@@ -358,6 +369,33 @@ def setup_zed(plan: Plan, hooks: Hooks) -> StepResult:
     return StepResult("zed", "ok", "mini-ork wired into Zed (acp + mcp-context)")
 
 
+def setup_host(plan: Plan, hooks: Hooks, name: str) -> StepResult:
+    """Install the repo-root plugin into one agent harness through ``mini-ork hosts``.
+
+    The host's own CLI does the writing; see ``docs/operator/host-plugins.md``.
+    The shipped MCP server is read-only — run control is never added here.
+    """
+    if name not in HOST_COMPONENTS:  # pragma: no cover - guarded by COMPONENTS
+        raise ValueError(name)
+    if not hooks.which(name):
+        return StepResult(
+            name,
+            "skipped",
+            f"{name} not found on PATH — install it, then run `mini-ork hosts setup --host {name}`",
+        )
+    if plan.dry_run:
+        return StepResult(name, "ok", f"would run `mini-ork hosts setup --host {name}` (dry run)")
+    from mini_ork.cli import hosts_cmd
+
+    argv = ["setup", "--host", name]
+    if plan.yes:
+        argv.append("--yes")
+    rc = hosts_cmd.main(argv, str(_mini_ork_root()))
+    if rc != 0:
+        return StepResult(name, "failed", f"`mini-ork hosts setup --host {name}` failed; see the output above")
+    return StepResult(name, "ok", f"mini-ork plugin installed into {name} (read-only MCP + skill + hooks)")
+
+
 # --------------------------------------------------------------------------
 # Orchestration
 # --------------------------------------------------------------------------
@@ -381,6 +419,8 @@ def run(plan: Plan, hooks: Hooks | None = None) -> list[StepResult]:
             results.append(install_contextnest(plan, hooks))
         elif name == "zed":
             results.append(setup_zed(plan, hooks))
+        elif name in HOST_COMPONENTS:
+            results.append(setup_host(plan, hooks, name))
     return results
 
 
@@ -418,6 +458,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--with", dest="with_components", default="")
     parser.add_argument("--no-contextnest", action="store_true")
     parser.add_argument("--no-zed", action="store_true")
+    parser.add_argument("--no-claude", action="store_true")
+    parser.add_argument("--no-codex", action="store_true")
+    parser.add_argument("--no-gemini", action="store_true")
     parser.add_argument("--secure", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--dry-run", action="store_true")

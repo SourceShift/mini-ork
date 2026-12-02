@@ -209,3 +209,56 @@ def test_json_mode_is_machine_readable(tmp_path, monkeypatch, capsys):
 
 def test_bad_arguments_exit_two(tmp_path):
     assert onboard.main(["--with", "kubernetes"], root=str(tmp_path)) == 2
+
+
+# --------------------------------------------------------------------------
+# Host plugins (claude / codex / gemini) — see docs/operator/host-plugins.md
+# --------------------------------------------------------------------------
+
+
+def test_hosts_are_offered_only_when_their_cli_is_present(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        onboard.shutil, "which", lambda name: "/usr/bin/codex" if name == "codex" else None
+    )
+    plan = onboard.resolve_plan([], cwd=tmp_path)
+    assert plan.components == ("codex",)
+
+
+def test_no_host_flags_block_each_host_independently(monkeypatch, tmp_path):
+    monkeypatch.setattr(onboard.shutil, "which", lambda name: f"/usr/bin/{name}")
+    plan = onboard.resolve_plan(["--no-claude", "--no-gemini", "--no-contextnest", "--no-zed"], cwd=tmp_path)
+    assert plan.components == ("codex",)
+    with pytest.raises(ValueError, match="conflicts"):
+        onboard.resolve_plan(["--with", "gemini", "--no-gemini"], cwd=tmp_path)
+
+
+def test_host_is_skipped_with_the_exact_next_command(tmp_path):
+    plan = onboard.resolve_plan(["--with", "claude", "--yes"], cwd=tmp_path)
+    result = onboard.setup_host(plan, _hooks(which=lambda name: None), "claude")
+    assert result.status == "skipped"
+    assert "mini-ork hosts setup --host claude" in result.detail
+
+
+def test_host_dry_run_runs_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr("mini_ork.cli.hosts_cmd.main", lambda rest, root: pytest.fail("ran"))
+    plan = onboard.resolve_plan(["--with", "gemini", "--dry-run"], cwd=tmp_path)
+    result = onboard.setup_host(plan, _hooks(), "gemini")
+    assert result.status == "ok" and "dry run" in result.detail
+
+
+def test_host_setup_delegates_to_hosts_cmd_without_control(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr("mini_ork.cli.hosts_cmd.main", lambda rest, root: calls.append(rest) or 0)
+    plan = onboard.resolve_plan(["--with", "codex", "--yes"], cwd=tmp_path)
+    result = onboard.setup_host(plan, _hooks(), "codex")
+    assert result.status == "ok"
+    assert calls == [["setup", "--host", "codex", "--yes"]]
+    assert "--control" not in " ".join(calls[0])
+
+
+def test_host_setup_failure_is_reported_not_hidden(tmp_path, monkeypatch):
+    monkeypatch.setattr("mini_ork.cli.hosts_cmd.main", lambda rest, root: 1)
+    plan = onboard.resolve_plan(["--with", "claude", "--yes"], cwd=tmp_path)
+    result = onboard.setup_host(plan, _hooks(), "claude")
+    assert result.status == "failed"
+    assert "mini-ork hosts setup --host claude" in result.detail

@@ -119,6 +119,7 @@ _NATIVE_MODULE_SUBS = {
     "mcp": "mini_ork.cli.mcp_cmd",
     "vault": "mini_ork.cli.vault_cmd",
     "zed": "mini_ork.cli.zed_cmd",
+    "hosts": "mini_ork.cli.hosts_cmd",
     "calibrate": "mini_ork.cli.calibrate",
     "collapse-check": "mini_ork.cli.collapse",
     "collapse-precursor": "mini_ork.cli.collapse_precursor",
@@ -239,6 +240,8 @@ Coordination:
   mcp-context                    Read-only stdio MCP server exposing runs, learnings,
                                    cost, and lanes (for agents in Zed etc.)
   zed setup|status|uninstall     Wire (or unwire) mini-ork inside Zed's settings.json
+  hosts setup|status|uninstall   Install this repo's plugin into Claude Code / Codex /
+                                   Gemini CLI via their own CLIs (--control adds run control)
   board [run|merge|discard|stop] The project's live state as JSON (IDE panels)
   automations <sub>              Manage per-project scheduled recipe runs
                                    (list|add|remove|pause|resume|run|tick|
