@@ -13,6 +13,10 @@
 #                                               # secure tier
 #       sha256: <hex digest>                    # optional; checked in the
 #                                               # secure tier only
+#       path: <dir inside the repo>             # optional; the directory that
+#                                               # holds mini-ork-pack.yaml when
+#                                               # one repo publishes many packs
+#                                               # (relative, no `..`)
 #       description: <short text>               # optional, discovery only
 #       version: <version string>               # optional, discovery only
 #       tags: [<tag>, ...]                      # optional list of strings

@@ -93,6 +93,20 @@ non-zero with a one-line error; a normal listing falls back to the cache (see
 A team or community index is a YAML file with the same `packs:` mapping as the
 local index, served over HTTPS. Declare it in `<home>/config/plugins.yaml`:
 
+The public index is `packs/index.yaml` in the mini-ork repository, served raw
+from GitHub; every pack it lists lives under `packs/<name>/` there and is
+reached through the entry's `path`:
+
+```yaml
+indexes:
+  - url: https://raw.githubusercontent.com/SourceShift/mini-ork/main/packs/index.yaml
+```
+
+Then `mini-ork plugin search` lists it and `mini-ork plugin install mini-ork-skills`
+installs the first pack (the mini-ork and wizard skills). Adding a pack is a pull
+request against `packs/`: a directory with a `mini-ork-pack.yaml` and one index
+entry; `mini-ork plugin pack` prints the digest the entry needs.
+
 ```yaml
 indexes:
   - url: https://example.com/mini-ork-index.yaml
@@ -198,9 +212,15 @@ behaviour itself is unchanged.
   fetched when it is not the cloned tip). The **resolved commit** is recorded
   in the lock, not the requested ref.
 - **Index name** — a bare name is looked up in
-  `<home>/config/plugin-index.yaml` (`{packs: {<name>: {git, ref, sha256?}}}`).
+  `<home>/config/plugin-index.yaml` (`{packs: {<name>: {git, ref, sha256?, path?}}}`).
   `config/plugin-index.example.yaml` ships an empty map and documents the
   `sha256` formula.
+- **Subdirectory of a source** — `--path packs/<name>` (or `path:` on an index
+  entry) names the directory inside a git or local source that holds the
+  manifest, so one repository can publish many packs. The path is relative to
+  the source root and may not contain `..`; a path that is not a directory of
+  the source, or holds no manifest, exits **2** naming the path. The lock
+  records it (`"path"`) and the source as `<url>#<path>`.
 
 ### Review before install
 

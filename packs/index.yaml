@@ -1,0 +1,27 @@
+# The public mini-ork pack index.
+#
+# `mini-ork plugin search` / `info` / `install <name>` read this file when it is
+# declared in <home>/config/plugins.yaml:
+#
+#   indexes:
+#     - url: https://raw.githubusercontent.com/SourceShift/mini-ork/main/packs/index.yaml
+#
+# Every pack here lives under packs/<name>/ in this repository and is reached
+# through the entry's `path` (docs/operator/plugins.md, "Sources"). A pack's
+# `sha256` is its canonical digest over the files it provides; the secure tier
+# checks it, and `ref` must then be a full commit sha the installer pins itself
+# (`mini-ork plugin install mini-ork-skills --ref <sha>`).
+#
+# Adding a pack is a pull request: a directory under packs/ with a
+# mini-ork-pack.yaml, plus one entry below. `mini-ork plugin pack` prints the
+# digest for the entry.
+packs:
+  mini-ork-skills:
+    git: https://github.com/SourceShift/mini-ork.git
+    ref: main
+    path: packs/mini-ork-skills
+    sha256: "a7b0c14f06ecd740bed1b76786fa97ed24f688e47c9f4fbae4eeb4d05028a95a"
+    version: "0.11.0"
+    description: The mini-ork agent skills (safe-usage contract + first-run wizard) for any home.
+    tags: [skills, mini-ork, onboarding]
+    homepage: https://github.com/SourceShift/mini-ork/tree/main/packs/mini-ork-skills

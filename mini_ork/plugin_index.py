@@ -61,7 +61,7 @@ CACHE_TTL = 3600.0
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 #: Keys an index entry may carry. Anything else is a warning, not an error.
-_ENTRY_KEYS = {"git", "ref", "sha256", "description", "version", "tags", "homepage"}
+_ENTRY_KEYS = {"git", "ref", "sha256", "path", "description", "version", "tags", "homepage"}
 
 
 class PluginIndexError(packs.ConfigError):
@@ -373,6 +373,13 @@ def _validate_entry(label: str, name: str, entry) -> None:
         raise PluginIndexError(
             f"{label}: entry {name!r} has an invalid `sha256`"
         )
+    if "path" in entry:
+        if not isinstance(entry["path"], str):
+            raise PluginIndexError(f"{label}: entry {name!r} has a non-string `path`")
+        try:
+            packs._validate_subdir(entry["path"])
+        except packs.ConfigError as exc:
+            raise PluginIndexError(f"{label}: entry {name!r} {exc}") from exc
     for key in ("description", "version", "homepage"):
         if key in entry and not isinstance(entry[key], str):
             raise PluginIndexError(

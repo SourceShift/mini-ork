@@ -44,6 +44,9 @@ def _build_parser() -> argparse.ArgumentParser:
     inst.add_argument("source", metavar="PATH|GIT-URL|NAME")
     inst.add_argument("--ref", default=None, metavar="REF",
                       help="git tag, branch or full sha (secure tier: full sha)")
+    inst.add_argument("--path", default=None, metavar="SUBDIR",
+                      help="directory inside the source that holds mini-ork-pack.yaml "
+                           "(a repository of many packs); relative, no `..`")
     inst.add_argument("--yes", action="store_true",
                       help="confirm without a prompt (simple tier only)")
     inst.add_argument("--replace", action="store_true",
@@ -385,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.source,
                 home=home,
                 ref=args.ref,
+                path=args.path,
                 assume_yes=args.yes,
                 replace=args.replace,
                 allow_shadow=args.allow_shadow,

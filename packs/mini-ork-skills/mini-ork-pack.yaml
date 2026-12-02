@@ -1,0 +1,10 @@
+name: mini-ork-skills
+version: "0.11.0"
+description: >-
+  The mini-ork agent skills: the safe-usage contract for driving the orchestrator
+  from any repo (mini-ork) and the first-run wizard (wizard). Installs into
+  <home>/config/skills so every lane, Zed and Codex session sees them.
+provides:
+  skills:
+    - skills/mini-ork
+    - skills/wizard

@@ -1087,6 +1087,27 @@ def _is_url(value: str) -> bool:
     return bool(_URL_RE.match(value))
 
 
+def _validate_subdir(path: str) -> str:
+    """Normalise a ``path`` inside a git source, or raise ``ConfigError``.
+
+    One repository may publish many packs (``packs/<name>/``); ``--path`` or an
+    index entry's ``path`` names the directory that holds the manifest. It is
+    relative, contains no ``..`` segment and is returned with ``.`` segments
+    and duplicate slashes removed, so the lock records one spelling.
+    """
+    text = str(path).strip().replace("\\", "/")
+    if not text:
+        raise ConfigError("path: must not be empty")
+    if text.startswith("/") or (len(text) > 1 and text[1] == ":"):
+        raise ConfigError(f"path: {text!r} is absolute; a pack path is relative to the source")
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts:
+        raise ConfigError("path: must name a directory inside the source")
+    if ".." in parts:
+        raise ConfigError(f"path: {text!r} contains a `..` segment")
+    return "/".join(parts)
+
+
 def _source_kind(arg: str) -> str:
     """Classify an install argument: ``git`` / ``local`` / ``index`` / ``missing``.
 
@@ -1783,6 +1804,7 @@ def install(
     *,
     home: Path,
     ref: str | None = None,
+    path: str | None = None,
     assume_yes: bool = False,
     replace: bool = False,
     allow_shadow: bool = False,
@@ -1791,7 +1813,11 @@ def install(
     out=sys.stdout,
     err=sys.stderr,
 ) -> int:
-    """Install a pack from a local path, git URL or index name."""
+    """Install a pack from a local path, git URL or index name.
+
+    ``path`` (or an index entry's ``path``) names the directory inside the
+    source that holds ``mini-ork-pack.yaml``, for a repository of many packs.
+    """
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     stdin = sys.stdin if stdin is None else stdin
@@ -1819,6 +1845,7 @@ def install(
     index_entry: dict | None = None
     url = expanded_source
     src_ref = ref
+    src_path: str | None = path
     expected_sha: str | None = None
 
     if kind == "index":
@@ -1832,9 +1859,19 @@ def install(
             entry_ref = index_entry.get("ref")
             src_ref = entry_ref if isinstance(entry_ref, str) else None
         expected_sha = _normalise_sha(index_entry.get("sha256"))
+        if src_path is None:
+            entry_path = index_entry.get("path")
+            src_path = entry_path if isinstance(entry_path, str) else None
     elif kind == "missing":
         err.write(f"mini-ork plugin: {source_arg}: no such file or directory\n")
         return EXIT_USAGE
+
+    if src_path is not None:
+        try:
+            src_path = _validate_subdir(src_path)
+        except ConfigError as exc:
+            err.write(f"mini-ork plugin: {exc}\n")
+            return EXIT_USAGE
 
     git_like = kind in ("git", "index")
 
@@ -1848,10 +1885,12 @@ def install(
 
     work_root = Path(tempfile.mkdtemp(prefix=".plugin-work-", dir=str(home)))
     try:
+        suffix = f"#{src_path}" if src_path else ""
         if kind == "local":
+            local_root = Path(expanded_source).resolve()
             resolved = ResolvedSource(
-                root=Path(expanded_source).resolve(),
-                display=str(source_arg),
+                root=local_root / src_path if src_path else local_root,
+                display=f"{source_arg}{suffix}",
                 commit=None,
                 kind="local",
             )
@@ -1862,12 +1901,28 @@ def install(
             except SourceError as exc:
                 err.write(f"mini-ork plugin: {exc}\n")
                 return EXIT_USAGE
+            clone_root = clone_dir.resolve()
             resolved = ResolvedSource(
-                root=clone_dir.resolve(),
-                display=url,
+                root=clone_root / src_path if src_path else clone_root,
+                display=f"{url}{suffix}",
                 commit=commit,
                 kind="git",
             )
+
+        if src_path:
+            # The subdirectory must be a real directory of the source, not a
+            # symlink pointing out of it, and must hold the manifest.
+            source_root = Path(expanded_source).resolve() if kind == "local" else clone_dir.resolve()
+            real = resolved.root.resolve()
+            if source_root not in real.parents or not real.is_dir():
+                err.write(
+                    f"mini-ork plugin: {resolved.display}: path {src_path!r} is not a "
+                    f"directory inside the source\n"
+                )
+                return EXIT_USAGE
+            if not (resolved.root / MANIFEST_NAME).is_file():
+                err.write(f"mini-ork plugin: {resolved.display}: no {MANIFEST_NAME} at {src_path}\n")
+                return EXIT_USAGE
 
         try:
             manifest = load_manifest(resolved.root)
@@ -2128,6 +2183,8 @@ def install(
                     "installed_at": _utc_now(),
                     "files": lock_files,
                 }
+                if src_path:
+                    entry["path"] = src_path
                 lock[manifest.name] = entry
                 write_lock(home, lock)
             except BaseException as exc:

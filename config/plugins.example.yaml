@@ -66,6 +66,11 @@
 #     bytes) or it is a config error, and a duplicate pack name across indexes
 #     is a config error too (the simple tier reports the later one as shadowed).
 #
+# The public index published from the mini-ork repository (packs/index.yaml):
+#
+#   indexes:
+#     - url: https://raw.githubusercontent.com/SourceShift/mini-ork/main/packs/index.yaml
+#
 # Copy `indexes: []` below and add your own entries.
 tier: simple
 indexes: []
