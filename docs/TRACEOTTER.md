@@ -208,7 +208,7 @@ and no network — it is stdlib-only and reads `MINI_ORK_DB` /
 ```bash
 mini-ork traceotter export \
   [--out FILE] [--since EPOCH_OR_ISO] [--run RUN_ID]... \
-  [--task-class NAME] [--limit N]
+  [--task-class NAME] [--limit N] [--include-probes]
 ```
 
 - The DB is `MINI_ORK_DB`, else `<MINI_ORK_HOME>/state.db`; runs live under
@@ -218,6 +218,12 @@ mini-ork traceotter export \
 - Runs come from `task_runs`, newest first. `--since` keeps
   `created_at >=` the value (epoch or ISO-8601), `--run` names runs explicitly,
   `--task-class` filters by class, `--limit` caps the count.
+- `--include-probes` exports probe-scorer measurement runs (a recipe named
+  `<recipe>__probe_<pid>_<idx>`). They are excluded by default — a probe arm is
+  not a user task — and default skips are listed in `manifest.skipped` with
+  reason `"probe-scorer arm (measurement run)"`. The `analytics` / `skills` /
+  `dataset` / `--all` pipeline keeps the default, so probes are excluded there
+  too.
 - It prints one line:
   `exported N runs (imitate I, negative G, unlabelled U); refused R; skipped S -> <out>`
   and exits 0. A refused run is not an error.
@@ -228,6 +234,7 @@ mini-ork traceotter export \
 | --- | --- |
 | `schema` | `"mini-ork.episodes/v1"` |
 | `run_id`, `recipe`, `task_class`, `status`, `verdict` | `task_runs` row |
+| `probe` | `null` for an ordinary run; `{"base_recipe": ...}` when `recipe` is a probe-scorer arm |
 | `created_at`, `ended_at` | ISO-8601 UTC from the row's epoch seconds, or `null` |
 | `goal` | `run_profile.json` `user_goal`, else the first 2000 chars of `kickoff.md` |
 | `success_criteria` | `run_profile.json` `success_criteria` (may be empty) |
@@ -242,7 +249,12 @@ mini-ork traceotter export \
 
 Each node carries `node_id` / `node_type` (from the trace's
 `verifier_output` JSON), `lane` (`agent_version_id`), `status`, `reward_g`,
-`reward_source`, `process_reward`, and `transcript`.
+`reward_source`, `process_reward`, `session_id`, and `transcript`.
+`session_id` is the node's Claude Code session id (the stripped
+`.sessions/<node_id>.session` pointer), or `null` when it ran without one.
+Consumers use it to drop the duplicate episode TraceOtter ingests from
+`~/.claude/projects` when `--all` adds that corpus: the same session is a file
+named `<session_id>.jsonl` under `~/.claude/projects/<encoded cwd>/`.
 
 A transcript is a list of `{"role", "blocks"}` messages in the publish bundle's
 normalised shape (`text`, `tool_use`, `tool_result`; `thinking` dropped). The
@@ -284,6 +296,11 @@ Written next to the JSONL as `<out>.manifest.json`:
 ```json
 {
   "schema": "mini-ork.episodes/v1",
+  "producer": {
+    "name": "mini-ork",
+    "version": "0.11.0",
+    "url": "https://github.com/SourceShift/mini-ork"
+  },
   "created_at": "...",
   "out": "...",
   "sha256": "<sha256 of the JSONL bytes>",
@@ -294,6 +311,10 @@ Written next to the JSONL as `<out>.manifest.json`:
   "skipped": [{"run_id": "...", "reason": "..."}]
 }
 ```
+
+The manifest's `producer` block names what wrote it — `"mini-ork"`, the version
+that labelled the runs, and the project URL — so a consumer can tell which
+exporter produced a dataset.
 
 A run with no run dir or no `task_runs` row is listed under `skipped` with a
 reason; it never aborts the export. The manifest itself is passed through

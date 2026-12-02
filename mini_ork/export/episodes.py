@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from ..publish.bundle import (
 )
 from ..publish.redact import redact_value, scan_for_secrets_obj
 from ..sqlite_read import connect_readonly
+from ..version import __version__
 
 __all__ = ["SCHEMA", "build_record", "export_episodes"]
 
@@ -52,6 +54,13 @@ MAX_DIFF_CHARS = 200_000
 _CLIPPED = "\n[clipped]"
 _PASS_VERDICTS = frozenset({"pass"})
 _FAIL_VERDICTS = frozenset({"fail", "failed"})
+
+# A probe-scorer arm runs under a copied recipe named
+# ``<recipe>__probe_<pid>_<idx>`` (see ``learning/probe_scorer.py``). These are
+# measurement runs on frozen probe kickoffs, not user tasks, so the export
+# excludes them unless asked otherwise.
+_PROBE_RECIPE_RE = re.compile(r"__probe_\d+_\d+$")
+_PROBE_SKIP_REASON = "probe-scorer arm (measurement run)"
 
 
 # ── small readers ───────────────────────────────────────────────────────────
@@ -121,6 +130,19 @@ def _cap_message(message: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _node_session_id(run_dir: Path, node_id: str) -> str | None:
+    """The node's Claude Code session id, or ``None`` when there is none.
+
+    The id is the stripped contents of ``.sessions/<node_id>.session``. An empty
+    node id (which would otherwise read ``.sessions/.session``), a missing
+    pointer and a blank pointer all yield ``None``.
+    """
+    if not node_id:
+        return None
+    session_id = _read_text_file(run_dir / ".sessions" / f"{node_id}.session").strip()
+    return session_id or None
+
+
 def _session_transcript(run_dir: Path, node_id: str) -> list[dict[str, Any]] | None:
     """The node's full Claude Code session, or ``None`` when there is none.
 
@@ -128,10 +150,7 @@ def _session_transcript(run_dir: Path, node_id: str) -> list[dict[str, Any]] | N
     ``sessions/<session_id>.jsonl``. It is preferred over the live sidecar
     because its first user message is the run prompt.
     """
-    if not node_id:
-        return None
-    pointer = run_dir / ".sessions" / f"{node_id}.session"
-    session_id = _read_text_file(pointer).strip()
+    session_id = _node_session_id(run_dir, node_id)
     if not session_id:
         return None
     path = run_dir / "sessions" / f"{session_id}.jsonl"
@@ -240,6 +259,7 @@ def _nodes(con: sqlite3.Connection, run_id: str, run_dir: Path) -> list[dict[str
             "reward_g": reward_g,
             "reward_source": reward_source,
             "process_reward": process_reward,
+            "session_id": _node_session_id(run_dir, node_id or ""),
             "transcript": _node_transcript(run_dir, node_id or ""),
         })
     return nodes
@@ -379,6 +399,16 @@ def _diff(run_dir: Path) -> str:
     return ""
 
 
+def _probe(recipe: Any) -> dict[str, Any] | None:
+    """``{"base_recipe": ...}`` for a probe-scorer arm recipe, else ``None``."""
+    if not isinstance(recipe, str):
+        return None
+    match = _PROBE_RECIPE_RE.search(recipe)
+    if match is None:
+        return None
+    return {"base_recipe": recipe[: match.start()]}
+
+
 def _record_size(record: dict[str, Any]) -> int:
     return len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
 
@@ -432,6 +462,7 @@ def build_record(
         "schema": SCHEMA,
         "run_id": stored_id,
         "recipe": recipe,
+        "probe": _probe(recipe),
         "task_class": task_class,
         "status": status,
         "verdict": verdict,
@@ -499,6 +530,7 @@ def export_episodes(
     limit: int | None = None,
     repos_allow: list[str] | None = None,
     private: bool = False,
+    include_probes: bool = False,
 ) -> dict[str, Any]:
     """Export selected runs to *out_path* and write the manifest beside it.
 
@@ -514,6 +546,11 @@ def export_episodes(
     already exists) and writes the export and manifest files ``0o600`` from
     creation. With the defaults (``None`` / ``False``) the simple tier's
     behaviour is unchanged.
+
+    ``include_probes`` defaults to ``False``: a probe-scorer arm (a recipe named
+    ``<recipe>__probe_<pid>_<idx>``) is a measurement run, so it is skipped with
+    reason ``"probe-scorer arm (measurement run)"``. Set it ``True`` to export
+    those runs with their ``probe`` field.
     """
     runs_root = Path(runs_dir)
     out = Path(out_path)
@@ -570,6 +607,12 @@ def export_episodes(
                             "reason": "no task_runs row for this run",
                         })
                         continue
+                    if record.get("probe") is not None and not include_probes:
+                        skipped.append({
+                            "run_id": run_id,
+                            "reason": _PROBE_SKIP_REASON,
+                        })
+                        continue
                     if repos_allow is not None and record.get("target_repo") not in repos_allow:
                         skipped.append({
                             "run_id": run_id,
@@ -603,6 +646,11 @@ def export_episodes(
 
     manifest = {
         "schema": SCHEMA,
+        "producer": {
+            "name": "mini-ork",
+            "version": __version__,
+            "url": "https://github.com/SourceShift/mini-ork",
+        },
         "created_at": _now_iso(),
         "out": str(out),
         "sha256": digest.hexdigest(),

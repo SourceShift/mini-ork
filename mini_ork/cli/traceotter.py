@@ -113,6 +113,8 @@ def _export_main(argv: list[str]) -> int:
                         help="only runs of this task class")
     parser.add_argument("--limit", type=int, default=None,
                         help="cap the number of runs selected")
+    parser.add_argument("--include-probes", dest="include_probes", action="store_true",
+                        help="include probe-scorer measurement runs (excluded by default)")
     args = parser.parse_args(argv)
 
     home = os.environ.get("MINI_ORK_HOME") or os.path.join(os.getcwd(), ".mini-ork")
@@ -145,6 +147,7 @@ def _export_main(argv: list[str]) -> int:
             since=since,
             task_class=args.task_class,
             limit=args.limit,
+            include_probes=args.include_probes,
         )
     except (FileNotFoundError, sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
         sys.stderr.write(f"[traceotter] export failed: {exc}\n")

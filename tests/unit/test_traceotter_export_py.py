@@ -453,3 +453,89 @@ def test_dropped_transcript_messages_leave_a_notice(home, tmp_path, monkeypatch)
     record = _by_id(_records(out), "run-a")
     notices = [m for n in record["nodes"] for m in n["transcript"] if m.get("role") == "notice"]
     assert notices and "dropped" in notices[0]["blocks"][0]["text"]
+
+
+# ── node session ids, probe runs, manifest producer ─────────────────────────
+
+def _insert_probe_run(home, run_id="run-p", recipe="code-fix__probe_123_0"):
+    """Add a probe-scorer arm inside the test, so the shared fixtures keep
+    their run counts (run-a/b/c) unchanged."""
+    run_dir = home["runs"] / run_id
+    _profile(run_dir, "code-fix")
+    _write_json(run_dir / "verdict.json",
+                {"verdict": "pass", "levels": {"evidence": True}, "levels_ok": True})
+    created = RUN_C + 1000
+    con = sqlite3.connect(str(home["db"]))
+    try:
+        con.execute(
+            "INSERT INTO task_runs (id, task_class, recipe, status, verdict,"
+            " cost_usd, created_at, updated_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (run_id, "code_fix", recipe, "published", "APPROVE", 0.0,
+             created, created, created + 60),
+        )
+        con.execute(
+            "INSERT INTO execution_traces (trace_id, run_id, agent_version_id,"
+            " verifier_output, status, reward_g, process_reward)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (f"t-{run_id}", run_id, "lane-impl",
+             json.dumps({"node_id": "implementer", "node_type": "implementer"}),
+             "success", 1.0, 0.75),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def _node(record, node_id):
+    return next(n for n in record["nodes"] if n["node_id"] == node_id)
+
+
+def test_node_dicts_carry_the_session_id(home, tmp_path):
+    out = tmp_path / "session-ids.jsonl"
+    _export(home, out)
+    records = _records(out)
+
+    assert _node(_by_id(records, "run-a"), "implementer")["session_id"] == "sess-a"
+    assert _node(_by_id(records, "run-b"), "implementer")["session_id"] is None
+
+
+def test_every_record_has_a_probe_field_null_for_ordinary_runs(home, tmp_path):
+    out = tmp_path / "probe.jsonl"
+    _export(home, out)
+    records = _records(out)
+
+    assert all("probe" in record for record in records)
+    assert _by_id(records, "run-a")["probe"] is None
+
+
+def test_probe_run_is_skipped_by_default_and_exported_when_asked(home, tmp_path):
+    _insert_probe_run(home)
+    out = tmp_path / "default.jsonl"
+    manifest = _export(home, out)
+
+    assert "run-p" not in [record["run_id"] for record in _records(out)]
+    entry = next(e for e in manifest["skipped"] if e["run_id"] == "run-p")
+    assert "probe" in entry["reason"]
+
+    included = tmp_path / "included.jsonl"
+    _export(home, included, include_probes=True)
+    assert _by_id(_records(included), "run-p")["probe"] == {"base_recipe": "code-fix"}
+
+
+def test_manifest_carries_the_producer_block(home, tmp_path):
+    out = tmp_path / "producer.jsonl"
+    manifest = _export(home, out)
+    producer = manifest["producer"]
+
+    assert producer["name"] == "mini-ork"
+    assert producer["version"]
+    assert producer["url"] == "https://github.com/SourceShift/mini-ork"
+
+
+def test_cli_include_probes_exports_the_probe_run(home, tmp_path, capsys):
+    _insert_probe_run(home)
+    out = tmp_path / "cli-probe.jsonl"
+    assert traceotter.main(["export", "--include-probes", "--out", str(out)]) == 0
+    assert "run-p" in [record["run_id"] for record in _records(out)]
+    blob = capsys.readouterr().out
+    assert re.search(r"exported\s+4\s+runs.*skipped\s+0\s*->", blob), blob
