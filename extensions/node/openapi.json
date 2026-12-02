@@ -1,0 +1,8367 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "mini-ork observability",
+  "description": "Read-only HTTP surface over .mini-ork/state.db + runs/",
+  "version": "0.1.0"
+ },
+ "paths": {
+  "/api/v1/health": {
+   "get": {
+    "tags": [
+     "fleet"
+    ],
+    "summary": "Health",
+    "operationId": "health_api_v1_health_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Health Api V1 Health Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/runs/active": {
+   "get": {
+    "tags": [
+     "fleet"
+    ],
+    "summary": "Active Runs",
+    "operationId": "active_runs_api_v1_runs_active_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Active Runs Api V1 Runs Active Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs": {
+   "get": {
+    "tags": [
+     "fleet"
+    ],
+    "summary": "List Task Runs",
+    "operationId": "list_task_runs_api_v1_task_runs_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "recipe",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Recipe"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     },
+     {
+      "name": "verdict",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Verdict"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response List Task Runs Api V1 Task Runs Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/summary": {
+   "get": {
+    "tags": [
+     "fleet"
+    ],
+    "summary": "Task Runs Summary",
+    "description": "Counts by recipe/status/verdict for the fleet header.\n\nCached for 2s \u2014 the fleet view polls every 5s; counts don't change at\nsub-second resolution.",
+    "operationId": "task_runs_summary_api_v1_task_runs_summary_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Task Runs Summary Api V1 Task Runs Summary Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/features": {
+   "get": {
+    "tags": [
+     "features"
+    ],
+    "summary": "List Features",
+    "description": "The feature catalogue as JSON; ``?recipe=`` narrows to that recipe's set.",
+    "operationId": "list_features_api_v1_features_get",
+    "parameters": [
+     {
+      "name": "recipe",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Recipe"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response List Features Api V1 Features Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{run_id}/artifact-records": {
+   "get": {
+    "tags": [
+     "run-artifacts"
+    ],
+    "summary": "List Run Artifacts",
+    "description": "run_artifacts registry rows for a run (optional ?kind= filter).",
+    "operationId": "list_run_artifacts_api_v1_task_runs__run_id__artifact_records_get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "kind",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Kind"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response List Run Artifacts Api V1 Task Runs  Run Id  Artifact Records Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{run_id}/artifact-records/{artifact_id}/raw": {
+   "get": {
+    "tags": [
+     "run-artifacts"
+    ],
+    "summary": "Get Artifact Raw",
+    "description": "Serve the raw bytes of one registered artifact.",
+    "operationId": "get_artifact_raw_api_v1_task_runs__run_id__artifact_records__artifact_id__raw_get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "artifact_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer",
+       "title": "Artifact Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Task Run",
+    "operationId": "get_task_run_api_v1_task_runs__task_run_id__get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "task_runs.id",
+       "title": "Task Run Id"
+      },
+      "description": "task_runs.id"
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Task Run Api V1 Task Runs  Task Run Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/agents": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "List Agents",
+    "description": "List every agent this task_run dispatched with rolled-up metrics.",
+    "operationId": "list_agents_api_v1_task_runs__task_run_id__agents_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response List Agents Api V1 Task Runs  Task Run Id  Agents Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/agents/{node_id}": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Agent Detail",
+    "description": "Full per-agent detail: prompt, output artifact, LLM calls, child spawns.",
+    "operationId": "agent_detail_api_v1_task_runs__task_run_id__agents__node_id__get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "node_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Node Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Agent Detail Api V1 Task Runs  Task Run Id  Agents  Node Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/inputs": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "List Inputs",
+    "description": "List source documents that shaped the run.\n\nThese are not output artifacts. They are the operator/kickoff/profile/plan\ninputs the UI should show before the DAG.",
+    "operationId": "list_inputs_api_v1_task_runs__task_run_id__inputs_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response List Inputs Api V1 Task Runs  Task Run Id  Inputs Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/inputs/{input_key}": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Read Input",
+    "description": "Read one source document for markdown/structured rendering.",
+    "operationId": "read_input_api_v1_task_runs__task_run_id__inputs__input_key__get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "input_key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Input Key"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Read Input Api V1 Task Runs  Task Run Id  Inputs  Input Key  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/why": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Why",
+    "description": "Aggregate every failure signal scattered across disk + DB.\n\nAnswers the UI's 'why did this fail?' question by reading execute.log,\nparsing verifier-result-*.json, pulling self_improve notes, and joining\nexecution_traces with non-trivial verdicts.",
+    "operationId": "get_why_api_v1_task_runs__task_run_id__why_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Why Api V1 Task Runs  Task Run Id  Why Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/evidence": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Evidence",
+    "description": "Read an evidence log file by absolute path (must be under .mini-ork/).",
+    "operationId": "get_evidence_api_v1_task_runs__task_run_id__evidence_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Evidence Api V1 Task Runs  Task Run Id  Evidence Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/correlation": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Correlation",
+    "description": "Diagnose how event/llm-call correlation works for this task_run.\n\nReports trace_id, available bridge methods, and remediation hints \u2014\nanswers the UI's \"why are some panels empty?\" question.",
+    "operationId": "get_correlation_api_v1_task_runs__task_run_id__correlation_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Correlation Api V1 Task Runs  Task Run Id  Correlation Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/learning": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Learning",
+    "description": "Run-scoped view of mini-ork's persistent learning loop.\n\nThis endpoint intentionally separates three concepts the UI should not\nconflate:\n  - produced: records this run directly generated or evidenced\n  - injected: prior memory that context_assemble would make available\n  - self_improve: explicit cross-iteration learning rows, when present",
+    "operationId": "get_learning_api_v1_task_runs__task_run_id__learning_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Learning Api V1 Task Runs  Task Run Id  Learning Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/events": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Events",
+    "description": "mo_events + run_events scoped to this task_run.\n\nBridge methods, in priority order:\n  1. run_events.run_id = task_run_id (always works for node_start/end + recursive emits)\n  2. mo_events.trace_id = task_runs.trace_id (strict, requires trace_id populated)\n  3. mo_events.ts \u2208 [task_run.created_at, ended_at] (fallback when trace_id NULL)\n\nEach row carries `bridge` field telling the UI which method matched it.",
+    "operationId": "get_events_api_v1_task_runs__task_run_id__events_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 500,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Get Events Api V1 Task Runs  Task Run Id  Events Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/llm-calls": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Llm Calls",
+    "description": "LLM calls correlated to a task_run via trace_id (strict) or time window (fallback).",
+    "operationId": "get_llm_calls_api_v1_task_runs__task_run_id__llm_calls_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Get Llm Calls Api V1 Task Runs  Task Run Id  Llm Calls Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/artifacts": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Artifacts",
+    "operationId": "get_artifacts_api_v1_task_runs__task_run_id__artifacts_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Get Artifacts Api V1 Task Runs  Task Run Id  Artifacts Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/artifacts/{relpath}": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Read Artifact",
+    "operationId": "read_artifact_api_v1_task_runs__task_run_id__artifacts__relpath__get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "relpath",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Relpath"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Read Artifact Api V1 Task Runs  Task Run Id  Artifacts  Relpath  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/dag": {
+   "get": {
+    "tags": [
+     "run-detail"
+    ],
+    "summary": "Get Dag",
+    "description": "Return the recipe DAG with node statuses derived from run_events.\n\nStatus rules (derived from node_start/node_end events emitted by\nmini_ork/cli/execute.py:_dispatch_node via lib/mo_node_events.sh):\n  - never_seen : no node_start event for this node\n  - running    : node_start present, no node_end yet\n  - done       : node_end present, no verdict failure\n  - failed     : node_end present with verdict in {REQUEST_CHANGES, ESCALATE, CRASH}",
+    "operationId": "get_dag_api_v1_task_runs__task_run_id__dag_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Dag Api V1 Task Runs  Task Run Id  Dag Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/trajectory/self-improve": {
+   "get": {
+    "tags": [
+     "trajectory"
+    ],
+    "summary": "Self Improve Runs",
+    "operationId": "self_improve_runs_api_v1_trajectory_self_improve_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Self Improve Runs Api V1 Trajectory Self Improve Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/trajectory/self-improve/{run_id}": {
+   "get": {
+    "tags": [
+     "trajectory"
+    ],
+    "summary": "Self Improve Detail",
+    "description": "Single self_improve_run + parsed notes + linked task_run if present.\n\nself_improve_runs.notes is conventionally a semicolon-separated list\nof key=value pairs (e.g. \"starting;base_ref=main@SHA;base_ref_fallback=0\").\nWe parse it client-side too, but the structured view here lets the\nUI show typed values (booleans, sha-shortening) consistently.",
+    "operationId": "self_improve_detail_api_v1_trajectory_self_improve__run_id__get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Self Improve Detail Api V1 Trajectory Self Improve  Run Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/trajectory/cost-by-day": {
+   "get": {
+    "tags": [
+     "trajectory"
+    ],
+    "summary": "Cost By Day",
+    "description": "Stacked-area data: cost_usd per day per recipe.",
+    "operationId": "cost_by_day_api_v1_trajectory_cost_by_day_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Cost By Day Api V1 Trajectory Cost By Day Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/trajectory/wall-time": {
+   "get": {
+    "tags": [
+     "trajectory"
+    ],
+    "summary": "Wall Time",
+    "description": "Median wall-time per recipe over time.",
+    "operationId": "wall_time_api_v1_trajectory_wall_time_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Wall Time Api V1 Trajectory Wall Time Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/trajectory/gradients": {
+   "get": {
+    "tags": [
+     "trajectory"
+    ],
+    "summary": "Gradients",
+    "operationId": "gradients_api_v1_trajectory_gradients_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Gradients Api V1 Trajectory Gradients Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/fingerprint/recipes": {
+   "get": {
+    "tags": [
+     "fingerprint"
+    ],
+    "summary": "List Recipes",
+    "operationId": "list_recipes_api_v1_fingerprint_recipes_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array",
+         "title": "Response List Recipes Api V1 Fingerprint Recipes Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/fingerprint/lanes": {
+   "get": {
+    "tags": [
+     "fingerprint"
+    ],
+    "summary": "Lanes",
+    "operationId": "lanes_api_v1_fingerprint_lanes_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Lanes Api V1 Fingerprint Lanes Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/fingerprint": {
+   "get": {
+    "tags": [
+     "fingerprint"
+    ],
+    "summary": "Fingerprint",
+    "operationId": "fingerprint_api_v1_fingerprint_get",
+    "parameters": [
+     {
+      "name": "recipe",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "recipe directory name",
+       "title": "Recipe"
+      },
+      "description": "recipe directory name"
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Fingerprint Api V1 Fingerprint Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/stream": {
+   "get": {
+    "tags": [
+     "stream"
+    ],
+    "summary": "Stream",
+    "operationId": "stream_api_v1_stream_get",
+    "parameters": [
+     {
+      "name": "task_run",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Task Run"
+      }
+     },
+     {
+      "name": "nodes",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Nodes"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/stop": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Stop",
+    "operationId": "stop_api_v1_task_runs__task_run_id__stop_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Stop Api V1 Task Runs  Task Run Id  Stop Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/kill": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Kill",
+    "operationId": "kill_api_v1_task_runs__task_run_id__kill_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Kill Api V1 Task Runs  Task Run Id  Kill Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/profile": {
+   "get": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Get Profile Route",
+    "description": "Read the planner's run_profile.json \u2014 exposes human_questions for the\nUI's interactive Q&A panel. Returns needs_answers=True when the user\nshould be prompted.",
+    "operationId": "get_profile_route_api_v1_task_runs__task_run_id__profile_get",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Profile Route Api V1 Task Runs  Task Run Id  Profile Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/answers": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Save Answers Route",
+    "description": "Accept user answers to planner questions; persist + suggest next CLI.",
+    "operationId": "save_answers_route_api_v1_task_runs__task_run_id__answers_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "string"
+        },
+        "description": "Map of question \u2192 answer",
+        "title": "Answers"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Save Answers Route Api V1 Task Runs  Task Run Id  Answers Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/pause-cost": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Pause Cost",
+    "description": "Touch the cost-pause sentinel so the dispatcher pauses before\nits next LLM call. Mirrors the lib/cost_pause.sh sentinel shape.",
+    "operationId": "pause_cost_api_v1_task_runs__task_run_id__pause_cost_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_pause_cost_api_v1_task_runs__task_run_id__pause_cost_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Pause Cost Api V1 Task Runs  Task Run Id  Pause Cost Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/resume-cost": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Resume Cost",
+    "description": "Clear the cost-pause sentinel + record the approval. Audit row\nlands at .cost-pause-approvals.jsonl with operator + timestamp.",
+    "operationId": "resume_cost_api_v1_task_runs__task_run_id__resume_cost_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Resume Cost Api V1 Task Runs  Task Run Id  Resume Cost Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/task-runs/{task_run_id}/steer": {
+   "post": {
+    "tags": [
+     "control"
+    ],
+    "summary": "Steer",
+    "description": "Inject an operator-steering message into an in-flight run. The targeted\nagent role picks it up on its next context_assemble pack (the HTTP-write\ncounterpart to lib/operator_steering.sh + the read-side MCP tool).",
+    "operationId": "steer_api_v1_task_runs__task_run_id__steer_post",
+    "parameters": [
+     {
+      "name": "task_run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Task Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_steer_api_v1_task_runs__task_run_id__steer_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Steer Api V1 Task Runs  Task Run Id  Steer Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/runs": {
+   "post": {
+    "tags": [
+     "runs"
+    ],
+    "summary": "Launch",
+    "description": "Launch a recipe detached and return its run_id without blocking.",
+    "operationId": "launch_api_v1_runs_post",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_launch_api_v1_runs_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Launch Api V1 Runs Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/runs/plan": {
+   "post": {
+    "tags": [
+     "runs"
+    ],
+    "summary": "Plan",
+    "description": "Compile a recipe and preview its node DAG + feature cost \u2014 read-only.\n\nNo ``Depends(auth.require_token)`` and no ``Depends(get_db)``: this reads\nrecipe YAML and the feature registry only. It never launches a run, never\nwrites a ``task_runs`` row, and never persists the plan, so the wizard can\ncall it on every feature toggle without a privileged token or a side effect.",
+    "operationId": "plan_api_v1_runs_plan_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_plan_api_v1_runs_plan_post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Plan Api V1 Runs Plan Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects": {
+   "get": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "List Projects",
+    "operationId": "list_projects_api_v1_projects_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response List Projects Api V1 Projects Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects/browse": {
+   "get": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "Browse Dirs",
+    "description": "Server-side folder listing for the UI's folder picker. Browsers can't\nhand a local absolute path to a web app, so the picker walks the\nfilesystem through this endpoint instead (loopback-only server).",
+    "operationId": "browse_dirs_api_v1_projects_browse_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "~",
+       "title": "Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Browse Dirs Api V1 Projects Browse Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects/validate": {
+   "get": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "Validate Project",
+    "description": "Dry-run of add/switch for as-you-type UI feedback. Never raises \u2014\nreturns {ok: false, error} instead so the input can show inline hints.",
+    "operationId": "validate_project_api_v1_projects_validate_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Validate Project Api V1 Projects Validate Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects/add": {
+   "post": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "Add Project",
+    "operationId": "add_project_api_v1_projects_add_post",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Add Project Api V1 Projects Add Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects/switch": {
+   "post": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "Switch Project",
+    "operationId": "switch_project_api_v1_projects_switch_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Body"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Switch Project Api V1 Projects Switch Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/projects/remove": {
+   "post": {
+    "tags": [
+     "projects"
+    ],
+    "summary": "Remove Project",
+    "operationId": "remove_project_api_v1_projects_remove_post",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Remove Project Api V1 Projects Remove Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/runs/{run_id}/recovery": {
+   "get": {
+    "tags": [
+     "recovery"
+    ],
+    "summary": "Recovery View",
+    "description": "DAG-shaped recovery projection for a run. Always returns a dict (empty\nnodes list if the run has no durable rows) so the UI can always render.",
+    "operationId": "recovery_view_api_v1_runs__run_id__recovery_get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Recovery View Api V1 Runs  Run Id  Recovery Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/idea-tree/roots": {
+   "get": {
+    "tags": [
+     "idea-tree"
+    ],
+    "summary": "List Roots",
+    "description": "Every root node, newest first. Includes subtree counts per root.",
+    "operationId": "list_roots_api_v1_idea_tree_roots_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response List Roots Api V1 Idea Tree Roots Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/idea-tree/node/{node_id}": {
+   "get": {
+    "tags": [
+     "idea-tree"
+    ],
+    "summary": "Get Node",
+    "description": "One node + parent/children refs.",
+    "operationId": "get_node_api_v1_idea_tree_node__node_id__get",
+    "parameters": [
+     {
+      "name": "node_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "idea_tree_nodes.node_id",
+       "title": "Node Id"
+      },
+      "description": "idea_tree_nodes.node_id"
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Node Api V1 Idea Tree Node  Node Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/idea-tree/node/{node_id}/ancestors": {
+   "get": {
+    "tags": [
+     "idea-tree"
+    ],
+    "summary": "Get Ancestors",
+    "description": "Leaf-to-root chain. Empty list if node_id doesn't exist.",
+    "operationId": "get_ancestors_api_v1_idea_tree_node__node_id__ancestors_get",
+    "parameters": [
+     {
+      "name": "node_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Node Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Get Ancestors Api V1 Idea Tree Node  Node Id  Ancestors Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/idea-tree/{root_node_id}": {
+   "get": {
+    "tags": [
+     "idea-tree"
+    ],
+    "summary": "Get Tree",
+    "description": "Full subtree rooted at root_node_id.\n\nWorks for any node \u2014 passing a non-root id returns the subtree under\nthat node. The route name says \"root\" because the typical UI flow is\nlist_roots \u2192 pick one \u2192 fetch its tree.",
+    "operationId": "get_tree_api_v1_idea_tree__root_node_id__get",
+    "parameters": [
+     {
+      "name": "root_node_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "description": "idea_tree_nodes.node_id (must be a root)",
+       "title": "Root Node Id"
+      },
+      "description": "idea_tree_nodes.node_id (must be a root)"
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Tree Api V1 Idea Tree  Root Node Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/bandit": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Bandit Policy",
+    "description": "The learned lane policy.\n\n`relative_advantage` is the group-relative advantage per\n(agent_version, task_class, node_type, objective_domain[, code_region]).\nThis is the policy the router reads at dispatch \u2014 i.e. the thing that decides\nwhether a cheap lane is trusted with a task.\n\n`region` rows are the finer partition (they add code_region); `domain` rows are\nthe coarse fallback used when a region has too few samples.",
+    "operationId": "bandit_policy_api_v1_learning_bandit_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 200,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Bandit Policy Api V1 Learning Bandit Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/applies": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Applies",
+    "description": "The apply-gate audit trail (apply_attempts, migration 0048).\n\nEvery gate decision \u2014 promoted / quarantined / rejected / pending_human_approval\n/ no_candidate \u2014 with the measured utilities and the rationale. This is\nwhere you check that a promoted prompt change was actually MEASURED (probe\nscorer rationale carries n=, before/after, cost=$) rather than fabricated.",
+    "operationId": "applies_api_v1_learning_applies_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Applies Api V1 Learning Applies Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/injections": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Lesson Injections",
+    "description": "The injection ledger: one row per lesson that reached a prompt.\n\n``learning/ledger.py`` records ``(run, node, attempt, source_kind,\nsource_id)`` every time a lesson, pattern or rule is placed into a prompt \u2014\nthe table that separates *stored* from *taught*. ``held_out`` marks the rows\nreserved for measurement, so a population with no grader is a loop claiming\nlearning it cannot prove. Guarded: a fresh state.db returns an empty list\nrather than a 500.",
+    "operationId": "lesson_injections_api_v1_learning_injections_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Lesson Injections Api V1 Learning Injections Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/lesson-outcomes": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Lesson Outcomes Route",
+    "description": "Read-only per-lesson node outcomes. GET never resolves.\n\nRefusing to resolve on a GET matters: folding new runs is a write, and a\ndashboard poll would race the control plane's single writer. Consumers call\n``mini-ork metrics lessons --resolve-only`` (or wait for it) and read here.",
+    "operationId": "lesson_outcomes_route_api_v1_learning_lesson_outcomes_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Lesson Outcomes Route Api V1 Learning Lesson Outcomes Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/gepa": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Gepa State",
+    "description": "Reflective prompt evolution: proposals, their win rates, and promotions.\n\n`gradient_records` (already exposed at /trajectory/gradients) is the PROPOSAL\nstream. What was missing is the OUTCOME: which prompt versions won head-to-head\n(prompt_win_rates) and which were actually promoted into the live agent\n(promotion_records, with utility_before/after). A loop that proposes but never\npromotes is not learning \u2014 and until now you could not tell the difference.",
+    "operationId": "gepa_state_api_v1_learning_gepa_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Gepa State Api V1 Learning Gepa Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/failures": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Failure Memory",
+    "description": "What the loop has failed at, and how often. 2k+ rows, previously unreadable.",
+    "operationId": "failure_memory_api_v1_learning_failures_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Failure Memory Api V1 Learning Failures Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/patterns": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Emergent Patterns",
+    "description": "Clusters the system found in its own behaviour, with a suggested meta-ADR.",
+    "operationId": "emergent_patterns_api_v1_learning_patterns_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Emergent Patterns Api V1 Learning Patterns Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/topology": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Topology",
+    "description": "Which review-panel topologies win, at what cost and latency.",
+    "operationId": "topology_api_v1_learning_topology_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Topology Api V1 Learning Topology Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/memory": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Memory",
+    "description": "Task memory (per-run outcomes/cost) + per-agent performance memory.",
+    "operationId": "memory_api_v1_learning_memory_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Memory Api V1 Learning Memory Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/semantic-memory": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Semantic Memory",
+    "description": "The retrievable lessons, plus the ledger of every retrieval.\n\n`semantic_memory` is what the loop can recall \u2014 a lesson with a running\nuses/wins tally. `semantic_memory_uses` is the per-retrieval audit trail:\nwhich run pulled it, and whether that run then won.\n\nThe tally alone cannot separate a lesson that WORKS from one that is merely\nfetched \u2014 uses climbing while wins stays flat is ballast, and on a poisoned\nrow it is the injection path doing its damage. `by_outcome` is that ratio in\none place, which is why the ledger is served next to the memory rather than\nas a count.\n\n`embedding` is deliberately NOT selected \u2014 a BLOB the panel never renders.",
+    "operationId": "semantic_memory_api_v1_learning_semantic_memory_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Semantic Memory Api V1 Learning Semantic Memory Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/gates": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Gates",
+    "description": "Registered gates + the rejections they GROUNDED (with evidence trace ids).\n\n`grounded_rejections` is the anti-Goodhart record: a veto that cites evidence,\nnot an opinion. It is the closest thing in the db to a correctness audit trail.",
+    "operationId": "gates_api_v1_learning_gates_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Gates Api V1 Learning Gates Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/reviews": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Reviews",
+    "description": "Pre-push reviews and the issues each lens raised.",
+    "operationId": "reviews_api_v1_learning_reviews_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Reviews Api V1 Learning Reviews Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/conductor": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Conductor",
+    "description": "The conductor's choices, its PREDICTED score, and the score it REALIZED.\n\npredicted vs realized is the calibration signal \u2014 a conductor that predicts well\ncan be trusted to spend budget; one that does not, cannot.",
+    "operationId": "conductor_api_v1_learning_conductor_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Conductor Api V1 Learning Conductor Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/workflows": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Workflows",
+    "description": "Candidate workflow mutations, their utility delta, and the promoted versions.",
+    "operationId": "workflows_api_v1_learning_workflows_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Workflows Api V1 Learning Workflows Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/benchmarks": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Benchmarks",
+    "description": "The benchmark suite that gates promotion, and the results it produced.",
+    "operationId": "benchmarks_api_v1_learning_benchmarks_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Benchmarks Api V1 Learning Benchmarks Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/research": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Research",
+    "description": "Papers the self-improve loop read, and whether the technique reached a patch.\n\n`used_in_patch` is the honest column: reading a paper is not learning from it.",
+    "operationId": "research_api_v1_learning_research_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Research Api V1 Learning Research Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/epic-dependencies": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Epic Dependencies",
+    "description": "Edges of the epic DAG \u2014 what blocks what.",
+    "operationId": "epic_dependencies_api_v1_learning_epic_dependencies_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 500,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Epic Dependencies Api V1 Learning Epic Dependencies Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/circuit-breakers": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Circuit Breakers",
+    "description": "Open breakers are why a run silently isn't happening. Make them visible.",
+    "operationId": "circuit_breakers_api_v1_learning_circuit_breakers_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Circuit Breakers Api V1 Learning Circuit Breakers Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/learning/summary": {
+   "get": {
+    "tags": [
+     "learning"
+    ],
+    "summary": "Summary",
+    "description": "Counts for the Orca panel \u2014 one round-trip instead of six.",
+    "operationId": "summary_api_v1_learning_summary_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Summary Api V1 Learning Summary Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/traceotter/summary": {
+   "get": {
+    "tags": [
+     "traceotter"
+    ],
+    "summary": "Summary",
+    "description": "The distillation funnel + what the episodes were judged on.\n\n`available: false` means TraceOtter has never run in this workspace. That is a\nDISTINCT state from \"ran and found nothing\" \u2014 reporting 0 episodes for a lane that\nwas never invoked would be a vacuous zero, the same lie as a green test that never\nexecuted.",
+    "operationId": "summary_api_v1_traceotter_summary_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Summary Api V1 Traceotter Summary Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/traceotter/skills": {
+   "get": {
+    "tags": [
+     "traceotter"
+    ],
+    "summary": "Skills",
+    "description": "Procedures TraceOtter mined out of the trajectories, with a confidence.\n\nA skill is a *reusable procedure the system taught itself* \u2014 the closest thing in\nthe stack to compounding know-how, as opposed to a one-off successful run.",
+    "operationId": "skills_api_v1_traceotter_skills_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Skills Api V1 Traceotter Skills Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/traceotter/episodes": {
+   "get": {
+    "tags": [
+     "traceotter"
+    ],
+    "summary": "Episodes",
+    "description": "Recent episodes. `imitate_only=true` returns exactly the training set.\n\nHeavy fields (full transcripts, artifacts) are dropped \u2014 the panel renders labels,\nand streaming megabytes into a sidebar helps nobody.",
+    "operationId": "episodes_api_v1_traceotter_episodes_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "imitate_only",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Imitate Only"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Episodes Api V1 Traceotter Episodes Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dispatch/options": {
+   "get": {
+    "tags": [
+     "dispatch"
+    ],
+    "summary": "Options",
+    "description": "Everything the composer needs to price an edit \u2014 all of it measured, none of it guessed.\n\n`task_class` scopes the evidence. A lane's win rate on `code_fix` says nothing about its\nwin rate on `research_synthesis`, and averaging across them is how you get a confident lie.",
+    "operationId": "options_api_v1_dispatch_options_get",
+    "parameters": [
+     {
+      "name": "task_class",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Task Class"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Options Api V1 Dispatch Options Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/dispatch": {
+   "post": {
+    "tags": [
+     "dispatch"
+    ],
+    "summary": "Dispatch",
+    "description": "Mint the run-id, record the decision, and hand back the exact command to spawn.\n\nmini-ork does NOT spawn the process. The caller (Orca) does, via its own PTY \u2014 which is\nwhat gives you a native, attachable, persistent terminal for free. We only decide the id,\nso that the caller can subscribe to the trajectory BEFORE the process starts. That is what\nmakes the correlation deterministic instead of a race (see orca/coevolve/ATTACH.md).\n\n`MINI_ORK_RUN_ID` is injectable; the Python CLI keeps a supplied value and\ngenerates one only when the caller did not provide it.",
+    "operationId": "dispatch_api_v1_dispatch_post",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DispatchRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DispatchResponse"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/server_info": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Server Info",
+    "description": "Agent-server identity + version handshake (`ServerClient.getServerInfo`).",
+    "operationId": "server_info_server_info_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Server Info Server Info Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Get Settings",
+    "description": "Settings snapshot (`SettingsClient.getSettings`).\n\nThe probe only needs a 200 with a SettingsApiResponse-shaped body; the\ncanvas reads these fields to decide whether the LLM key is configured. We\nreport an empty, unconfigured baseline \u2014 mini-ork owns model/provider\nselection server-side, so the canvas never needs to set an LLM key here \u2014\nplus whatever cosmetic diffs a prior PATCH merged in this session.",
+    "operationId": "get_settings_api_settings_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Get Settings Api Settings Get"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Update Settings",
+    "description": "Apply a settings diff (`SettingsClient.updateSettings`).\n\nOnboarding sends a partial ``SettingsUpdateRequest`` \u2014 only the fields the\nuser touched, under ``*_diff`` keys \u2014 e.g.::\n\n    {\"misc_settings_diff\": {\"app_preferences\": {\"user_consents_to_analytics\": false}}}\n\nWithout a PATCH handler this exact path answers 405 (GET exists, PATCH does\nnot), stalling onboarding. We deep-merge each present diff into the store\nand echo the merged SettingsApiResponse back, matching the SDK's contract\n(``updateSettings`` returns the updated settings body).",
+    "operationId": "update_settings_api_settings_patch",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Payload"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Update Settings Api Settings Patch"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/agent-schema": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Agent Schema",
+    "description": "Agent-settings form schema (`SettingsClient.getAgentSchema`).\n\nReturns an empty-but-valid JSON Schema so the canvas renders no\nserver-driven agent fields. Implemented explicitly so this path resolves to\nJSON instead of being swallowed by the SPA ``index.html`` catch-all (which\nwould hand the canvas HTML with a 200 \u2014 a false success it can't parse).",
+    "operationId": "agent_schema_api_settings_agent_schema_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Agent Schema Api Settings Agent Schema Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/conversation-schema": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Conversation Schema",
+    "description": "Conversation-settings form schema (`SettingsClient.getConversationSchema`).",
+    "operationId": "conversation_schema_api_settings_conversation_schema_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Conversation Schema Api Settings Conversation Schema Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/agent-profiles": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "List Agent Profiles",
+    "description": "Agent-profile list (`AgentProfilesClient.list`).\n\nWe advertise agent-server 1.39.1, so the canvas (profiles shipped in\n1.29.0) will call this during onboarding. The Slice-1 shim has no profile\nlifecycle yet, so we return an empty list: honest, and it avoids promising\nper-profile detail/activate/materialize endpoints we don't serve. Returned\nexplicitly so the path is JSON, not the HTML catch-all.",
+    "operationId": "list_agent_profiles_api_agent_profiles_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response List Agent Profiles Api Agent Profiles Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/profiles": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "List Profiles",
+    "description": "mini-ork's dispatch lanes, projected as LLM profiles.\n\nDistinct from ``/api/agent-profiles`` above (a different client, and the one\nthe canvas polls during onboarding): this is what ``useLlmConfigured``\nreads, and in local mode that hook gates the composer on\n``profiles.find(p => p.name === active_profile)?.api_key_set``\n(``ui/src/hooks/use-llm-configured.ts``). An empty list is therefore not a\nneutral placeholder \u2014 it reads as \"no LLM configured\" and *disables the chat\ninput*, which makes the whole canvas inert.\n\nSo the list is the real thing: one row per lane in mini-ork's provider\nregistry (``providers.yaml``, the authoritative lane config), with\n``api_key_set`` from :func:`lane_health` \u2014 the framework's own pre-dispatch\ncheck, which is precisely a credential-*presence* test (\"$X is not set \u2014\nlane would die silently\"). That matches what ``api_key_set`` means on the\nwire (a key is configured), not a claim that the key still authenticates.\n\n``active_profile`` names the lane the operator's agent policy routes to\nmost (``agents.yaml`` ``lanes:``), falling back to the first healthy\nregistry lane when there is no policy. It is display-only \u2014 mini-ork picks\nthe lane per recipe *node*, so there is no single active model to switch \u2014\nbut registry order is alphabetical, and naming a lane the policy never\ndispatches (an ambient lane the operator has taken out of scope) would\nmisdescribe the deployment. A lane with no credential is still listed, with\n``api_key_set: false``, because hiding it would be the more misleading\noption.\n\nThe shape is ``ProfileListResponse``, NOT a bare array. Returning ``[]``\nreads as *more* complete than the 404 it replaces while being worse: the\ncaller does ``response.profiles.find(...)``, and on an array ``.profiles``\nis undefined, so the page dies with \"Cannot read properties of undefined\n(reading 'find')\" \u2014 an empty list that crashes the app. A 404 degrades; a\nwrong 200 detonates. Get the envelope right or stay silent.",
+    "operationId": "list_profiles_api_profiles_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response List Profiles Api Profiles Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/workspaces": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "List Workspaces",
+    "description": "Workspace list. mini-ork runs against ``MO_TARGET_CWD``; there is no\nper-conversation workspace registry to enumerate, so the canvas gets an\nempty list rather than a 404 it re-polls on every navigation.\n\n``WorkspacesListResponse`` is an object with both keys \u2014 see the shape\nnote on ``list_profiles`` for why a bare ``[]`` is not a safe shorthand.",
+    "operationId": "list_workspaces_api_workspaces_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response List Workspaces Api Workspaces Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/automation/v1/telemetry/consent": {
+   "post": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Set Telemetry Consent",
+    "description": "Record whether the user consented to anonymous usage data.\n\nThe onboarding modal POSTs ``{consent_granted, frontend_distinct_id}`` here\nand, without a handler, got a 405 from the SPA catch-all \u2014 so the preference\nwas never accepted and the modal re-appeared on every page load. We echo the\nflag straight back: mini-ork sends no telemetry, so the only thing worth\ndoing here is accepting the choice and letting the canvas stop asking.",
+    "operationId": "set_telemetry_consent_api_automation_v1_telemetry_consent_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Payload"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Set Telemetry Consent Api Automation V1 Telemetry Consent Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations": {
+   "post": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Create Conversation",
+    "description": "Create a conversation (`ConversationClient.createConversation`).\n\nWith an ``initial_message`` the mini-ork run launches detached\nimmediately (control.launch_run \u2014 the same spawn seam POST /api/v1/runs\nuses); without one the conversation is registered idle and the run starts\nwhen the first chat message arrives (POST .../events below).\nThe response is a ConversationInfo; ``execution_status`` is \"running\"\nonce launched, \"idle\" otherwise.",
+    "operationId": "create_conversation_api_conversations_post",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Payload"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Create Conversation Api Conversations Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Get Conversations",
+    "description": "Batch get by id (`ConversationClient.getConversations`).\n\nPositional, and ``null`` for any id that is unknown or unsafe \u2014 the SDK's\n``requireDirectConversationItems`` needs an array aligned with the request,\nand the batch path is explicitly tolerant of misses (it is how the canvas\nre-hydrates rows whose sidecar was pruned). Raising per-id would fail the\nwhole batch over one stale row.",
+    "operationId": "get_conversations_api_conversations_get",
+    "parameters": [
+     {
+      "name": "ids",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Ids"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "anyOf": [
+           {
+            "type": "object",
+            "additionalProperties": true
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "title": "Response Get Conversations Api Conversations Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/search": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Search Conversations",
+    "description": "Conversation page (`ConversationClient.searchConversations`).",
+    "operationId": "search_conversations_api_conversations_search_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "page_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Page Id"
+      }
+     },
+     {
+      "name": "sort_order",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "UPDATED_AT_DESC",
+       "title": "Sort Order"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Search Conversations Api Conversations Search Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/count": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Count Conversations",
+    "description": "Conversation total (`ConversationClient.countConversations`).",
+    "operationId": "count_conversations_api_conversations_count_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "integer",
+         "title": "Response Count Conversations Api Conversations Count Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Get Conversation",
+    "description": "Hydrate a conversation (`ConversationClient.getConversation`).",
+    "operationId": "get_conversation_api_conversations__conversation_id__get",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Conversation Api Conversations  Conversation Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}/events/search": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Search Conversation Events",
+    "description": "Event history page (`ConversationClient.searchEvents`).\n\nReturns ``{items, next_page_id}`` \u2014 items in the requested order (the\ncanvas reverses DESC pages itself), next_page_id set only when the page\nwas actually truncated so `hasMore` heuristics don't loop.",
+    "operationId": "search_conversation_events_api_conversations__conversation_id__events_search_get",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "sort_order",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "TIMESTAMP_DESC",
+       "title": "Sort Order"
+      }
+     },
+     {
+      "name": "page_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Page Id"
+      }
+     },
+     {
+      "name": "timestamp__gte",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Timestamp  Gte"
+      }
+     },
+     {
+      "name": "timestamp__lt",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Timestamp  Lt"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Search Conversation Events Api Conversations  Conversation Id  Events Search Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}/events/count": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Count Conversation Events",
+    "description": "Total event count (`ConversationClient.getEventCount`).\n\nThe WebSocket context and transcript export use this to detect events\nthey haven't seen; it counts ALL projected events, pre-filter.",
+    "operationId": "count_conversation_events_api_conversations__conversation_id__events_count_get",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "integer",
+         "title": "Response Count Conversation Events Api Conversations  Conversation Id  Events Count Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}/events/{event_id}": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Get Conversation Event",
+    "description": "Single event (`ConversationClient.getEvent`; 404 on unknown id).\n\nThe SDK's getEvents batch swallows 404s, so a pruned id degrades to null\ninstead of erroring the batch.",
+    "operationId": "get_conversation_event_api_conversations__conversation_id__events__event_id__get",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "event_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Event Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Conversation Event Api Conversations  Conversation Id  Events  Event Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}/events": {
+   "post": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Send Conversation Event",
+    "description": "Send a message / start the agent loop (`ConversationClient.sendEvent`).\n\nBody is a SendMessageRequest plus ``run: true``. This is\n:func:`mini_ork.threads.service.deliver` \u2014 one state machine for every\nsender, so the same call serves the canvas, a chat transport and the CLI:\n\n  - run not launched \u2192 this message BECOMES the kickoff: idle\u2192running.\n  - run live         \u2192 operator steering injection (control.steer_run):\n    the message rides the next context_assemble pack of any in-flight\n    node; it does NOT spawn a second run.\n  - run terminal     \u2192 a NEW run in the SAME conversation, carrying the\n    transcript and the prior outcome. (This used to be a 409: a mini-ork\n    conversation was a one-shot DAG. It no longer is \u2014 the canvas already\n    handles finished\u2192running, because the real agent-server loops its\n    agent the same way.)\n\nSent text is appended to the sidecar ledger either way, so it projects\nas a user MessageEvent immediately.",
+    "operationId": "send_conversation_event_api_conversations__conversation_id__events_post",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "Payload"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Send Conversation Event Api Conversations  Conversation Id  Events Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/alive": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Alive",
+    "description": "Liveness (`ServerClient.getAlive`). Dependency-free on purpose: this is\nthe \"is the process up at all\" probe, so it must not fail for a reason a\ndifferent endpoint already reports.",
+    "operationId": "alive_alive_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Alive Alive Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/health": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Health",
+    "description": "Health (`ServerClient.getHealth`). Always 200 \u2014 the degradation is in the\nbody, so a monitor can scrape it without treating it as transport failure.",
+    "operationId": "health_health_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Health Health Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/ready": {
+   "get": {
+    "tags": [
+     "agent-server"
+    ],
+    "summary": "Ready",
+    "description": "Readiness (`ServerClient.getReady`; the SDK accepts 200 or 503).\n\n503 without a ``state.db``: launching a run and reading its events both go\nthrough it, so a home without one cannot serve the canvas. Answering 200 here\nwould be the silent-empty failure mode this shim refuses elsewhere.",
+    "operationId": "ready_ready_get",
+    "parameters": [
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/file/home": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "File Home",
+    "description": "The absolute anchor the canvas resolves relative working dirs against.\n\n``favorites``/``locations`` are the sidebar shortcuts of a desktop file\npicker. mini-ork has no such bookmarks, and an invented one would be a\nclick that leads nowhere, so both are honestly empty \u2014 which is also what\nthe canvas renders as \"no shortcuts\", the same as a fresh agent-server.",
+    "operationId": "file_home_api_file_home_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response File Home Api File Home Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/file/search_subdirs": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Search Subdirs",
+    "description": "Immediate subdirectories of ``path``, for the workspace directory picker.\n\nNon-directories are omitted rather than flagged: the picker only ever\noffers things it can descend into. ``next_page_id`` is always null because\na single directory listing is returned whole \u2014 the canvas treats null as\n\"no more pages\", which is the truth here.",
+    "operationId": "search_subdirs_api_file_search_subdirs_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Search Subdirs Api File Search Subdirs Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/conversations/{conversation_id}/workspace/{file_path}": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Conversation Workspace File",
+    "description": "Serve one file out of the workspace \u2014 the canvas's static fileserver.\n\n``RemoteWorkspace.startWorkspaceSession`` builds this URL client-side from\nthe host and the conversation id and ignores the session POST's body, so\nthis is the ONLY way the Files tab can read a file: a text preview fetches\nit and decodes the bytes, and an image/PDF preview points an ``<img>`` or\n``<iframe>`` at it. The 404 the unserved path produced was per-file and per\nclick, which is why it read as a broken panel rather than a missing feature.\n\n``conversation_id`` is accepted and not used: the workspace is one tree\nshared by every conversation (see ``_workspace_root``), so keying it off the\nid would invent a per-conversation sandbox mini-ork does not have and would\nmake a conversation that was never registered unable to read its own files.\n\nA directory (or the empty path) answers a listing rather than 404 \u2014\n``joinWorkspaceUrl`` documents that the caller may pass no path at all and\nexpects the server to fall back. Content type comes from the extension\nbecause nothing else can know it here, and a wrong type is what turns a\nrendered ``<img>`` into a download.",
+    "operationId": "conversation_workspace_file_api_conversations__conversation_id__workspace__file_path__get",
+    "parameters": [
+     {
+      "name": "conversation_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Conversation Id"
+      }
+     },
+     {
+      "name": "file_path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "File Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "title": "Response Conversation Workspace File Api Conversations  Conversation Id  Workspace  File Path  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/skills": {
+   "post": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "List Skills",
+    "description": "The workspace skills list, from the actual skill registry.\n\nServes ``dispatch/skill_registry.load_skills`` \u2014 the same three sources\n(run / operator / project) a workflow grant resolves against, with the\ndescription read out of each ``SKILL.md``'s frontmatter. First\ndefinition of a name wins, mirroring grant resolution, so the list a\nuser picks from is the list a node can actually get.\n\nPOST rather than GET is the canvas's choice (it sends a body carrying the\nruntime scope); the route is a pure read and ignores it.",
+    "operationId": "list_skills_api_skills_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response List Skills Api Skills Post"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/automation/sdk-version": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Automation Sdk Version",
+    "description": "Automation runtime version, reported as the protocol we actually speak.\n\nThis is a capability probe: the automation UI compares it against the\nversions it knows how to drive. Answering with ``AGENT_SERVER_PROTOCOL_VERSION``\nis the honest number \u2014 it is the same handshake ``/server_info`` already\nadvertises \u2014 rather than a padded value that would unlock automations this\nshim cannot run.",
+    "operationId": "automation_sdk_version_api_automation_sdk_version_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Automation Sdk Version Api Automation Sdk Version Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/auth/workspace-session": {
+   "post": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Start Workspace Session",
+    "description": "Mint the workspace static-asset session.\n\nThe caller (``RemoteWorkspace.startWorkspaceSession``) posts here purely\nfor the ``Set-Cookie`` side effect and then builds the file URL itself,\nclient-side \u2014 the body is discarded. mini-ork serves no workspace static\nfileserver, so there is no cookie to mint and no files to serve at the URL\nthe caller will construct.\n\nSo this answers 200 with ``served: false`` and an empty ``base_url``\nrather than a plausible-looking prefix. A 200 here is load-bearing: the\ncanvas gates its file-preview ``<iframe>`` on the session query having\nsucceeded, and a 405 (what the unserved path used to produce) surfaces as\nan error toast on every conversation the user opens. The empty\n``base_url`` is the honesty: callers that join a path onto it get nothing\nto render, which is true, instead of a URL that 404s one hop later.",
+    "operationId": "start_workspace_session_api_auth_workspace_session_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Start Workspace Session Api Auth Workspace Session Post"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "End Workspace Session",
+    "description": "Teardown counterpart. 204, since there is no cookie to clear.",
+    "operationId": "end_workspace_session_api_auth_workspace_session_delete",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "title": "Response End Workspace Session Api Auth Workspace Session Delete"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/git/changes": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Git Changes",
+    "description": "Working-tree changes, in the canvas's ``{path, status}`` vocabulary.\n\n``AgentServerGitService`` maps the server's statuses through\n``mapAnyGitStatusToClientStatus``, which is why the wire values are the\nagent-server's ``UPDATED``/``ADDED``/``DELETED`` rather than git's letters.\nRenames arrive as ``R  old -> new``; the destination is what the diff and\nthe editor address, so that is the path reported.",
+    "operationId": "git_changes_api_git_changes_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": {
+           "type": "string"
+          }
+         },
+         "title": "Response Git Changes Api Git Changes Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/git/diff": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Git Diff",
+    "description": "Before/after text for one file, as the canvas's split diff editor wants.\n\n``git diff`` speaks in hunks; the editor wants two whole documents. So the\ntwo sides are reconstructed from HEAD and the working tree \u2014 the same\n``original``/``modified`` pair the canvas's own mock returns, and the shape\n``use-workspace-file-content`` feeds into the diff view.",
+    "operationId": "git_diff_api_git_diff_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Git Diff Api Git Diff Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/git/commits": {
+   "get": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Git Commits",
+    "description": "Recent commits on the current branch, newest first.\n\nField names are the agent-server's snake_case (``short_sha``, not\n``shortSha``) \u2014 the client renames on its side, and renaming here too would\nmake the two conventions drift. ``has_more`` is derived from asking for one\ncommit past the limit, so it is a fact rather than a guess.",
+    "operationId": "git_commits_api_git_commits_get",
+    "parameters": [
+     {
+      "name": "path",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Path"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Git Commits Api Git Commits Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/bash/execute_bash_command": {
+   "post": {
+    "tags": [
+     "workspace"
+    ],
+    "summary": "Execute Bash Command",
+    "description": "Run one shell command in the workspace and return its captured output.\n\nThis is the canvas's runtime primitive and it is called for far more than\nthe terminal: the Files tab enumerates the working tree by sending a\n``find`` here and parsing stdout. Without it the file tree renders empty\nrather than absent, which is why it is implemented rather than declined.\n\n**The command is deliberately not sandboxed.** mini-ork's whole premise is\ndispatching agents that edit files and run tools; the operator who started\nthis server can already do all of that through ``POST /api/conversations``,\nand a shell filter here would be security theatre that breaks the real\n``find``/``git``/``ls`` invocations the panels depend on. What IS enforced\nis who may call it (``require_local_caller`` \u2014 a foreign page cannot, since\na cross-origin simple POST skips preflight and the side effect would\notherwise land), where it runs (``cwd`` confined to the workspace root), and\nfor how long (see ``_MAX_TIMEOUT_SECONDS``). ``MO_AGENT_BASH_DISABLED=1``\nturns the route off entirely for a deployment that wants that.\n\nResponse shape is the SDK's ``{exit_code, stdout, stderr}``. A nonzero exit\nis a normal result, not an error: ``find`` exits 1 on a permission error\nand the canvas still wants the partial listing.",
+    "operationId": "execute_bash_command_api_bash_execute_bash_command_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Payload"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Execute Bash Command Api Bash Execute Bash Command Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/runs/{run_id}/nodes/{node}/live": {
+   "get": {
+    "tags": [
+     "live"
+    ],
+    "summary": "Get Live",
+    "description": "Read bytes from ``offset`` to EOF; return them plus the new offset.\n\nA missing file returns ``{\"offset\": 0, \"chunk\": \"\", \"truncated\": False}``\n(an empty sidecar \u2014 the writer hasn't been opened yet for this node, or\nthe node never dispatched). A non-existent offset (e.g. the file has\nbeen truncated by a cap+rewrite) returns ``truncated=True`` so the\nclient knows to reset to 0 rather than skip into garbage.",
+    "operationId": "get_live_api_v1_runs__run_id__nodes__node__live_get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "node",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Node"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "byte offset the caller already holds",
+       "default": 0,
+       "title": "Offset"
+      },
+      "description": "byte offset the caller already holds"
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Live Api V1 Runs  Run Id  Nodes  Node  Live Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/ide/board": {
+   "get": {
+    "tags": [
+     "ide"
+    ],
+    "summary": "Ide Board",
+    "description": "`board --json [--shell]`: the shell poll (header/runs/counts) or the\nfull document.",
+    "operationId": "ide_board_ide_board_get",
+    "parameters": [
+     {
+      "name": "shell",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Shell"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/ide/page": {
+   "get": {
+    "tags": [
+     "ide"
+    ],
+    "summary": "Ide Page",
+    "description": "`board page <key> [--tab T] [--arg k=v \u2026]`: one IDE page. The key is a\nquery parameter, not a path segment, because a run page's key carries a\n`run:<id>` colon and a path would have to be encoded to survive it.\n\n`spec` is the page spec level the client wants, and it is set for the\nduration of this one build \u2014 the same server answers a level-1 and a\nlevel-2 client at once, which the process-wide environment cannot. It is\nset here in the handler body rather than in a dependency because FastAPI\nruns each sync dependency in its own thread-pool call, whose context copy\nthe handler does not see.",
+    "operationId": "ide_page_ide_page_get",
+    "parameters": [
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Key"
+      }
+     },
+     {
+      "name": "tab",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tab"
+      }
+     },
+     {
+      "name": "arg",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Arg"
+      }
+     },
+     {
+      "name": "spec",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Spec"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/ide/node": {
+   "get": {
+    "tags": [
+     "ide"
+    ],
+    "summary": "Ide Node",
+    "description": "`board node <run> <node> [--view V] [--offset N]`: one node's detail.",
+    "operationId": "ide_node_ide_node_get",
+    "parameters": [
+     {
+      "name": "run",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run"
+      }
+     },
+     {
+      "name": "node",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Node"
+      }
+     },
+     {
+      "name": "view",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "View"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/ide/runs": {
+   "get": {
+    "tags": [
+     "ide"
+    ],
+    "summary": "Ide Runs",
+    "description": "`board runs [--query Q] --offset N --limit M`: run search.",
+    "operationId": "ide_runs_ide_runs_get",
+    "parameters": [
+     {
+      "name": "query",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Query"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "home",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Home"
+      }
+     },
+     {
+      "name": "x-mini-ork-home",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Mini-Ork-Home"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/intake/{source}": {
+   "post": {
+    "tags": [
+     "intake"
+    ],
+    "summary": "Receive",
+    "description": "One webhook delivery, from signature to dispatch.",
+    "operationId": "receive_api_v1_intake__source__post",
+    "parameters": [
+     {
+      "name": "source",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/chat/telegram": {
+   "post": {
+    "tags": [
+     "chat"
+    ],
+    "summary": "Telegram Webhook",
+    "description": "One Telegram update, verified by its secret token or HMAC.",
+    "operationId": "telegram_webhook_api_v1_chat_telegram_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/chat/slack": {
+   "post": {
+    "tags": [
+     "chat"
+    ],
+    "summary": "Slack Webhook",
+    "description": "One Slack Events API delivery \u2014 a message, or the URL handshake.",
+    "operationId": "slack_webhook_api_v1_chat_slack_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/chat/discord": {
+   "post": {
+    "tags": [
+     "chat"
+    ],
+    "summary": "Discord Webhook",
+    "description": "One Discord interaction \u2014 the PING handshake, or a command.",
+    "operationId": "discord_webhook_api_v1_chat_discord_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/.well-known/agent-card.json": {
+   "get": {
+    "tags": [
+     "a2a"
+    ],
+    "summary": "Agent Card",
+    "operationId": "agent_card__well_known_agent_card_json_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/.well-known/agent.json": {
+   "get": {
+    "tags": [
+     "a2a"
+    ],
+    "summary": "Legacy Agent Card",
+    "operationId": "legacy_agent_card__well_known_agent_json_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/a2a": {
+   "post": {
+    "tags": [
+     "a2a"
+    ],
+    "summary": "Jsonrpc",
+    "operationId": "jsonrpc_a2a_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api": {
+   "get": {
+    "summary": "Api Index",
+    "operationId": "api_index_api_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Body_launch_api_v1_runs_post": {
+    "properties": {
+     "recipe": {
+      "type": "string",
+      "title": "Recipe",
+      "description": "Recipe name, e.g. 'code-fix'"
+     },
+     "kickoff_markdown": {
+      "type": "string",
+      "title": "Kickoff Markdown",
+      "description": "Kickoff markdown body"
+     },
+     "run_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Run Id",
+      "description": "Optional caller-supplied run id"
+     },
+     "extra_env": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Extra Env",
+      "description": "Per-run env overrides \u2014 the wizard's feature selection. Premium-feature knobs are stripped unless MO_ACCEPT_PREMIUM=1 is included (see `mini-ork features`)."
+     }
+    },
+    "type": "object",
+    "required": [
+     "recipe",
+     "kickoff_markdown"
+    ],
+    "title": "Body_launch_api_v1_runs_post"
+   },
+   "Body_pause_cost_api_v1_task_runs__task_run_id__pause_cost_post": {
+    "properties": {
+     "threshold_usd": {
+      "type": "number",
+      "title": "Threshold Usd",
+      "description": "Cost-window threshold (USD) stamped into the sentinel. Stored for audit; the dispatcher's MO_PAUSE_EVERY_USD controls when the next pause fires.",
+      "default": 25.0
+     }
+    },
+    "type": "object",
+    "title": "Body_pause_cost_api_v1_task_runs__task_run_id__pause_cost_post"
+   },
+   "Body_plan_api_v1_runs_plan_post": {
+    "properties": {
+     "recipe": {
+      "type": "string",
+      "title": "Recipe",
+      "description": "Recipe name, e.g. 'code-fix'"
+     },
+     "features": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Features",
+      "description": "Feature selection (feature id \u2192 value) \u2014 the wizard's current picks. Reported back as env/blocked/cost_multiplier; nothing is launched."
+     },
+     "accept_premium": {
+      "type": "boolean",
+      "title": "Accept Premium",
+      "description": "Treat premium features as accepted (mirrors MO_ACCEPT_PREMIUM). When false, premium ids are listed in `features.blocked`.",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "recipe"
+    ],
+    "title": "Body_plan_api_v1_runs_plan_post"
+   },
+   "Body_steer_api_v1_task_runs__task_run_id__steer_post": {
+    "properties": {
+     "message": {
+      "type": "string",
+      "title": "Message",
+      "description": "Steering text the agent sees next"
+     },
+     "role_target": {
+      "type": "string",
+      "title": "Role Target",
+      "description": "planner/implementer/reviewer/verifier/any",
+      "default": "any"
+     },
+     "severity": {
+      "type": "string",
+      "title": "Severity",
+      "description": "info/warn/critical",
+      "default": "info"
+     },
+     "confidence": {
+      "type": "number",
+      "title": "Confidence",
+      "description": "0.0\u20131.0; context_assembler ranks by this",
+      "default": 0.8
+     },
+     "ttl_secs": {
+      "type": "integer",
+      "title": "Ttl Secs",
+      "description": "message TTL in seconds",
+      "default": 3600
+     }
+    },
+    "type": "object",
+    "required": [
+     "message"
+    ],
+    "title": "Body_steer_api_v1_task_runs__task_run_id__steer_post"
+   },
+   "DispatchRequest": {
+    "properties": {
+     "kickoff": {
+      "type": "string",
+      "title": "Kickoff"
+     },
+     "recipe": {
+      "type": "string",
+      "title": "Recipe"
+     },
+     "task_class": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Task Class"
+     },
+     "worktree": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Worktree"
+     },
+     "proposed_recipe": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Proposed Recipe"
+     },
+     "proposed_topology": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Proposed Topology"
+     },
+     "proposed_lane_hints": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Proposed Lane Hints"
+     },
+     "lane_overrides": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Lane Overrides"
+     },
+     "override_reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Override Reason"
+     },
+     "epic_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Epic Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kickoff",
+     "recipe"
+    ],
+    "title": "DispatchRequest",
+    "description": "What the composer sends when the user hits Dispatch.\n\nNOT the provider-transport ``DispatchRequest`` dataclass in\n``mini_ork/dispatch/models.py`` \u2014 same name, different layer: this one is\nthe web API contract, that one is the LLM dispatch primitive."
+   },
+   "DispatchResponse": {
+    "properties": {
+     "run_id": {
+      "type": "string",
+      "title": "Run Id"
+     },
+     "command": {
+      "type": "string",
+      "title": "Command"
+     },
+     "env": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Env"
+     },
+     "decision_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Decision Id"
+     },
+     "decided_by": {
+      "type": "string",
+      "title": "Decided By"
+     },
+     "overrode": {
+      "type": "boolean",
+      "title": "Overrode"
+     }
+    },
+    "type": "object",
+    "required": [
+     "run_id",
+     "command",
+     "env",
+     "decision_id",
+     "decided_by",
+     "overrode"
+    ],
+    "title": "DispatchResponse"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "type": "array",
+      "title": "Detail"
+     }
+    },
+    "type": "object",
+    "title": "HTTPValidationError"
+   },
+   "ValidationError": {
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Location"
+     },
+     "msg": {
+      "type": "string",
+      "title": "Message"
+     },
+     "type": {
+      "type": "string",
+      "title": "Error Type"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "ctx": {
+      "type": "object",
+      "title": "Context"
+     }
+    },
+    "type": "object",
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError"
+   }
+  }
+ }
+}

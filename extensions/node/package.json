@@ -1,0 +1,57 @@
+{
+  "name": "@mini-ork/client",
+  "version": "0.11.0",
+  "description": "TypeScript client for mini-ork: the `mini-ork serve` REST API (typed from its OpenAPI schema) and the `mini-ork run --json` result contract for the no-server case.",
+  "license": "Apache-2.0",
+  "author": "SourceShift",
+  "homepage": "https://github.com/SourceShift/mini-ork/tree/main/extensions/node",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SourceShift/mini-ork",
+    "directory": "extensions/node"
+  },
+  "keywords": [
+    "mini-ork",
+    "agents",
+    "orchestration",
+    "verification",
+    "openapi",
+    "mcp"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./types": {
+      "types": "./dist/src/types.d.ts",
+      "import": "./dist/src/types.js"
+    }
+  },
+  "files": [
+    "dist",
+    "openapi.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "gen:openapi": "python3 scripts/dump-openapi.py openapi.json",
+    "gen:types": "openapi-typescript openapi.json -o src/types.ts",
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.4.0"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts"
+}
