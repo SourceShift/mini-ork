@@ -497,6 +497,8 @@ def export_episodes(
     since: float | None = None,
     task_class: str | None = None,
     limit: int | None = None,
+    repos_allow: list[str] | None = None,
+    private: bool = False,
 ) -> dict[str, Any]:
     """Export selected runs to *out_path* and write the manifest beside it.
 
@@ -504,6 +506,14 @@ def export_episodes(
     is skipped; a run whose redacted record still trips the secret scanner is
     refused. Neither aborts the export — an explicit export request with one
     refused run still writes every other record.
+
+    ``repos_allow`` is the secure tier's target-repo allowlist: when it is not
+    ``None``, a run whose record ``target_repo`` is outside it is skipped with
+    reason ``"target repo not allowlisted"``. ``private`` creates any missing
+    output directory components ``0o700`` (never touching a directory that
+    already exists) and writes the export and manifest files ``0o600`` from
+    creation. With the defaults (``None`` / ``False``) the simple tier's
+    behaviour is unchanged.
     """
     runs_root = Path(runs_dir)
     out = Path(out_path)
@@ -517,12 +527,34 @@ def export_episodes(
     # Stream one JSON line at a time so an unfiltered export over the live DB
     # never holds every record (up to 12 MB each) in memory. The temp file
     # keeps "all records or none" for the final artifact.
-    out.parent.mkdir(parents=True, exist_ok=True)
+    if private:
+        # ``mkdir``'s mode is masked by the umask; chmod only the directories
+        # this call creates. A pre-existing directory (``~``, an output root
+        # shared with another tool) keeps its mode.
+        missing: list[Path] = []
+        cursor = out.parent
+        while not cursor.exists() and str(cursor) not in ("", "."):
+            missing.append(cursor)
+            cursor = cursor.parent
+        out.parent.mkdir(parents=True, exist_ok=True)
+        for directory in missing:
+            os.chmod(directory, 0o700)
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     try:
         candidates = _select_run_ids(con, run_ids, since, task_class, limit)
         try:
-            with tmp.open("wb") as fh:
+            # ``O_CREAT`` with an explicit 0o600 for private mode: the file is
+            # never briefly world-readable the way a post-hoc chmod leaves it.
+            fd = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                0o600 if private else 0o666,
+            )
+            if private:
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
                 for run_id in candidates:
                     run_dir = runs_root / run_id
                     if not run_dir.is_dir():
@@ -536,6 +568,12 @@ def export_episodes(
                         skipped.append({
                             "run_id": run_id,
                             "reason": "no task_runs row for this run",
+                        })
+                        continue
+                    if repos_allow is not None and record.get("target_repo") not in repos_allow:
+                        skipped.append({
+                            "run_id": run_id,
+                            "reason": "target repo not allowlisted",
                         })
                         continue
                     cleaned = redact_value(record)
@@ -577,8 +615,15 @@ def export_episodes(
     # The manifest travels with the JSONL, so the same path-rewriting rules
     # apply: ``out`` and a skip reason must not carry ``/Users/<name>/``.
     manifest = redact_value(manifest)
-    Path(str(out) + ".manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    manifest_path = Path(str(out) + ".manifest.json")
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    if private:
+        fd = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        # ``os.replace`` carries the temp file's mode across; be explicit.
+        os.chmod(out, 0o600)
+    else:
+        manifest_path.write_text(payload, encoding="utf-8")
     return manifest

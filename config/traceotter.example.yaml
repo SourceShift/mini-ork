@@ -1,0 +1,16 @@
+# TraceOtter integration — copy to <MINI_ORK_HOME>/config/traceotter.yaml.
+#
+# One file chooses the tier. `mini-ork traceotter analytics|skills|dataset|--all`
+# exports this mini-ork's runs to `mini-ork.episodes/v1` and hands that file to
+# the configured TraceOtter checkout:
+#
+#   <traceotter_home>/.venv/bin/python -m traceotter.cli --json pipeline \
+#     --mini-ork-export <out_dir>/episodes-export.jsonl --out <out_dir>
+#
+# TraceOtter's location must be configured — there is no built-in default.
+traceotter_home: ~/ps/TraceOtter   # a TraceOtter checkout with a .venv; env TRACEOTTER_HOME wins
+
+export:
+  tier: simple                     # simple | secure
+  repos_allow: []                  # secure: required, non-empty; only these target repos are exported
+  out_dir: null                    # default <MINI_ORK_HOME>/traceotter

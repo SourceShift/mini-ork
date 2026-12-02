@@ -20,6 +20,8 @@ import sys
 from collections import Counter
 from datetime import datetime, timezone
 
+import yaml
+
 from mini_ork.export.episodes import export_episodes
 
 
@@ -165,34 +167,148 @@ def _export_main(argv: list[str]) -> int:
     return 0
 
 
+def _load_config(home: str) -> dict:
+    """``<MINI_ORK_HOME>/config/traceotter.yaml`` as a mapping.
+
+    A missing file is an empty mapping; a file that parses to a non-mapping is
+    an error the caller turns into exit 2.
+    """
+    path = os.path.join(home, "config", "traceotter.yaml")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a YAML mapping")
+    return data
+
+
+def _configured_home(config: dict) -> str | None:
+    """Env ``TRACEOTTER_HOME`` first, then the config's ``traceotter_home``.
+
+    The result is absolute: the pipeline subprocess runs with its cwd set to
+    this directory, so a relative value must not be re-resolved against it.
+    """
+    env_home = os.environ.get("TRACEOTTER_HOME")
+    if env_home:
+        return os.path.abspath(os.path.expanduser(env_home))
+    configured = config.get("traceotter_home")
+    if isinstance(configured, str) and configured.strip():
+        return os.path.abspath(os.path.expanduser(configured))
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "export":
         return _export_main(argv[1:])
-    to = os.environ.get("TRACEOTTER_HOME", "/Volumes/docker-ssd/ps/TraceOtter")
-    py = os.path.join(to, ".venv", "bin", "python")
+
     home = os.environ.get("MINI_ORK_HOME") or os.path.join(os.getcwd(), ".mini-ork")
+    home = os.path.abspath(home)
     runs = os.path.join(home, "runs")
-    out = os.path.join(home, "traceotter")
-    mode = argv[0] if argv else "analytics"
 
-    if not (os.path.isfile(py) and os.access(py, os.X_OK)):
-        sys.stderr.write(f"[traceotter] not found at {to} (.venv). Set TRACEOTTER_HOME.\n"); return 2
+    try:
+        config = _load_config(home)
+    except ValueError as exc:
+        sys.stderr.write(f"[traceotter] bad config: {exc}\n")
+        return 2
+
+    export_config = config.get("export") or {}
+    if not isinstance(export_config, dict):
+        sys.stderr.write("[traceotter] bad config: `export` must be a mapping\n")
+        return 2
+    tier = export_config.get("tier", "simple")
+    if tier not in ("simple", "secure"):
+        sys.stderr.write(
+            f"[traceotter] bad config: export tier {tier!r} must be "
+            "'simple' or 'secure'\n"
+        )
+        return 2
+
+    repos_allow = export_config.get("repos_allow")
+    if tier == "secure":
+        if not isinstance(repos_allow, list) or not repos_allow:
+            sys.stderr.write(
+                "[traceotter] secure tier needs a non-empty export.repos_allow\n"
+            )
+            return 2
+        repos_allow = [str(repo) for repo in repos_allow]
+    else:
+        repos_allow = None
+
+    configured_out = export_config.get("out_dir")
+    if isinstance(configured_out, str) and configured_out.strip():
+        out = os.path.expanduser(configured_out)
+    else:
+        out = os.path.join(home, "traceotter")
+    # The pipeline subprocess runs with cwd=<traceotter_home>; a relative out
+    # would be resolved against the TraceOtter checkout, not the caller.
+    out = os.path.abspath(out)
+
+    to = _configured_home(config)
+    py = os.path.join(to, ".venv", "bin", "python") if to else None
+    if not to or not (os.path.isfile(py) and os.access(py, os.X_OK)):
+        sys.stderr.write(
+            "[traceotter] TraceOtter not configured: set TRACEOTTER_HOME or "
+            "traceotter_home in <MINI_ORK_HOME>/config/traceotter.yaml\n"
+        )
+        return 2
     if not os.path.isdir(runs):
-        sys.stderr.write(f"[traceotter] no runs at {runs} — run some mini-ork tasks first.\n"); return 2
+        sys.stderr.write(f"[traceotter] no runs at {runs} — run some mini-ork tasks first.\n")
+        return 2
 
-    src_args = ["--mini-ork", runs]
+    db = os.environ.get("MINI_ORK_DB") or os.path.join(home, "state.db")
+    export_file = os.path.join(out, "episodes-export.jsonl")
+    try:
+        export_episodes(
+            db,
+            runs,
+            export_file,
+            repos_allow=repos_allow,
+            private=(tier == "secure"),
+        )
+    except (FileNotFoundError, sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
+        sys.stderr.write(f"[traceotter] export failed: {exc}\n")
+        return 2
+
+    mode = argv[0] if argv else "analytics"
+    src_args = ["--mini-ork-export", export_file]
     if mode == "--all":
-        src_args = ["--claude", os.path.expanduser("~/.claude/projects"), "--mini-ork", runs]
+        if tier == "secure":
+            # ``repos_allow`` scopes the mini-ork export only; ``--all`` adds
+            # the whole local Claude/Codex transcript corpus by design.
+            sys.stderr.write(
+                "[traceotter] warning: --all also ingests every "
+                "~/.claude/projects and ~/.codex/sessions transcript; "
+                "repos_allow filters only the mini-ork export\n"
+            )
+        src_args += ["--claude", os.path.expanduser("~/.claude/projects")]
         codex = os.path.expanduser("~/.codex/sessions")
         if os.path.isdir(codex):
             src_args += ["--codex", codex]
         mode = "analytics"
 
-    sys.stderr.write(f"[traceotter] distilling {runs} → {out} ...\n")
-    if subprocess.run([py, "-m", "traceotter.cli", "--json", "pipeline", *src_args, "--out", out],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        sys.stderr.write("[traceotter] distill failed\n"); return 1
+    sys.stderr.write(f"[traceotter] distilling {export_file} → {out} ...\n")
+    try:
+        proc = subprocess.run(
+            [py, "-m", "traceotter.cli", "--json", "pipeline", *src_args, "--out", out],
+            cwd=to,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        sys.stderr.write(f"[traceotter] could not run {py}: {exc}\n")
+        return 2
+    if proc.returncode != 0:
+        sys.stderr.write(f"[traceotter] distill failed (rc={proc.returncode})\n")
+        for line in (proc.stderr or "").splitlines()[-40:]:
+            sys.stderr.write(f"{line}\n")
+        return 1
 
     if mode == "skills":
         sys.stdout.write(render_skills(out))

@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import stat
 from pathlib import Path
 
 import pytest
@@ -310,6 +311,61 @@ def test_target_repo_names_the_repo_not_the_worktree_slug(home, tmp_path):
     out = tmp_path / "worktree.jsonl"
     _export(home, out)
     assert _by_id(_records(out), "run-a")["target_repo"] == "mini-ork"
+
+
+def test_export_episodes_repos_allow_and_private_set_the_secure_tier(home, tmp_path):
+    """``repos_allow`` filters by target repo and ``private`` sets 0o700/0o600."""
+    _write_json(home["runs"] / "run-b" / "run_profile.json", {
+        "recipe": "code-fix",
+        "task_class": "code-fix",
+        "user_goal": "Ship the exporter",
+        "success_criteria": ["it exports"],
+        "roots": {"target": "/repos/other"},
+    })
+    out_dir = tmp_path / "secure"
+    out = out_dir / "episodes-export.jsonl"
+    manifest = _export(home, out, run_ids=["run-a", "run-b"],
+                       repos_allow=[TARGET_NAME], private=True)
+
+    assert manifest["exported"] == 1, manifest
+    assert [record["run_id"] for record in _records(out)] == ["run-a"]
+    assert any(
+        entry.get("reason") == "target repo not allowlisted"
+        and entry.get("run_id") == "run-b"
+        for entry in manifest.get("skipped") or []
+    ), manifest.get("skipped")
+    assert stat.S_IMODE(out_dir.stat().st_mode) == 0o700, oct(
+        stat.S_IMODE(out_dir.stat().st_mode)
+    )
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600, oct(
+        stat.S_IMODE(out.stat().st_mode)
+    )
+    manifest_file = Path(str(out) + ".manifest.json")
+    assert stat.S_IMODE(manifest_file.stat().st_mode) == 0o600, oct(
+        stat.S_IMODE(manifest_file.stat().st_mode)
+    )
+
+
+def test_private_leaves_a_pre_existing_parent_directory_alone(home, tmp_path):
+    """``private`` must not lock a directory it did not create (e.g. ``~``)."""
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o755)
+    out = parent / "episodes-export.jsonl"
+    _export(home, out, run_ids=["run-a"], private=True)
+
+    assert stat.S_IMODE(parent.stat().st_mode) == 0o755, oct(
+        stat.S_IMODE(parent.stat().st_mode)
+    )
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_private_creates_missing_nested_directories_0o700(home, tmp_path):
+    out = tmp_path / "a" / "b" / "episodes-export.jsonl"
+    _export(home, out, run_ids=["run-a"], private=True)
+
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "a" / "b").stat().st_mode) == 0o700
 
 
 def test_manifest_sha256_matches_the_jsonl(home, tmp_path):

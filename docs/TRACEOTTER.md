@@ -75,6 +75,74 @@ traceotter --json pipeline \
   --limit-files 500
 ```
 
+## Running TraceOtter from mini-ork
+
+`mini-ork traceotter analytics|skills|dataset|--all` distils this mini-ork's own
+runs and renders the result. It **exports first, then runs the pipeline**: the
+runs are written as a `mini-ork.episodes/v1` JSONL export, and that file — not
+the raw runs directory — is handed to TraceOtter via `--mini-ork-export`:
+
+```text
+mini-ork traceotter analytics
+  1. export_episodes(...)  ->  <out_dir>/episodes-export.jsonl
+  2. <traceotter_home>/.venv/bin/python -m traceotter.cli --json pipeline \
+       --mini-ork-export <out_dir>/episodes-export.jsonl --out <out_dir>
+  3. render analytics / skills / dataset from <out_dir>
+```
+
+The subprocess runs with `cwd=<traceotter_home>`, so the real TraceOtter package
+is imported even when a copy of it happens to sit in the caller's directory.
+The TraceOtter home and the output directory are resolved to absolute paths
+before the pipeline is built, so a relative `out_dir` (e.g. `.traceotter/local`)
+or a relative `TRACEOTTER_HOME` (e.g. `vendor/TraceOtter`) cannot be re-resolved
+against the TraceOtter checkout.
+stdout and stderr are captured; on a non-zero exit mini-ork prints
+`[traceotter] distill failed (rc=N)` plus the last 40 lines of stderr and
+returns 1.
+
+### Configuration — TraceOtter's location must be set
+
+There is **no built-in TraceOtter default**. Copy
+`config/traceotter.example.yaml` to `<MINI_ORK_HOME>/config/traceotter.yaml`:
+
+```yaml
+traceotter_home: ~/ps/TraceOtter   # a TraceOtter checkout with a .venv; env TRACEOTTER_HOME wins
+export:
+  tier: simple                     # simple | secure
+  repos_allow: []                  # secure: required, non-empty; only these target repos are exported
+  out_dir: null                    # default <MINI_ORK_HOME>/traceotter
+```
+
+The file is read with `yaml.safe_load`; a missing file is treated as an empty
+mapping. A file that is not a mapping, or a `tier` other than `simple`/`secure`,
+is an error (exit 2).
+
+TraceOtter is located from the environment variable `TRACEOTTER_HOME` first,
+then from `traceotter_home` in the config (`~` is expanded). When neither is
+set, or `<traceotter_home>/.venv/bin/python` is not executable, mini-ork exits 2
+with a message naming both ways to set it.
+
+### Tiers
+
+- **simple** — the default. Every run is exported with the plain `export_episodes`
+  defaults, and the output directory/files use the ambient umask.
+- **secure** — for shared or careless deployments. `repos_allow` must be a
+  non-empty list; only runs whose record `target_repo` is in it are exported,
+  and the rest go into `manifest.skipped` with reason
+  `"target repo not allowlisted"`. Missing output directory components are
+  created `0o700` (a directory that already exists is left untouched), and the
+  export and manifest files are created `0o600`. An empty `repos_allow` is an
+  error (exit 2) — the secure tier fails closed rather than exporting everything.
+
+`repos_allow` scopes only the mini-ork run export. `--all` keeps its existing
+behaviour in every tier: it also feeds every `~/.claude/projects` and
+`~/.codex/sessions` transcript, from every repo, to the pipeline. Under the
+secure tier mini-ork prints a warning saying so, but does not narrow or refuse
+it — run the default `analytics`/`skills`/`dataset` verbs if only allowlisted
+repos may leave the machine.
+
+Switch tiers by editing that one config file; no call site changes.
+
 ## Outputs
 
 ```text
