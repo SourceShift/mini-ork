@@ -44,6 +44,11 @@ not match that string — a tag is a label, not a version bump.
 ## Trusted Publishing setup (one time)
 
 1. On PyPI: **Account → Publishing → Add a pending publisher**.
+   (Until this exists, the `publish-pypi` job is **skipped**, not failed: it
+   is gated on the repository variable `PYPI_PUBLISH`. Flip it once the
+   publisher is registered: `gh variable set PYPI_PUBLISH --body true --repo
+   SourceShift/mini-ork`. A release without it is still a complete GitHub
+   release with the wheel attached.)
 2. Fill in exactly:
    - PyPI Project Name: `mini-ork`
    - Owner: `SourceShift`

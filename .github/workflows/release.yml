@@ -130,10 +130,17 @@ jobs:
   # One-time setup on PyPI (Account → Publishing): owner `SourceShift`,
   # repository `mini-ork`, workflow `release.yml`, environment `pypi`.
   # The operator runbook is docs/operator/pypi-publish.md.
+  # Trusted publishing (OIDC): no API token anywhere. One-time setup, by a
+  # person, on pypi.org → Account → Publishing → "Add a new pending publisher":
+  #   PyPI project `mini-ork` · owner `SourceShift` · repository `mini-ork` ·
+  #   workflow `release.yml` · environment `pypi`
+  # then `gh variable set PYPI_PUBLISH --body true --repo SourceShift/mini-ork`.
+  # Until that variable is set the job is skipped, not failed, so a release
+  # stays green while PyPI is still unconfigured (docs/operator/pypi-publish.md).
   publish-pypi:
     name: publish to PyPI
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.PYPI_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -166,3 +173,39 @@ jobs:
           # cannot replace a file, so a silent "already exists" would hide a
           # release that differs from what the tag names.
           skip-existing: false
+
+  # The server image for `docker compose` / Helm installs, pushed to GHCR with
+  # the workflow's own token — no registry credential to rotate. Tags: the
+  # exact version, the minor line, and `latest`. docker/server/Dockerfile
+  # builds from the repo root (see its header).
+  image:
+    name: publish server image to GHCR
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/sourceshift/mini-ork
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/server/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
