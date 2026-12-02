@@ -7,5 +7,5 @@ type: application
 
 # Chart version tracks packaging changes; appVersion is mini-ork's own version
 # string from mini_ork/version.py.
-version: 0.11.0
-appVersion: "0.11.0"
+version: 0.12.0
+appVersion: "0.12.0"

@@ -73,10 +73,19 @@ def test_control_adds_one_named_server_per_host_and_nothing_else_changes():
     assert len(calls) == 5 + 3
 
 
-def test_yes_passes_consent_to_gemini_only():
-    hooks, calls, _ = _hooks(present=("gemini",))
+def test_yes_adds_each_hosts_non_interactive_flag():
+    hooks, calls, _ = _hooks()
     hosts_cmd.run(["setup", "--yes"], hooks)
-    assert calls == [["gemini", "extensions", "install", "https://github.com/SourceShift/mini-ork", "--consent"]]
+    assert ["claude", "plugin", "install", "mini-ork@sourceshift", "-y"] in calls
+    assert ["gemini", "extensions", "install", "https://github.com/SourceShift/mini-ork", "--consent"] in calls
+    # codex has no confirmation flag; its argv is unchanged
+    assert ["codex", "plugin", "add", "mini-ork@sourceshift"] in calls
+
+
+def test_local_source_links_gemini_with_consent_under_yes(tmp_path):
+    hooks, calls, _ = _hooks(present=("gemini",))
+    hosts_cmd.run(["setup", "--yes", "--source", str(tmp_path)], hooks)
+    assert calls == [["gemini", "extensions", "link", str(tmp_path.resolve()), "--consent"]]
 
 
 def test_local_source_is_linked_in_gemini_and_added_as_a_path_marketplace(tmp_path):
@@ -123,6 +132,42 @@ def test_already_configured_marketplace_and_plugin_are_not_added_twice():
     assert results[0].status == "ok"
     assert "already done" in results[0].detail
     assert probes == [["claude", "plugin", "marketplace", "list"], ["claude", "plugin", "list"]]
+
+
+def test_codex_listing_an_available_but_uninstalled_plugin_does_not_skip_the_install():
+    listing = "Marketplace `sourceshift`\nmini-ork@sourceshift  not installed  /path\n"
+    hooks, calls, _ = _hooks(present=("codex",), probe_out={
+        "codex plugin marketplace list": "sourceshift  /path",
+        "codex plugin list": listing,
+    })
+    results, _ = hosts_cmd.run(["setup"], hooks)
+    assert calls == [["codex", "plugin", "add", "mini-ork@sourceshift"]]
+    assert "already done: add marketplace" in results[0].detail
+    hooks, calls, _ = _hooks(present=("codex",), probe_out={
+        "codex plugin marketplace list": "sourceshift  /path",
+        "codex plugin list": "mini-ork@sourceshift  installed, enabled  0.12.0",
+    })
+    hosts_cmd.run(["setup"], hooks)
+    assert calls == []
+
+
+def test_dry_run_lists_commands_even_for_a_host_not_on_path(capsys):
+    hooks, calls, _ = _hooks(present=())
+    rc = _main(["setup", "--host", "codex", "--dry-run"], hooks)
+    assert rc == 0 and calls == []
+    out = capsys.readouterr().out
+    assert "[skip]" in out and "$ codex plugin marketplace add SourceShift/mini-ork" in out
+
+
+def test_local_source_with_a_dev_mcp_json_is_called_out_for_claude(tmp_path):
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    hooks, _, _ = _hooks(present=("claude",))
+    results, _ = hosts_cmd.run(["setup", "--source", str(tmp_path)], hooks)
+    assert results[0].status == "ok"
+    assert ".mcp.json" in results[0].detail and "install from GitHub" in results[0].detail
+    hooks, _, _ = _hooks(present=("claude",))
+    results, _ = hosts_cmd.run(["setup"], hooks)
+    assert ".mcp.json" not in results[0].detail
 
 
 def test_installed_gemini_extension_is_not_reinstalled():

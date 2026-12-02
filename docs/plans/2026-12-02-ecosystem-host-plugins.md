@@ -333,3 +333,19 @@ onward each stands alone.
   whole wire; a host that speaks none of them is out of scope until it does.
 - Not a reason to grow `mini_ork/`. Everything above is a manifest, a writer
   command, a generated client or a publish step.
+
+## 8. Status — 2026-12-02, same day
+
+| # | Kickoff | Landed as |
+|---|---|---|
+| P0 | Publish | `release.yml` publishes the wheel to PyPI by trusted publishing (gated on the `PYPI_PUBLISH` variable until the pending publisher exists on pypi.org) and the server image to GHCR; the Action is already pinned to a tag in `docs/operator/github-action.md`. **Still a person's step:** the pending publisher on pypi.org, the Azure DevOps PAT for `vsce publish`, `npm login` for the two packages. |
+| P1 | Skill + hooks | `.agents/skills/{mini-ork,wizard}` symlinks (the skill stays canonical in `skills/`, which every host scans by default); `hooks/agent-hooks.json`; three hook scripts made executable |
+| P2 | Manifests | `.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`, `.agents/plugins/marketplace.json`, `gemini-extension.json` + `GEMINI.md`, `mcp.json`; `tests/unit/test_host_plugin_manifests_py.py`; `claude plugin validate .` and `gemini extensions validate .` pass |
+| P3 | onboard | `mini-ork hosts setup\|status\|uninstall` runs each host's own CLI (idempotent, `--dry-run`, `--control` opt-in); `onboard --with claude,codex,gemini` |
+| P4 | Pack index | `--path` / `path:` subdirectory sources in the engine; `packs/index.yaml` + `packs/mini-ork-skills` in this repo (a separate packs repository was not created in this session; the index moves there unchanged when it exists) |
+| P5 | TS client | `extensions/node` (`@mini-ork/client`): REST typed from `openapi.json`, CLI `--json` parser |
+| P6 | OpenCode · Cursor | `extensions/opencode` (`opencode-mini-ork`); the Cursor manifest is present and follows Cursor's published layout, install not exercised (no Cursor CLI here) |
+
+Decisions taken as recommended in §6: repo root is the plugin root; control is a separately
+named opt-in server everywhere (Claude/Codex/Gemini via `hosts setup --control`, OpenCode via
+`MINI_ORK_OPENCODE_CONTROL=1`); manifest versions are pinned to `mini_ork/version.py` by test.

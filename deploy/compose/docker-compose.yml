@@ -14,7 +14,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/server/Dockerfile
-    image: mini-ork/server:0.11.0
+    image: mini-ork/server:0.12.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:7090:7090"

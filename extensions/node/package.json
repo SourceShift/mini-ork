@@ -1,6 +1,6 @@
 {
   "name": "@mini-ork/client",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "TypeScript client for mini-ork: the `mini-ork serve` REST API (typed from its OpenAPI schema) and the `mini-ork run --json` result contract for the no-server case.",
   "license": "Apache-2.0",
   "author": "SourceShift",
@@ -42,7 +42,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "gen:openapi": "python3 scripts/dump-openapi.py openapi.json",
     "gen:types": "openapi-typescript openapi.json -o src/types.ts",
-    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "openapi-fetch": "^0.17.0"

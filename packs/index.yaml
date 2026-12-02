@@ -21,7 +21,7 @@ packs:
     ref: main
     path: packs/mini-ork-skills
     sha256: "a7b0c14f06ecd740bed1b76786fa97ed24f688e47c9f4fbae4eeb4d05028a95a"
-    version: "0.11.0"
+    version: "0.12.0"
     description: The mini-ork agent skills (safe-usage contract + first-run wizard) for any home.
     tags: [skills, mini-ork, onboarding]
     homepage: https://github.com/SourceShift/mini-ork/tree/main/packs/mini-ork-skills

@@ -1,6 +1,6 @@
 {
   "name": "opencode-mini-ork",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "OpenCode plugin for mini-ork: registers the read-only mini-ork MCP server (runs, learnings, cost, lanes, recipes) in OpenCode; run control is a separate, opt-in server.",
   "license": "Apache-2.0",
   "author": "SourceShift",
@@ -10,7 +10,14 @@
     "url": "https://github.com/SourceShift/mini-ork",
     "directory": "extensions/opencode"
   },
-  "keywords": ["opencode", "opencode-plugin", "mini-ork", "agents", "mcp", "verification"],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mini-ork",
+    "agents",
+    "mcp",
+    "verification"
+  ],
   "type": "module",
   "engines": {
     "node": ">=18"
@@ -23,11 +30,15 @@
       "import": "./dist/src/index.js"
     }
   },
-  "files": ["dist/src", "README.md"],
+  "files": [
+    "dist/src",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.4.0"

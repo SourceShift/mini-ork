@@ -68,6 +68,13 @@ From a local checkout instead of GitHub (development): `mini-ork hosts setup
 --source /path/to/mini-ork`. Gemini CLI links a local path
 (`gemini extensions link`), so edits show up without reinstalling.
 
+Two things a local source does that a GitHub source does not: Claude Code loads a
+`.mcp.json` at the plugin root as the plugin's own MCP servers, so a checkout
+whose gitignored `.mcp.json` names your dev servers ships them (and their
+tokens) into the plugin — `hosts setup` says so when it sees the file; and the
+hosts prompt before installing, so pass `-y` (claude `-y`, gemini `--consent`)
+when nothing is attached to a terminal, which `hosts setup --yes` does.
+
 `mini-ork onboard` offers the same as the `claude`, `codex` and `gemini`
 components, on when the CLI is present and selectable with
 `--with claude,codex,gemini` or `--no-claude` / `--no-codex` / `--no-gemini`.
@@ -77,6 +84,23 @@ layout (`skills/*/SKILL.md`, `mcp.json`, `.cursor-plugin/plugin.json`), but no
 Cursor CLI was available to exercise an install, so `hosts setup` does not
 drive Cursor yet. Copy or clone the repository into
 `~/.cursor/plugins/local/mini-ork/`.
+
+## OpenCode and Node
+
+Two more hosts are packages rather than manifests, under `extensions/`:
+
+| Package | Host | What it does |
+|---|---|---|
+| `opencode-mini-ork` (`extensions/opencode`) | OpenCode | registers the read-only `mini-ork` MCP server at startup; `MINI_ORK_OPENCODE_CONTROL=1` adds `mini-ork-control`; never overwrites a server you configured |
+| `@mini-ork/client` (`extensions/node`) | any Node / TypeScript program | the `mini-ork serve` REST API typed from its OpenAPI schema, and the CLI `--json` result contract — for a product that embeds mini-ork rather than a person who drives it |
+
+Both carry the engine's version and are published to npm by a maintainer (`RELEASING.md`).
+
+## Packs for a home that does not vendor the repo
+
+A project that only has `.mini-ork/` and the engine on `PATH` gets the same skills through the
+public pack index: `mini-ork plugin install mini-ork-skills` (`docs/operator/plugins.md`,
+"Shared indexes").
 
 ## Run control is opt-in
 

@@ -1,6 +1,6 @@
 {
   "name": "mini-ork",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Task operating system for agents: hand a goal to a verified classify → plan → execute → verify loop across heterogeneous model lanes, and read its runs, learnings and cost from inside Gemini CLI.",
   "mcpServers": {
     "mini-ork": {

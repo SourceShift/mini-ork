@@ -9,9 +9,16 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
+Headline: **mini-ork is a plugin of your harness.** The repository root installs into Claude
+Code, Codex, Cursor and Gemini CLI; OpenCode and Node get packages; packs can live many to a
+repository and the first public index ships; a tag now publishes the wheel (PyPI, once the
+trusted publisher is registered) and the server image (GHCR).
+
 ### Added
 
-- **Host plugins**: the repository root is now a plugin for Claude Code
+- **Host plugins**: the repository root is a plugin for Claude Code
   (`.claude-plugin/plugin.json` + `marketplace.json`), Codex (`.codex-plugin/plugin.json`,
   `.agents/plugins/marketplace.json`) and Cursor (`.cursor-plugin/plugin.json`), and a Gemini CLI
   extension (`gemini-extension.json` + `GEMINI.md`). All four read one `mcp.json` (the read-only
@@ -24,6 +31,25 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command; `--control` adds the separately named run-control server and is the only way it is added.
   `mini-ork onboard` offers the same as the `claude`, `codex` and `gemini` components
   (`--with`, `--no-<host>`), on by default when the CLI is on PATH.
+- **Packs in a subdirectory**: `mini-ork plugin install <git|path> --path packs/<name>`, or
+  `path:` on an index entry, names the directory of a source that holds `mini-ork-pack.yaml`, so
+  one repository publishes many packs. Relative, no `..`, recorded in the lock; `plugin info`
+  shows it. (`docs/operator/plugins.md`, "Sources")
+- **The public pack index**, `packs/index.yaml`, served raw from GitHub and declared in
+  `<home>/config/plugins.yaml`; its first pack is `packs/mini-ork-skills` (the mini-ork and wizard
+  skills for any home). Tests pin every entry's digest and the skills pack's byte parity with
+  `skills/`.
+- **`@mini-ork/client`** (`extensions/node`): a TypeScript client — the `mini-ork serve` REST API
+  typed from a committed OpenAPI snapshot, and the CLI `--json` result contract mirroring
+  `mini_ork/client.py`. **`opencode-mini-ork`** (`extensions/opencode`): an OpenCode plugin that
+  registers the read-only MCP server; control behind `MINI_ORK_OPENCODE_CONTROL=1`.
+- **Release channels** (`.github/workflows/release.yml`): the wheel carries its package data and
+  is published to PyPI by trusted publishing when the repository variable `PYPI_PUBLISH` is `true`
+  (`docs/operator/pypi-publish.md`); the server image is pushed to
+  `ghcr.io/sourceshift/mini-ork:<version>`, `:<major.minor>` and `:latest`. `MiniOrk()` honours
+  `MINI_ORK_ROOT` and names the fix when the launcher is absent from a site-packages install.
+- `docs/plans/2026-12-02-ecosystem-host-plugins.md`: the ecosystem inventory, the verified host
+  plugin formats, and the build order this release follows.
 
 ### Fixed
 

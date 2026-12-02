@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: SourceShift/mini-ork@v0.11.0
+      - uses: SourceShift/mini-ork@v0.12.0
         with:
           command: security-scan
           args: --base origin/${{ github.base_ref }}
@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: SourceShift/mini-ork@v0.11.0
+      - uses: SourceShift/mini-ork@v0.12.0
         with:
           command: fallbacks
           # A fresh checkout has no modified files, so scan the tree explicitly.
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: SourceShift/mini-ork@v0.11.0
+      - uses: SourceShift/mini-ork@v0.12.0
         with:
           command: certify
           args: >-
@@ -147,7 +147,7 @@ jobs:
         with:
           path: .mini-ork
           key: mini-ork-state-${{ github.ref_name }}
-      - uses: SourceShift/mini-ork@v0.11.0
+      - uses: SourceShift/mini-ork@v0.12.0
         with:
           command: eval-report
           args: code-fix --last 20 --format json --out eval-report.json

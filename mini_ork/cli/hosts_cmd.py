@@ -143,7 +143,9 @@ def plan_setup(host: str, *, source: str | None, control: bool, yes: bool) -> li
             Step(host, "marketplaces", ["claude", "plugin", "marketplace", "list"], kind="probe"),
             Step(host, "add marketplace", ["claude", "plugin", "marketplace", "add", src]),
             Step(host, "plugins", ["claude", "plugin", "list"], kind="probe"),
-            Step(host, "install plugin", ["claude", "plugin", "install", PLUGIN_ID]),
+            # `-y` accepts the marketplace-declared command; claude requires it
+            # when stdin or stdout is not a TTY, else the install hangs.
+            Step(host, "install plugin", ["claude", "plugin", "install", PLUGIN_ID, *(["-y"] if yes else [])]),
         ]
         if control:
             steps.append(Step(host, "add control server",
@@ -160,14 +162,12 @@ def plan_setup(host: str, *, source: str | None, control: bool, yes: bool) -> li
                               ["codex", "mcp", "add", CONTROL_SERVER, "--", *CONTROL_ARGV]))
     elif host == "gemini":
         steps.append(Step(host, "extensions", ["gemini", "extensions", "list"], kind="probe"))
+        consent = ["--consent"] if yes else []
         if _is_local_source(src):
             steps.append(Step(host, "link extension",
-                              ["gemini", "extensions", "link", str(Path(src).expanduser().resolve())]))
+                              ["gemini", "extensions", "link", str(Path(src).expanduser().resolve()), *consent]))
         else:
-            argv = ["gemini", "extensions", "install", src]
-            if yes:
-                argv.append("--consent")
-            steps.append(Step(host, "install extension", argv))
+            steps.append(Step(host, "install extension", ["gemini", "extensions", "install", src, *consent]))
         if control:
             steps.append(Step(host, "add control server",
                               ["gemini", "mcp", "add", "-s", "user", CONTROL_SERVER, *CONTROL_ARGV]))
@@ -222,6 +222,25 @@ _ALREADY_DONE = {
     "link extension": PLUGIN,
 }
 
+def _already_done(step: Step, probe_out: str) -> bool:
+    """Did the probe before ``step`` show its work already present?
+
+    ``codex plugin list`` lists every plugin a marketplace *offers* with an
+    install-state column, so the plugin id alone proves nothing there: the
+    line must say installed and not "not installed". The other hosts list
+    only what is installed.
+    """
+    marker = _ALREADY_DONE.get(step.label)
+    if not marker or not probe_out:
+        return False
+    lines = [line for line in probe_out.splitlines() if marker in line]
+    if not lines:
+        return False
+    if step.host == "codex" and step.label == "install plugin":
+        return any("installed" in line and "not installed" not in line for line in lines)
+    return True
+
+
 _INSTALL_HINT = {
     "claude": "install Claude Code (https://claude.com/claude-code)",
     "codex": "install Codex (https://github.com/openai/codex)",
@@ -243,10 +262,14 @@ def _skipped(host: str, verb: str) -> HostResult:
 
 def run_host(host: str, steps: Sequence[Step], hooks: Hooks, *, dry_run: bool, verb: str) -> HostResult:
     """Run one host's steps; a probe's output decides whether the next action runs."""
-    if not hooks.which(host):
-        return _skipped(host, verb)
-
     commands = [s.argv for s in steps if s.kind == "action"]
+    if not hooks.which(host):
+        result = _skipped(host, verb)
+        if dry_run:
+            result.detail += f"; would run {len(commands)} command(s) once it is"
+            result.commands = commands
+        return result
+
     if dry_run:
         return HostResult(host, "ok", f"would run {len(commands)} command(s) (dry run)", commands)
 
@@ -260,8 +283,7 @@ def run_host(host: str, steps: Sequence[Step], hooks: Hooks, *, dry_run: bool, v
             if verb == "status":
                 done.append(out.strip() or f"{step.label}: (empty)")
             continue
-        marker = _ALREADY_DONE.get(step.label)
-        if marker and last_probe and marker in last_probe:
+        if _already_done(step, last_probe):
             skipped.append(step.label)
             last_probe = ""
             continue
@@ -345,6 +367,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def local_source_warning(source: str | None) -> str:
+    """Claude Code loads ``.mcp.json`` at the plugin root as the plugin's servers.
+
+    A checkout installed from disk therefore ships whatever dev servers (and
+    their tokens) its gitignored ``.mcp.json`` names. Say so; a GitHub source
+    has no such file.
+    """
+    if not source or not _is_local_source(source):
+        return ""
+    mcp = Path(source).expanduser() / ".mcp.json"
+    if not mcp.exists():
+        return ""
+    return (f"note: {mcp} exists and Claude Code loads it as this plugin's MCP servers; "
+            "keep dev servers out of a checkout you install from, or install from GitHub")
+
+
 def run(argv: Sequence[str], hooks: Hooks | None = None) -> tuple[list[HostResult], argparse.Namespace]:
     """Parse ``argv`` and run it; returns the per-host results. Raises ``ValueError`` on bad input."""
     hooks = hooks or Hooks()
@@ -367,7 +405,12 @@ def run(argv: Sequence[str], hooks: Hooks | None = None) -> tuple[list[HostResul
             steps = plan_uninstall(host, control=control)
         else:
             steps = plan_status(host)
-        results.append(run_host(host, steps, hooks, dry_run=dry_run, verb=args.verb))
+        result = run_host(host, steps, hooks, dry_run=dry_run, verb=args.verb)
+        if host == "claude" and args.verb == "setup" and result.status == "ok":
+            warning = local_source_warning(args.source)
+            if warning:
+                result.detail += "\n" + warning
+        results.append(result)
     if not hosts:
         results.append(HostResult(
             "-", "skipped",
