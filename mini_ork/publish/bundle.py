@@ -596,13 +596,15 @@ def collect_bundle(
         budget = max(0, min(max_agent_bytes, max_total_bytes - total_transcript_bytes))
         messages: list[dict[str, Any]] = []
         used, truncated = 0, False
-        if include_transcripts and budget > 0:
-            messages, used, truncated = _read_transcript(path, budget)
-            for extra in _continuation_files(run_dir, role):
+        shipped = include_transcripts and budget > 0
+        if shipped:
+            # The rotated segment (``.1``) holds the older messages, so it is
+            # read first and the conversation keeps its order.
+            for segment in [*_continuation_files(run_dir, role), path]:
                 if used >= budget:
                     truncated = True
                     break
-                more, more_used, more_trunc = _read_transcript(extra, budget - used)
+                more, more_used, more_trunc = _read_transcript(segment, budget - used)
                 messages.extend(more)
                 used += more_used
                 truncated = truncated or more_trunc
@@ -610,10 +612,12 @@ def collect_bundle(
         else:
             # The summary describes the run, not the payload: turns, model and
             # cost are read even when the conversation itself is not shipped.
+            # These messages never ship: the total cap left this agent no room.
             messages, _, _ = _read_transcript(path, _SUMMARY_BUDGET)
+            truncated = include_transcripts
         summary = _summarise_messages(messages)
         agent_id = _normalise(role)
-        if include_transcripts and messages:
+        if shipped and messages:
             transcripts[agent_id] = messages
         agent_summaries.append({
             "id": agent_id,
@@ -624,7 +628,7 @@ def collect_bundle(
             "cost_usd": summary["cost_usd"],
             "duration_ms": summary["duration_ms"],
             "transcript_bytes": used,
-            "transcript_messages": len(messages) if include_transcripts else 0,
+            "transcript_messages": len(messages) if shipped else 0,
             "truncated": truncated,
         })
 

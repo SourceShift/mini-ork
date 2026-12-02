@@ -25,6 +25,7 @@ from typing import Any
 
 from ..learning.reward_audit import classify_run, pre_vacuous_pass
 from ..publish.bundle import (
+    _VERDICT_MAP,
     _normalise_message,
     _read_transcript,
     _read_verdict_run_dir,
@@ -213,6 +214,7 @@ def _nodes(con: sqlite3.Connection, run_id: str, run_dir: Path) -> list[dict[str
         (run_id,),
     ).fetchall()
     nodes: list[dict[str, Any]] = []
+    index: dict[Any, int] = {}
     for lane, raw_verifier_output, status, reward_g, reward_source, process_reward in rows:
         try:
             output = json.loads(raw_verifier_output) if raw_verifier_output else {}
@@ -221,6 +223,15 @@ def _nodes(con: sqlite3.Connection, run_id: str, run_dir: Path) -> list[dict[str
         if not isinstance(output, dict):
             output = {}
         node_id = output.get("node_id")
+        # A retried node has one row per attempt but a single transcript:
+        # keep one entry per node, carrying the latest attempt's row.
+        key = node_id or output.get("node_type") or lane
+        if key in index:
+            nodes[index[key]].update({"lane": lane, "status": status, "reward_g": reward_g,
+                                      "reward_source": reward_source,
+                                      "process_reward": process_reward})
+            continue
+        index[key] = len(nodes)
         nodes.append({
             "node_id": node_id,
             "node_type": output.get("node_type"),
@@ -262,10 +273,26 @@ def _cost(con: sqlite3.Connection, run_id: str) -> tuple[float, int, int]:
     return round(float(cost or 0), 9), int(tokens_in or 0), int(tokens_out or 0)
 
 
+def _verdict_word(raw: dict[str, Any]) -> Any:
+    """``pass`` / ``fail`` for every spelling the runtime writes, else the raw value.
+
+    A recipe-owned ``verdict.json`` may carry only ``{"pass": true}``, and the
+    runtime also writes ``passed``, ``approved``, ``failed`` and others; the
+    publish page's ``_VERDICT_MAP`` already names them.
+    """
+    value = raw.get("verdict")
+    if value is None and isinstance(raw.get("pass"), bool):
+        return "pass" if raw["pass"] else "fail"
+    if value is None:
+        return None
+    mapped = _VERDICT_MAP.get(str(value).strip().lower())
+    return {"PROVEN": "pass", "REFUTED": "fail"}.get(mapped, value)
+
+
 def _run_verdict(run_dir: Path) -> dict[str, Any]:
     raw = _read_verdict_run_dir(run_dir)
     return {
-        "verdict": raw.get("verdict"),
+        "verdict": _verdict_word(raw),
         "levels": raw.get("levels") or {},
         "levels_ok": raw.get("levels_ok"),
     }
@@ -361,15 +388,21 @@ def _enforce_record_cap(record: dict[str, Any]) -> dict[str, Any]:
     if _record_size(record) <= MAX_RECORD_BYTES:
         return record
     while _record_size(record) > MAX_RECORD_BYTES and record.get("diff"):
-        diff = record["diff"]
+        diff = record["diff"].removesuffix(_CLIPPED)
         if len(diff) <= 1_000:
-            record["diff"] = ""
+            record["diff"] = _CLIPPED.lstrip()
             break
-        record["diff"] = diff[: len(diff) // 2]
+        record["diff"] = diff[: len(diff) // 2] + _CLIPPED
     for node in reversed(record.get("nodes") or []):
         transcript = node.get("transcript") or []
+        dropped = 0
         while transcript and _record_size(record) > MAX_RECORD_BYTES:
             transcript.pop()
+            dropped += 1
+        if dropped:
+            transcript.append({"role": "notice", "blocks": [{
+                "type": "text",
+                "text": f"[{dropped} message(s) dropped to fit {MAX_RECORD_BYTES} bytes]"}]})
         if _record_size(record) <= MAX_RECORD_BYTES:
             break
     return record

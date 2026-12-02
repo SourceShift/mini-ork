@@ -340,3 +340,60 @@ def test_cli_missing_db_exits_two(home, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MINI_ORK_DB", str(tmp_path / "absent.db"))
     assert traceotter.main(["export", "--out", str(tmp_path / "x.jsonl")]) == 2
     assert re.search(r"(?i)\b(db|database|sqlite)\b", capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("raw,word", [
+    ({"pass": True}, "pass"),
+    ({"pass": False}, "fail"),
+    ({"verdict": "approved"}, "pass"),
+    ({"verdict": "PASSED"}, "pass"),
+    ({"verdict": "failed"}, "fail"),
+    ({"verdict": "needs_revision"}, "needs_revision"),
+    ({}, None),
+])
+def test_every_runtime_verdict_spelling_is_normalised(raw, word):
+    assert episodes._verdict_word(raw) == word
+
+
+def test_a_boolean_only_verdict_file_still_labels_the_run(home, tmp_path):
+    _write_json(home["runs"] / "run-c" / "verdict.json", {"pass": False})
+    out = tmp_path / "episodes.jsonl"
+    _export(home, out, run_ids=["run-c"])
+    record = _by_id(_records(out), "run-c")
+    assert record["run_verdict"]["verdict"] == "fail"
+    assert record["label"]["negative"] is True
+
+
+def test_a_retried_node_is_exported_once_with_its_latest_attempt(home, tmp_path):
+    con = sqlite3.connect(str(home["db"]))
+    con.execute(
+        "INSERT INTO execution_traces (trace_id, run_id, agent_version_id, verifier_output,"
+        " status, reward_g, process_reward) VALUES (?,?,?,?,?,?,?)",
+        ("t-a-3", "run-a", "lane-retry", json.dumps({"node_id": "implementer",
+                                                     "node_type": "implementer"}),
+         "success-attempt-2", 0.4, 0.5))
+    con.commit()
+    con.close()
+    out = tmp_path / "episodes.jsonl"
+    _export(home, out, run_ids=["run-a"])
+    record = _by_id(_records(out), "run-a")
+    implementers = [n for n in record["nodes"] if n["node_id"] == "implementer"]
+    assert len(implementers) == 1
+    assert implementers[0]["status"] == "success-attempt-2"
+    assert implementers[0]["lane"] == "lane-retry"
+
+
+def test_a_clipped_diff_is_marked(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(episodes, "MAX_RECORD_BYTES", 4_000)
+    out = tmp_path / "episodes.jsonl"
+    _export(home, out, run_ids=["run-b"])
+    assert _by_id(_records(out), "run-b")["diff"].endswith("[clipped]")
+
+
+def test_dropped_transcript_messages_leave_a_notice(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(episodes, "MAX_RECORD_BYTES", 600)
+    out = tmp_path / "episodes.jsonl"
+    _export(home, out, run_ids=["run-a"])
+    record = _by_id(_records(out), "run-a")
+    notices = [m for n in record["nodes"] for m in n["transcript"] if m.get("role") == "notice"]
+    assert notices and "dropped" in notices[0]["blocks"][0]["text"]

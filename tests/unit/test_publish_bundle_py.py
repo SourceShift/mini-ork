@@ -483,3 +483,34 @@ def test_transcript_budget_counts_utf8_bytes(run_dir: Path):
     (agent,) = bundle["agents"]
     assert agent["transcript_bytes"] <= 80
     assert agent["truncated"] is True
+
+
+def _assistant_line(text: str) -> str:
+    return json.dumps({"seq": 1, "stream": "stdout", "t": 0, "line": json.dumps({
+        "type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})})
+
+
+def test_an_agent_the_total_cap_left_no_room_for_ships_no_transcript(run_dir: Path):
+    # A second agent arrives after the first one used the whole total budget.
+    (run_dir / "agent-reviewer.live.jsonl").write_text(
+        _assistant_line("REVIEWER BODY") + "\n", encoding="utf-8")
+    measured, _, _ = collect_bundle(run_dir)
+    first_bytes = {a["id"]: a for a in measured["agents"]}["implementer"]["transcript_bytes"]
+    # The implementer (read first) uses exactly the whole total budget.
+    bundle, transcripts, _ = collect_bundle(run_dir, max_total_bytes=first_bytes)
+    by_id = {a["id"]: a for a in bundle["agents"]}
+    assert by_id["implementer"]["transcript_bytes"] == first_bytes
+    assert "reviewer" not in transcripts
+    assert by_id["reviewer"]["transcript_messages"] == 0
+    assert by_id["reviewer"]["truncated"] is True
+
+
+def test_a_rotated_segment_is_read_before_the_current_one(run_dir: Path):
+    (run_dir / "agent-implementer.live.jsonl.1").write_text(
+        _assistant_line("OLDER SEGMENT") + "\n", encoding="utf-8")
+    (run_dir / "agent-implementer.live.jsonl").write_text(
+        _assistant_line("NEWER SEGMENT") + "\n", encoding="utf-8")
+    _, transcripts, _ = collect_bundle(run_dir)
+    texts = [b["text"] for m in transcripts["implementer"] for b in m.get("blocks", [])
+             if b.get("type") == "text"]
+    assert texts.index("OLDER SEGMENT") < texts.index("NEWER SEGMENT")
