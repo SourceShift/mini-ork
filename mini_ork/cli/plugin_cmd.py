@@ -294,6 +294,7 @@ def _cmd_info(args, home: Path) -> int:
         "source": merged.source,
         "git": entry.get("git"),
         "ref": entry.get("ref"),
+        "path": entry.get("path"),
         "sha256": entry.get("sha256"),
         "pinned": plugin_index.entry_is_pinned(entry),
         "version": entry.get("version"),
@@ -313,6 +314,8 @@ def _cmd_info(args, home: Path) -> int:
     sys.stdout.write(
         f"Ref: {_sanitise(entry.get('ref') or '(unset)')}\n"
     )
+    if isinstance(entry.get("path"), str):
+        sys.stdout.write(f"Path: {_sanitise(entry['path'])}\n")
     sys.stdout.write(
         f"sha256: {_sanitise(entry.get('sha256') or '(unset)')}\n"
     )

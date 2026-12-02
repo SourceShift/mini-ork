@@ -163,3 +163,22 @@ def test_index_validation_rejects_a_bad_path_entry():
 
 def test_path_is_a_known_index_key():
     assert "path" in plugin_index._ENTRY_KEYS
+
+
+def test_plugin_info_shows_the_path(tmp_path, capsys, monkeypatch):
+    from mini_ork.cli import plugin_cmd
+
+    home = tmp_path / "home"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "plugin-index.yaml").write_text(
+        "packs:\n  alpha:\n    git: https://example.invalid/packs.git\n    path: packs/alpha\n",
+        encoding="utf-8",
+    )
+    # plugin_cmd resolves its home from the run context (MINI_ORK_HOME).
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    rc = plugin_cmd.main(["info", "alpha", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["path"] == "packs/alpha"
+    rc = plugin_cmd.main(["info", "alpha"])
+    assert rc == 0
+    assert "Path: packs/alpha" in capsys.readouterr().out
