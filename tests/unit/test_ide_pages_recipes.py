@@ -66,7 +66,10 @@ def test_catalog_is_a_list_detail_with_the_selected_recipe(home: Path) -> None:
     assert {i["k"] for i in detail["items"]} == {"Grade", "Runs", "Success", "Avg cost"}
     assert detail["actions"][0]["do"] == {"thread": "/run code-fix "}
     flow = [i["label"] for i in _section(page, "Flow")["items"]]
-    assert flow[:2] == ["planner", "implementer"] and "reviewer" in flow
+    # The recipe owns its node order (code-fix gained independent_check_author
+    # between planner and implementer); the page must render it in that order.
+    assert flow[0] == "planner"
+    assert flow.index("planner") < flow.index("implementer") < flow.index("reviewer")
     contract = [i["t"] for i in _section(page, "Contract")["items"]]
     assert contract[0] == "Produces: patch"
     assert "verifier test.py" in contract
