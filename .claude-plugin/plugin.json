@@ -1,0 +1,17 @@
+{
+  "name": "mini-ork",
+  "displayName": "mini-ork",
+  "version": "0.11.0",
+  "description": "Task operating system for agents: hand a goal to a verified classify → plan → execute → verify loop across heterogeneous model lanes, and read its runs, learnings and cost from inside the host agent.",
+  "author": {
+    "name": "SourceShift",
+    "url": "https://github.com/SourceShift"
+  },
+  "homepage": "https://miniork.dev",
+  "repository": "https://github.com/SourceShift/mini-ork",
+  "license": "Apache-2.0",
+  "keywords": ["agents", "orchestration", "verification", "multi-agent", "mcp", "workflow"],
+  "skills": ["./skills"],
+  "hooks": "./hooks/agent-hooks.json",
+  "mcpServers": "./mcp.json"
+}

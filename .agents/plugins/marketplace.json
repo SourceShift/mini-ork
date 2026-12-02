@@ -1,0 +1,12 @@
+{
+  "name": "sourceshift",
+  "plugins": [
+    {
+      "name": "mini-ork",
+      "source": {
+        "source": "local",
+        "path": "."
+      }
+    }
+  ]
+}

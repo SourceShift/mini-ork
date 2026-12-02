@@ -9,6 +9,27 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Host plugins**: the repository root is now a plugin for Claude Code
+  (`.claude-plugin/plugin.json` + `marketplace.json`), Codex (`.codex-plugin/plugin.json`,
+  `.agents/plugins/marketplace.json`) and Cursor (`.cursor-plugin/plugin.json`), and a Gemini CLI
+  extension (`gemini-extension.json` + `GEMINI.md`). All four read one `mcp.json` (the read-only
+  `mcp-context` server) and one `hooks/agent-hooks.json` (the four worker hooks, previously wired by
+  hand). Run control stays a separate, opt-in server. `docs/operator/host-plugins.md`.
+- `.agents/skills/mini-ork` and `.agents/skills/wizard` link the shipped skills into the engine's
+  project skill root (`skill_source_dirs`), so lanes, Zed and Codex sessions now see them.
+- `mini-ork hosts setup|status|uninstall`: installs that plugin through each host's own CLI
+  (`claude plugin …`, `codex plugin …`, `gemini extensions …`), idempotent, `--dry-run` prints every
+  command; `--control` adds the separately named run-control server and is the only way it is added.
+  `mini-ork onboard` offers the same as the `claude`, `codex` and `gemini` components
+  (`--with`, `--no-<host>`), on by default when the CLI is on PATH.
+
+### Fixed
+
+- `hooks/scope-enforce.sh`, `hooks/subagent-spawn.sh` and `hooks/subagent-stop.sh` were not
+  executable; a host that ran them as hook commands got "permission denied".
+
 ## [0.11.0] - 2026-11-30
 
 Headline: **mini-ork becomes callable, shareable and auditable.** Other agent platforms can now

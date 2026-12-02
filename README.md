@@ -133,6 +133,29 @@ mini-ork zed uninstall
 
 See [docs/ZED.md](docs/ZED.md) and [docs/UI.md](docs/UI.md).
 
+### Your agent harness — Claude Code, Codex, Cursor, Gemini CLI
+
+The repository root is also a plugin for the agent harnesses, so the harness you
+already use can read mini-ork's runs, learnings and cost, carry the mini-ork
+skill, and (when you opt in) start and certify runs. One line per host:
+
+~~~bash
+claude plugin marketplace add SourceShift/mini-ork && claude plugin install mini-ork@sourceshift
+codex plugin marketplace add SourceShift/mini-ork && codex plugin add mini-ork@sourceshift
+gemini extensions install https://github.com/SourceShift/mini-ork
+~~~
+
+The plugin's MCP server is **read-only** by default. Run control (`start_run`,
+`stop_run`, `certify`) is a separate server you enable on purpose:
+
+~~~bash
+mini-ork hosts setup --control        # wires it into every host found on PATH
+~~~
+
+`mini-ork` itself must be on `PATH` (the installer above puts it there); the
+plugin ships no engine. Details, the hook list and uninstall:
+[docs/operator/host-plugins.md](docs/operator/host-plugins.md).
+
 ## Your first verified workflow
 
 ~~~bash

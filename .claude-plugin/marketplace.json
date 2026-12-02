@@ -1,0 +1,19 @@
+{
+  "name": "sourceshift",
+  "owner": {
+    "name": "SourceShift",
+    "url": "https://github.com/SourceShift"
+  },
+  "metadata": {
+    "description": "mini-ork, the task operating system for agents, as a Claude Code plugin."
+  },
+  "plugins": [
+    {
+      "name": "mini-ork",
+      "source": "./",
+      "description": "Verified classify → plan → execute → verify runs on heterogeneous model lanes; runs, learnings and cost readable from the host agent.",
+      "category": "development",
+      "homepage": "https://github.com/SourceShift/mini-ork"
+    }
+  ]
+}

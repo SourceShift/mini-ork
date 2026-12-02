@@ -16,6 +16,7 @@ This file is the canonical context map. Detail lives in `docs/`; procedural know
 - **[Verification stack](docs/architecture/verification-stack.md)** — relations, differential, suite adequacy, level vector, gate hackability, equivalence operator (suite adequacy + level vector gate every code-fix run; the rest run under `mini-ork certify`, at promotion, or opt-in — see the doc's "where each runs" table)
 - **[docs/operator](docs/operator)** — running mini-ork, env vars, troubleshooting
 - **[Python SDK](docs/PYTHON-SDK.md)** — embed mini-ork: importable primitives + the `MiniOrk` orchestrator client
+- **[Host plugins](docs/operator/host-plugins.md)** — the repo root as a Claude Code / Codex / Cursor plugin and a Gemini CLI extension; `mini-ork hosts setup`
 - **[recipes](recipes)** — available task recipes (`code-fix`, `bug-audit-cmgk`, `framework-edit`, …)
 - **[schemas](schemas)** — `task_class.schema.json`, `workflow.schema.json`, `artifact_contract.schema.json`
 - **[tests](tests)** — unit and e2e tests

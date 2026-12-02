@@ -1,0 +1,52 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/scope-enforce.sh",
+            "timeout": 10,
+            "statusMessage": "mini-ork: checking the run's scope manifest"
+          }
+        ]
+      },
+      {
+        "matcher": "Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-spawn.sh",
+            "timeout": 10,
+            "statusMessage": "mini-ork: linking the subagent to its run"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-stop.sh",
+            "timeout": 10,
+            "statusMessage": "mini-ork: closing the subagent row"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/subagent-prefetch.sh",
+            "timeout": 10,
+            "statusMessage": "mini-ork: prefetching run context"
+          }
+        ]
+      }
+    ]
+  }
+}
