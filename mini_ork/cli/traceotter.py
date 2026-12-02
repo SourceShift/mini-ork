@@ -11,11 +11,16 @@ bash so they're testable against a fixture without a live distill.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections import Counter
+from datetime import datetime, timezone
+
+from mini_ork.export.episodes import export_episodes
 
 
 def _bar():
@@ -72,8 +77,98 @@ def render_dataset(out: str) -> str:
             f"train:        {lf['train_command']}\n")
 
 
+def _utc_stamp() -> str:
+    return datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _parse_since(value: str) -> float:
+    """An epoch number or ISO-8601 stamp → epoch seconds."""
+    text = str(value).strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    stamp = text[:-1] + "+00:00" if text.endswith("Z") else text
+    parsed = datetime.fromisoformat(stamp)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
+
+
+def _export_main(argv: list[str]) -> int:
+    """The ``export`` verb: mini-ork's own episodes/v1 export, no venv needed."""
+    parser = argparse.ArgumentParser(
+        prog="mini-ork traceotter export",
+        description="Write a redacted mini-ork.episodes/v1 export and manifest.",
+    )
+    parser.add_argument("--out", default=None,
+                        help="output JSONL (default: <home>/exports/episodes-<stamp>.jsonl)")
+    parser.add_argument("--since", default=None,
+                        help="keep runs created at or after this epoch or ISO-8601 stamp")
+    parser.add_argument("--run", action="append", default=[],
+                        help="export this run id explicitly (repeatable)")
+    parser.add_argument("--task-class", dest="task_class", default=None,
+                        help="only runs of this task class")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="cap the number of runs selected")
+    args = parser.parse_args(argv)
+
+    home = os.environ.get("MINI_ORK_HOME") or os.path.join(os.getcwd(), ".mini-ork")
+    db = os.environ.get("MINI_ORK_DB") or os.path.join(home, "state.db")
+    runs = os.path.join(home, "runs")
+    out = args.out or os.path.join(home, "exports", f"episodes-{_utc_stamp()}.jsonl")
+
+    if not os.path.isfile(db):
+        sys.stderr.write(f"[traceotter] database not found: {db}\n")
+        return 2
+    if not os.path.isdir(runs):
+        sys.stderr.write(
+            f"[traceotter] no runs dir at {runs} — run some mini-ork tasks first.\n"
+        )
+        return 2
+
+    try:
+        since = _parse_since(args.since) if args.since is not None else None
+    except ValueError as exc:
+        sys.stderr.write(f"[traceotter] bad --since {args.since!r}: {exc}\n")
+        return 2
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        manifest = export_episodes(
+            db,
+            runs,
+            out,
+            run_ids=args.run or None,
+            since=since,
+            task_class=args.task_class,
+            limit=args.limit,
+        )
+    except (FileNotFoundError, sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
+        sys.stderr.write(f"[traceotter] export failed: {exc}\n")
+        return 2
+
+    counts = manifest["label_counts"]
+    sys.stdout.write(
+        "exported %d runs (imitate %d, negative %d, unlabelled %d); "
+        "refused %d; skipped %d -> %s\n"
+        % (
+            manifest["exported"],
+            counts["imitate"],
+            counts["negative"],
+            counts["unlabelled"],
+            len(manifest["refused"]),
+            len(manifest["skipped"]),
+            out,
+        )
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "export":
+        return _export_main(argv[1:])
     to = os.environ.get("TRACEOTTER_HOME", "/Volumes/docker-ssd/ps/TraceOtter")
     py = os.path.join(to, ".venv", "bin", "python")
     home = os.environ.get("MINI_ORK_HOME") or os.path.join(os.getcwd(), ".mini-ork")

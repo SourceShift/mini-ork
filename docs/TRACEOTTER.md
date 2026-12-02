@@ -129,6 +129,109 @@ automatically. The intended next dataset mixer should combine:
 The local data should receive higher sampling weight for researcher-specific
 behavior, while public SWE data should improve general coding-agent priors.
 
+## mini-ork episodes export — `mini-ork.episodes/v1`
+
+mini-ork can emit its own versioned dataset instead of letting a consumer guess
+a run's outcome from files inside the run dir. The export is one JSONL record
+per run plus a manifest, written by mini-ork, and it needs **no TraceOtter venv**
+and no network — it is stdlib-only and reads `MINI_ORK_DB` /
+`MINI_ORK_HOME` the way the rest of the runtime does.
+
+```bash
+mini-ork traceotter export \
+  [--out FILE] [--since EPOCH_OR_ISO] [--run RUN_ID]... \
+  [--task-class NAME] [--limit N]
+```
+
+- The DB is `MINI_ORK_DB`, else `<MINI_ORK_HOME>/state.db`; runs live under
+  `<MINI_ORK_HOME>/runs`. A missing DB or runs dir is an error (exit 2).
+- `--out` defaults to `<MINI_ORK_HOME>/exports/episodes-<UTC %Y%m%dT%H%M%SZ>.jsonl`;
+  parent directories are created.
+- Runs come from `task_runs`, newest first. `--since` keeps
+  `created_at >=` the value (epoch or ISO-8601), `--run` names runs explicitly,
+  `--task-class` filters by class, `--limit` caps the count.
+- It prints one line:
+  `exported N runs (imitate I, negative G, unlabelled U); refused R; skipped S -> <out>`
+  and exits 0. A refused run is not an error.
+
+### Record
+
+| field | source |
+| --- | --- |
+| `schema` | `"mini-ork.episodes/v1"` |
+| `run_id`, `recipe`, `task_class`, `status`, `verdict` | `task_runs` row |
+| `created_at`, `ended_at` | ISO-8601 UTC from the row's epoch seconds, or `null` |
+| `goal` | `run_profile.json` `user_goal`, else the first 2000 chars of `kickoff.md` |
+| `success_criteria` | `run_profile.json` `success_criteria` (may be empty) |
+| `target_repo` | basename of `run_profile.json` `roots.target`, or `null` |
+| `run_verdict` | `{"verdict", "levels", "levels_ok"}` via the publish bundle's verdict reader |
+| `evidence` | `reward_audit.classify_run` — `backed` / `contradicted` / `unmeasured` |
+| `verifiers` | `[{"name", "verdict", "confidence"}]`, excluding pre-vacuous passes |
+| `cost_usd`, `input_tokens`, `output_tokens` | sums over `llm_calls` for the run |
+| `nodes` | one per `execution_traces` row, in `rowid` order (see below) |
+| `diff` | `framework-edit.diff`, else `review-diff.patch`, else `""` |
+| `label` | `{"imitate", "negative", "reason"}` |
+
+Each node carries `node_id` / `node_type` (from the trace's
+`verifier_output` JSON), `lane` (`agent_version_id`), `status`, `reward_g`,
+`reward_source`, `process_reward`, and `transcript`.
+
+A transcript is a list of `{"role", "blocks"}` messages in the publish bundle's
+normalised shape (`text`, `tool_use`, `tool_result`; `thinking` dropped). The
+node's full Claude Code session is preferred — `.sessions/<node_id>.session`
+names a file under `sessions/` — because its first user message is the run
+prompt. Otherwise the exporter reads `agent-<node_id>.live.jsonl` (or
+`.stream.jsonl`), and otherwise the transcript is `[]`.
+
+### Label
+
+- `imitate` is true only when **all three** hold: `evidence == "backed"`, the
+  engine verdict is a pass (`pass`), and `levels_ok is True`.
+- `negative` is true when `evidence == "contradicted"` or the engine verdict is
+  a fail.
+- Otherwise both are false and `reason` names the missing input (missing
+  evidence, a non-pass verdict, or a level vector that did not hold).
+
+### Caps and redaction
+
+Caps clip, never drop. The **effective per-message clip is 4 000 chars**: the
+shared publish normaliser (`bundle._normalise_message`) clips every `text` /
+`tool_result` body to 4 000 chars with `…` before the exporter sees it, so an
+exported transcript never carries a longer body. The exporter's own 20 000-char
+backstop (marked `"\n[clipped]"`) still exists for a body the normaliser passed
+through whole, but in practice it does not fire on today's normalised
+transcripts. The remaining caps are enforced by the exporter: 4 MB of
+transcript per node, 12 MB per record, and 200 000 chars of diff.
+
+Every record is redacted with the same rules as `mini-ork publish`
+(`mini_ork.publish.redact.redact_value`), then re-scanned with
+`scan_for_secrets_obj`. If any rule still matches, the run is **not written**:
+it is listed in `manifest.refused` with the surviving rule names. This is
+fail-closed in every tier.
+
+### Manifest
+
+Written next to the JSONL as `<out>.manifest.json`:
+
+```json
+{
+  "schema": "mini-ork.episodes/v1",
+  "created_at": "...",
+  "out": "...",
+  "sha256": "<sha256 of the JSONL bytes>",
+  "runs_considered": 6,
+  "exported": 5,
+  "label_counts": {"imitate": 1, "negative": 2, "unlabelled": 2},
+  "refused": [{"run_id": "...", "rules": ["github_token"]}],
+  "skipped": [{"run_id": "...", "reason": "..."}]
+}
+```
+
+A run with no run dir or no `task_runs` row is listed under `skipped` with a
+reason; it never aborts the export. The manifest itself is passed through
+`redact_value` before it is written, so `out` and a skip reason never carry a
+`/Users/<name>/` or `/Volumes/<name>/` prefix.
+
 ## Safety
 
 TraceOtter redacts obvious token/API-key patterns, but this is not enough for
