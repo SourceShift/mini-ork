@@ -74,6 +74,23 @@ def test_home_and_volume_paths_keep_the_tail():
     assert "ps/x.py" in cleaned
 
 
+def test_a_bare_home_dir_loses_the_username():
+    """A JSON-escaped env dump carries ``"HOME": "/Users/admin"`` — no slash."""
+    cleaned = redact_text('"HOME": "/Users/admin"')
+    assert "/Users/admin" not in cleaned
+    assert "admin" not in cleaned
+
+
+def test_a_bare_volume_dir_loses_the_disk_name():
+    cleaned = redact_text("cd /Volumes/docker-ssd && ls")
+    assert "/Volumes/docker-ssd" not in cleaned
+    assert "docker-ssd" not in cleaned
+
+
+def test_a_home_subpath_still_becomes_tilde_slash():
+    assert redact_text("/Users/alice/src/app.py") == "~/src/app.py"
+
+
 def test_decorator_is_not_an_email_but_a_real_address_is():
     text = "@pytest.fixture and amir@example.com"
     cleaned = redact_text(text)

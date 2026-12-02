@@ -161,9 +161,28 @@ REDACTION_RULES: list[tuple[str, re.Pattern[str], str]] = [
 # Absolute home / volume paths leak the operator's username and disk layout
 # and nothing about the run. Rewritten as ``~/`` / ``<volume>/`` rather than
 # deleted, so a file path in an error message stays legible.
+#
+# The subpath rules keep the tail (``/Users/alice/src`` → ``~/src``). The
+# ``*_dir`` rules catch a *bare* directory — the whole path is the home or
+# volume root — which the subpath rules miss because they need a trailing
+# slash. They fire when the name is followed by a quote, a backslash, a
+# space, one of ``,;:)]}`` or the end of the string. The terminator is a
+# lookahead, so the rewrite consumes only ``/Users/<name>`` / ``/Volumes/<name>``
+# and a following ``/`` still joins as ``~/`` / ``<volume>/``. The name can
+# never contain a backslash, so a JSON-escaped boundary is not swallowed.
 _PATH_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("home_path", re.compile(r"/(?:Users|home)/[^/\s\"']+/"), "~/"),
     ("volume_path", re.compile(r"/Volumes/[^/\s\"']+/"), "<volume>/"),
+    (
+        "home_dir",
+        re.compile(r"/(?:Users|home)/[^/\\\s\"']+(?=[/\"'\\\s,;:)\]}]|$)"),
+        "~",
+    ),
+    (
+        "volume_dir",
+        re.compile(r"/Volumes/[^/\\\s\"']+(?=[/\"'\\\s,;:)\]}]|$)"),
+        "<volume>",
+    ),
     ("win_home_path", re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s\"']+\\+"), "~/"),
 ]
 

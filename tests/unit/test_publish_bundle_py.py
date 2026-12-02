@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from mini_ork.publish import SCHEMA, collect_bundle, discover_run_dir
-from mini_ork.publish.bundle import _dag
+from mini_ork.publish.bundle import MAX_MESSAGE_CHARS, _dag, _normalise_message
 from mini_ork.publish.client import PublishError, _record_from_response
 from mini_ork.publish.redact import scan_for_secrets_obj
 
@@ -455,6 +455,15 @@ def test_publish_record_without_a_slug_raises_and_keeps_the_body():
     with pytest.raises(PublishError) as err:
         _record_from_response({"data": {}})
     assert err.value.body == {"data": {}}
+
+
+def test_normalise_message_clips_at_max_chars():
+    """The default stays the share-page cap; a caller can raise it."""
+    inner = {"type": "user", "message": {"content": "X" * 10_000}}
+    default = _normalise_message(inner)
+    assert len(default["blocks"][0]["text"]) == MAX_MESSAGE_CHARS
+    lifted = _normalise_message(inner, max_chars=20_000)
+    assert lifted["blocks"][0]["text"] == "X" * 10_000
 
 
 def test_transcript_budget_counts_utf8_bytes(run_dir: Path):

@@ -282,6 +282,36 @@ def test_target_repo_is_a_basename(home, tmp_path):
     assert _by_id(_records(out), "run-a")["target_repo"] == TARGET_NAME
 
 
+def test_a_long_first_user_message_is_exported_in_full(home, tmp_path):
+    """The exporter's 20 000 cap must reach the normaliser, not bundle's 4 000."""
+    body = "P" * 12_000
+    _write_lines(
+        home["runs"] / "run-a" / "sessions" / "sess-a.jsonl", [_row("user", body)]
+    )
+    out = tmp_path / "long.jsonl"
+    _export(home, out)
+    record = _by_id(_records(out), "run-a")
+    transcript = record["nodes"][0]["transcript"]
+    assert transcript[0]["role"] == "user"
+    assert transcript[0]["blocks"][0]["text"] == body
+
+
+def test_target_repo_names_the_repo_not_the_worktree_slug(home, tmp_path):
+    _write_json(home["runs"] / "run-a" / "run_profile.json", {
+        "recipe": "framework-edit",
+        "task_class": "framework-edit",
+        "user_goal": "Ship the exporter",
+        "success_criteria": ["it exports"],
+        "roots": {
+            "home": "/Volumes/docker-ssd/ps/mini-ork/.mini-ork",
+            "target": "/Volumes/docker-ssd/ps/mini-ork-worktrees/ti-m1b1-export-quality",
+        },
+    })
+    out = tmp_path / "worktree.jsonl"
+    _export(home, out)
+    assert _by_id(_records(out), "run-a")["target_repo"] == "mini-ork"
+
+
 def test_manifest_sha256_matches_the_jsonl(home, tmp_path):
     out = tmp_path / "manifest.jsonl"
     manifest = _export(home, out)

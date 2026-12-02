@@ -38,10 +38,11 @@ SCHEMA = "mini-ork.episodes/v1"
 
 # Caps are clipping boundaries, never drop decisions: a too-long value is
 # truncated with a marked suffix so a consumer can see it was shortened.
-# The shared normaliser (``bundle._normalise_message``) already clips every
-# text/tool_result body to ``bundle.MAX_MESSAGE_CHARS`` (4 000) with ``…``
-# before the exporter sees it, so on today's transcripts this 20 000-char
-# backstop never fires — see docs/TRACEOTTER.md "Caps and redaction".
+# The shared normaliser (``bundle._normalise_message``) defaults to
+# ``bundle.MAX_MESSAGE_CHARS`` (4 000), the share-page excerpt size. A
+# training input is the whole recipe prompt, so the exporter passes its own
+# higher ``MAX_MESSAGE_CHARS`` (20 000) through ``max_chars`` instead — see
+# docs/TRACEOTTER.md "Caps and redaction".
 MAX_MESSAGE_CHARS = 20_000
 MAX_NODE_BYTES = 4 * 1024 * 1024
 MAX_RECORD_BYTES = 12 * 1024 * 1024
@@ -151,7 +152,7 @@ def _session_transcript(run_dir: Path, node_id: str) -> list[dict[str, Any]] | N
                 row = json.loads(line)
             except ValueError:
                 continue
-            message = _normalise_message(row)
+            message = _normalise_message(row, max_chars=MAX_MESSAGE_CHARS)
             if message is None:
                 continue
             message = _cap_message(message)
@@ -182,7 +183,9 @@ def _node_transcript(run_dir: Path, node_id: str) -> list[dict[str, Any]]:
             path = run_dir / f"agent-{node_id}.{kind}.jsonl"
             if not path.is_file():
                 continue
-            messages, _, _ = _read_transcript(path, MAX_NODE_BYTES)
+            messages, _, _ = _read_transcript(
+                path, MAX_NODE_BYTES, max_chars=MAX_MESSAGE_CHARS
+            )
             capped: list[dict[str, Any]] = []
             for message in messages:
                 kept = _cap_message(message)
@@ -317,11 +320,28 @@ def _success_criteria(profile: dict[str, Any]) -> list[Any]:
 
 
 def _target_repo(profile: dict[str, Any]) -> str | None:
+    """The repository name, never a full path.
+
+    A self-edit run targets a worktree
+    (``…/mini-ork-worktrees/<slug>``), so its basename is the slug, not the
+    repo. Under that layout the real name is the directory that contains
+    ``roots.home`` (``…/mini-ork/.mini-ork`` → ``mini-ork``). Every other
+    layout falls back to the basename of ``roots.target``.
+    """
     roots = profile.get("roots")
     target = roots.get("target") if isinstance(roots, dict) else None
     if not isinstance(target, str) or not target.strip():
         return None
-    return os.path.basename(target.rstrip("/")) or None
+    target_path = target.rstrip("/")
+    if os.path.basename(os.path.dirname(target_path)).endswith("-worktrees"):
+        home = roots.get("home")
+        if isinstance(home, str) and home.strip():
+            home_path = home.rstrip("/")
+            if os.path.basename(home_path) == ".mini-ork":
+                repo = os.path.basename(os.path.dirname(home_path))
+                if repo:
+                    return repo
+    return os.path.basename(target_path) or None
 
 
 def _diff(run_dir: Path) -> str:

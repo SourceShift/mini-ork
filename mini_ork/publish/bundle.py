@@ -140,8 +140,15 @@ def _content_text(content: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _normalise_message(inner: Any) -> dict[str, Any] | None:
-    """One SDK/ACP message → the compact shape the share page renders."""
+def _normalise_message(
+    inner: Any, *, max_chars: int = MAX_MESSAGE_CHARS
+) -> dict[str, Any] | None:
+    """One SDK/ACP message → the compact shape the share page renders.
+
+    *max_chars* clips every text and tool_result body. It defaults to the
+    share-page cap, so a caller that does not pass one is unchanged; the
+    episode exporter raises it to keep a whole recipe prompt.
+    """
     if not isinstance(inner, dict):
         return None
     kind = inner.get("type")
@@ -163,14 +170,14 @@ def _normalise_message(inner: Any) -> dict[str, Any] | None:
         body = message.get("content", inner.get("content"))
         blocks: list[dict[str, Any]] = []
         if isinstance(body, str):
-            blocks.append({"type": "text", "text": _clip(body, MAX_MESSAGE_CHARS)})
+            blocks.append({"type": "text", "text": _clip(body, max_chars)})
         elif isinstance(body, list):
             for block in body:
                 if not isinstance(block, dict):
                     continue
                 btype = block.get("type")
                 if btype == "text":
-                    value = _clip(str(block.get("text") or ""), MAX_MESSAGE_CHARS)
+                    value = _clip(str(block.get("text") or ""), max_chars)
                     if value:
                         blocks.append({"type": "text", "text": value})
                 elif btype == "thinking":
@@ -182,7 +189,7 @@ def _normalise_message(inner: Any) -> dict[str, Any] | None:
                         "input": block.get("input"),
                     })
                 elif btype == "tool_result":
-                    text = _clip(_content_text(block.get("content")), MAX_MESSAGE_CHARS)
+                    text = _clip(_content_text(block.get("content")), max_chars)
                     blocks.append({
                         "type": "tool_result",
                         "tool_use_id": block.get("tool_use_id"),
@@ -209,8 +216,14 @@ def _normalise_message(inner: Any) -> dict[str, Any] | None:
     return None
 
 
-def _read_transcript(path: Path, budget: int) -> tuple[list[dict[str, Any]], int, bool]:
-    """Parse one ``agent-*.live.jsonl``; stop at *budget* bytes."""
+def _read_transcript(
+    path: Path, budget: int, *, max_chars: int = MAX_MESSAGE_CHARS
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Parse one ``agent-*.live.jsonl``; stop at *budget* bytes.
+
+    *max_chars* is forwarded to :func:`_normalise_message`; it defaults to the
+    share-page cap so existing callers are unchanged.
+    """
     messages: list[dict[str, Any]] = []
     used = 0
     truncated = False
@@ -233,7 +246,7 @@ def _read_transcript(path: Path, budget: int) -> tuple[list[dict[str, Any]], int
                     inner = json.loads(row["line"])
                 except ValueError:
                     continue
-            message = _normalise_message(inner)
+            message = _normalise_message(inner, max_chars=max_chars)
             if message is None:
                 continue
             # The caps are bytes, so measure the UTF-8 encoding: counting
