@@ -349,3 +349,13 @@ onward each stands alone.
 Decisions taken as recommended in §6: repo root is the plugin root; control is a separately
 named opt-in server everywhere (Claude/Codex/Gemini via `hosts setup --control`, OpenCode via
 `MINI_ORK_OPENCODE_CONTROL=1`); manifest versions are pinned to `mini_ork/version.py` by test.
+
+Live install smoke on the author's machine, from a local checkout
+(`mini-ork hosts setup --source ~/ps/mini-ork --yes`):
+
+| Host | Result |
+|---|---|
+| Claude Code | installed and enabled; `claude plugin details` lists 2 skills, 3 hook events, the `mini-ork` MCP server (plus the checkout's dev `.mcp.json` servers — the local-source caveat in `docs/operator/host-plugins.md`) |
+| Gemini CLI | linked and enabled (`gemini extensions list` shows `mini-ork`) once `--consent` is passed |
+| Codex | marketplace added and listed; `codex plugin add mini-ork@sourceshift` hangs with no output (also with `--json`, no TTY, `RUST_LOG=debug`, logged in). Cause not found in this session; the command is Codex's documented one. Open. |
+
