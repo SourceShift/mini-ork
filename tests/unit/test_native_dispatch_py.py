@@ -40,7 +40,7 @@ def test_all_former_exec_subs_registered_natively():
         "instruments",
         "graph-patch",
         "oversight", "metric-anchor", "active-eval", "certify", "node-agent",
-        "nodes", "mcp", "vault", "mcp-context", "zed", "specs", "automations", "board",
+        "nodes", "mcp", "vault", "mcp-context", "zed", "hosts", "specs", "automations", "board",
         "triage",
         "repair",
         "features",
