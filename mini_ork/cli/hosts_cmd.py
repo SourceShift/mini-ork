@@ -406,8 +406,11 @@ def run(argv: Sequence[str], hooks: Hooks | None = None) -> tuple[list[HostResul
         else:
             steps = plan_status(host)
         result = run_host(host, steps, hooks, dry_run=dry_run, verb=args.verb)
-        if host == "claude" and args.verb == "setup" and result.status == "ok":
-            warning = local_source_warning(args.source)
+        if args.verb == "setup" and result.status == "ok":
+            warning = local_source_warning(args.source) if host == "claude" else ""
+            if host == "codex" and args.source and _is_local_source(args.source):
+                warning = ("note: codex plugin add has hung against a local-path marketplace; if it blocks, "
+                           "install Codex from the GitHub source (omit --source)")
             if warning:
                 result.detail += "\n" + warning
         results.append(result)

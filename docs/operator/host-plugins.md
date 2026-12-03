@@ -75,6 +75,10 @@ tokens) into the plugin — `hosts setup` says so when it sees the file; and the
 hosts prompt before installing, so pass `-y` (claude `-y`, gemini `--consent`)
 when nothing is attached to a terminal, which `hosts setup --yes` does.
 
+Codex: installing from a **local-path** marketplace hung in testing (`codex plugin add`
+printed nothing and never returned); from the GitHub source it installs in seconds.
+`hosts setup` notes this when given a local `--source`.
+
 `mini-ork onboard` offers the same as the `claude`, `codex` and `gemini`
 components, on when the CLI is present and selectable with
 `--with claude,codex,gemini` or `--no-claude` / `--no-codex` / `--no-gemini`.

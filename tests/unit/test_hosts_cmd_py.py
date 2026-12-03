@@ -272,3 +272,12 @@ def test_failure_exits_one(capsys):
 def test_every_host_has_a_default_source_and_an_install_hint(host):
     assert hosts_cmd.DEFAULT_SOURCE[host]
     assert hosts_cmd._INSTALL_HINT[host]
+
+
+def test_local_source_warns_codex_about_the_hang(tmp_path):
+    hooks, _, _ = _hooks(present=("codex",))
+    results, _ = hosts_cmd.run(["setup", "--source", str(tmp_path)], hooks)
+    assert "GitHub source" in results[0].detail
+    hooks, _, _ = _hooks(present=("codex",))
+    results, _ = hosts_cmd.run(["setup"], hooks)
+    assert "GitHub source" not in results[0].detail

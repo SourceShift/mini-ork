@@ -357,5 +357,5 @@ Live install smoke on the author's machine, from a local checkout
 |---|---|
 | Claude Code | installed and enabled; `claude plugin details` lists 2 skills, 3 hook events, the `mini-ork` MCP server (plus the checkout's dev `.mcp.json` servers — the local-source caveat in `docs/operator/host-plugins.md`) |
 | Gemini CLI | linked and enabled (`gemini extensions list` shows `mini-ork`) once `--consent` is passed |
-| Codex | marketplace added and listed; `codex plugin add mini-ork@sourceshift` hangs with no output (also with `--json`, no TTY, `RUST_LOG=debug`, logged in). Cause not found in this session; the command is Codex's documented one. Open. |
+| Codex | from the **GitHub** marketplace source: installed and enabled (`codex plugin list` → `mini-ork@sourceshift installed, enabled 0.12.0`). From a **local-folder** marketplace source `codex plugin add` hung with no output (also with `--json`, no TTY, `RUST_LOG=debug`, logged in) — `hosts setup` says so when given a local `--source`; install Codex from GitHub. |
 
