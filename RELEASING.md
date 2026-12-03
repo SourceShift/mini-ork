@@ -38,9 +38,13 @@ the redesign trajectory. Each breaking change is called out in CHANGELOG.
    ### Added / Changed / Fixed / Removed / Deprecated / Security
    - one-line item
    ```
-3. **Update version surfaces**: `pyproject.toml`, the regex-readable version
-   literal in `bin/mini-ork`, and `mini-ork version`. Keep the CLI contract
-   tests aligned with the package metadata.
+3. **Update version surfaces**: `mini_ork/version.py` (the single source;
+   `pyproject.toml` and `mini-ork version` read it) and the four host-plugin
+   manifests — `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`,
+   `.cursor-plugin/plugin.json`, `gemini-extension.json` —
+   `tests/unit/test_host_plugin_manifests_py.py` refuses a mismatch. The
+   `extensions/node` and `extensions/opencode` packages carry the same
+   version in their `package.json`.
 4. **Verify the release commit**:
    ```bash
    make lint
@@ -57,10 +61,24 @@ the redesign trajectory. Each breaking change is called out in CHANGELOG.
    ```bash
    git push origin vX.Y.Z
    ```
-8. **GitHub release**: the tag workflow runs blocking Ruff and unit pytest,
-   builds the Python and UI artifacts, then publishes the GitHub release with
-   generated notes (see `.github/workflows/release.yml`). Confirm the workflow
-   and release assets before announcing it.
+8. **GitHub release**: the tag workflow runs the full CI matrix, builds the
+   sdist + wheel, verifies they carry the tag's version and package data,
+   then publishes the GitHub release with generated notes
+   (`.github/workflows/release.yml`). Confirm the workflow and release assets
+   before announcing it.
+9. **PyPI** (`publish-pypi` job): trusted publishing, no token. It runs only
+   when the repository variable `PYPI_PUBLISH` is `true`; see
+   `docs/operator/pypi-publish.md` for the one-time pending-publisher setup
+   and `gh variable set PYPI_PUBLISH --body true --repo SourceShift/mini-ork`.
+10. **Server image** (`image` job): `ghcr.io/sourceshift/mini-ork:<version>`,
+    `:<major.minor>` and `:latest`, built from `docker/server/Dockerfile` with
+    the workflow token. `docs/operator/deploy.md` names the image.
+11. **Host plugins**: Claude Code tracks the marketplace; Codex and Gemini CLI
+    users pin the tag (`--ref vX.Y.Z`). Nothing to publish; the tag is the
+    release (`docs/operator/host-plugins.md`).
+12. **npm** (`extensions/node`, `extensions/opencode`): `npm publish --access
+    public` from each directory by a maintainer logged in to npm; the
+    packages are not published by the workflow.
 
 ## Backward-compatibility commitments
 

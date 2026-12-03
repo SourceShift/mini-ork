@@ -12,9 +12,24 @@ mini-ork is usable two ways, and they compose:
 ## Install
 
 ```bash
-pip install -e '.[full]'   # from a checkout; installs the CLI + runtime too
+pip install mini-ork                 # primitives + typed objects, from PyPI
+pip install -e '.[full]'             # from a checkout; adds the CLI + runner
 python3 -c "import mini_ork; print(sorted(dir(mini_ork)))"
 ```
+
+The PyPI wheel carries **code only**: the primitive modules, the typed spec
+objects, the extension registries, and the `mini-ork-python` smoke entry point.
+`recipes/`, `schemas/`, `config/` and `bin/mini-ork` are checkout-only, so the
+orchestrator layer needs a checkout:
+
+```python
+from mini_ork import MiniOrk
+client = MiniOrk(root="~/src/mini-ork")   # or set MINI_ORK_ROOT
+```
+
+The first call that shells out (`run`, `classify`, `spawn`) raises
+`MiniOrkError` naming both options when the launcher is missing, rather than
+failing with a bare `FileNotFoundError` from deep inside a subprocess call.
 
 ## Primitives
 

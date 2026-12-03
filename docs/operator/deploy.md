@@ -20,6 +20,11 @@ docker compose -f deploy/compose/docker-compose.yml up -d --build
 curl http://127.0.0.1:7090/health
 ```
 
+A pre-built image is published on every tagged release as
+`ghcr.io/sourceshift/mini-ork:<version>` (also `:<major.minor>` and `:latest`),
+built from the same `docker/server/Dockerfile` by `.github/workflows/release.yml`.
+Point `image:` at it to skip the local build.
+
 The published port is `127.0.0.1:7090:7090` — bound to **loopback only**, so
 nothing off-host can reach the API. The server boots itself: on first start the
 entrypoint runs `mini-ork init` when `state.db` is missing, then `exec`s
