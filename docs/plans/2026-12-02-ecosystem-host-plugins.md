@@ -1,5 +1,10 @@
 # mini-ork as a plugin of every harness — integration surfaces, gaps, build order
 
+> **Status 2026-12-03: shipped as v0.12.0.** §1–§6 are the pre-release analysis
+> and are kept as written; where the build diverged from a sketch below, §8
+> (what landed) is authoritative. The §1 table's right-hand columns describe
+> the tree at `c444f340`, before the release.
+>
 > Research note, 2026-12-02. Every "exists" claim below names the file that
 > implements it; every host-format claim was checked against that host's own
 > source or reference docs on this date (Context7: `/openai/codex`,
@@ -73,7 +78,8 @@ as a fallback manifest.
 | Agent skill | `skills/mini-ork/SKILL.md` (safe-usage contract), `skills/wizard/SKILL.md` | `skills/` | yes | **not discoverable**: `skill_source_dirs` reads `<root>/.agents/skills`, and `.agents/skills/` holds no mini-ork skill |
 | Team deploy | Compose (simple), Compose + Caddy + OpenBao or Helm (secure) | `deploy/`, `docs/operator/deploy.md` | yes | no published image named in the docs |
 
-Reading the two right-hand columns: the engine is done; the **distribution is
+Reading the two right-hand columns (as of `c444f340`; every row below was closed
+by v0.12.0 except PyPI and the VS Code Marketplace, see §8): the engine is done; the **distribution is
 not**. Five surfaces are built and unpublished (PyPI, VS Code Marketplace, a
 public pack index, Action release pin, container image), and the two agent-side
 surfaces (hooks, skill) exist but are not wired into any host's native plugin
@@ -160,26 +166,27 @@ resolves to the checkout.
 ```
 mini-ork/
   .claude-plugin/
-    plugin.json          name, version (read from mini_ork/version.py at release),
-                         skills: ["./.agents/skills"], hooks: "./hooks/hooks.json",
-                         mcpServers: { "mini-ork": {command: "mini-ork", args: ["mcp-context"]},
-                                       "mini-ork-control": {…, args: ["mcp-context","--control"]},
-                                       "mini-ork-steering": {command: "mini-ork-mcp-steering"} }
+    plugin.json          name, version (equal to mini_ork/version.py, pinned by test),
+                         skills: ["./skills"], hooks: "./hooks/agent-hooks.json",
+                         mcpServers: "./mcp.json"  — ONE read-only server, `mini-ork mcp-context`.
+                         Run control is deliberately absent from every manifest (see §3 rule 5);
+                         `mini-ork hosts setup --control` adds `mini-ork-control` per host.
     marketplace.json     {name: "mini-ork", owner, plugins: [{name: "mini-ork", source: "./"}]}
   .codex-plugin/
     plugin.json          same content in Codex's shape (skills/mcpServers/hooks as paths);
                          optional — Codex falls back to .claude-plugin/plugin.json
   .agents/
     plugins/marketplace.json   Codex marketplace: {plugins: [{name: "mini-ork", source: {source: "local", path: "."}}]}
-    skills/mini-ork/           the SKILL.md moves here (see 4.2)
-  gemini-extension.json        name: "mini-ork", mcpServers with ${extensionPath}, contextFileName: "AGENTS.md"
+    skills/mini-ork -> ../../skills/mini-ork   symlinks, so the engine's skill root sees the shipped skills (see 4.2)
+    skills/wizard   -> ../../skills/wizard
+  gemini-extension.json        name: "mini-ork", the same single server, contextFileName: "GEMINI.md"
   hooks/
-    hooks.json                 wraps the four scripts: PreToolUse(Edit|Write) scope-enforce,
+    agent-hooks.json           wraps the four scripts: PreToolUse(Edit|Write) scope-enforce,
                                PreToolUse(Task) subagent-spawn, SubagentStop, UserPromptSubmit prefetch
     *.sh                       unchanged
 ```
 
-Two things to settle while writing `hooks.json`:
+Two things to settle while writing `agent-hooks.json`:
 
 - The hooks read `MINI_ORK_RUN_DIR` / `MINI_ORK_DISPATCH_ID` and are no-ops
   when a session was not launched by a mini-ork worker. Keep that behaviour:
@@ -203,14 +210,16 @@ gemini extensions install https://github.com/SourceShift/mini-ork --ref v0.12.0
 `<run>/config/skills`, `<home>/config/skills` and `<root>/.agents/skills` —
 the last one "so a skill written once serves both the editor and every node",
 and it is also Codex's repo-scoped skill root. `skills/mini-ork/SKILL.md` is in
-none of them. Move it to `.agents/skills/mini-ork/` (keep `skills/` as a
-symlink or delete it) and the skill reaches Codex sessions, Zed, every lane,
-and the plugin manifest in 4.1 with no further work. Today a Codex session in
+none of them. Link it from `.agents/skills/mini-ork` (a symlink into `skills/`,
+which every host scans by default and which the skills pack copies) and the
+skill reaches Codex sessions, Zed, every lane, and the plugin manifest in 4.1
+with no further work. Today a Codex session in
 a repo that vendors mini-ork has never seen the safe-usage contract.
 
 ### 4.3 `mini-ork onboard --with claude,codex,cursor,gemini,vscode`
 
-`onboard.py:43` has `COMPONENTS = ("contextnest", "zed")`. Each new component
+`onboard.py:43` had `COMPONENTS = ("contextnest", "zed")` (shipped: `claude`, `codex`,
+`gemini`; `cursor` and `vscode` were not built — no CLI to drive). Each new component
 is a writer command in the `zed_cmd.py` mould: resolve the launcher's absolute
 path, back up the target file, refuse an unparseable one, `--dry-run`,
 `status`, `uninstall`. Targets:
@@ -230,9 +239,9 @@ component does today.
 
 | Channel | Step | Why it unblocks the rest |
 |---|---|---|
-| PyPI | `python -m build && twine upload` under the name `mini-ork` (free: the index answers 404 today); add a `uv tool install mini-ork` line to the README | the open-core ADR's exact-pin rule; `pip install mini-ork` in every host's plugin that needs the binary; the GitHub Action can stop `pip install`-ing its own checkout |
+| PyPI | trusted publishing from `release.yml` under the name `mini-ork` (free: the index answered 404). Note: the wheel's console script is `mini-ork-python` (the SDK facade); the `mini-ork` launcher, recipes and config come from a checkout via `install.sh`, so the host plugins require the launcher on PATH, not the wheel | the open-core ADR's exact-pin rule for the private layer; the SDK for Python consumers |
 | VS Code Marketplace | `vsce publish` as `sourceshift` (the publisher id is already in `package.json`) | the extension is the only GUI for people who will not open a terminal |
-| GitHub Action | tag-pinned `uses: SourceShift/mini-ork@v0.11.0` in `docs/operator/github-action.md`; optional Marketplace listing from `action.yml` branding | CI users copy the snippet; a floating `@main` is a supply-chain hole |
+| GitHub Action | already tag-pinned in `docs/operator/github-action.md` (bumped to `@v0.12.0` at release); optional Marketplace listing from `action.yml` branding, which needs the Developer Agreement accepted by a person | CI users copy the snippet; a floating `@main` would be a supply-chain hole |
 | Pack index | host `https://miniork.dev/packs/index.yaml` (the `packs:` map `plugin_index.py` already fetches, HTTPS, 1 MiB cap, sha256-pinned) and ship it as the default in `config/plugins.example.yaml` | third-party recipes become `mini-ork plugin install <name>`; this is the supply side of the ecosystem |
 | Container image | push the `deploy/` image to GHCR and name it in `docs/operator/deploy.md` | team installs, A2A hosts, the Node client in 4.6 |
 
@@ -294,13 +303,15 @@ env knobs).
 
 ## 5. Build order — one kickoff each, cheapest first
 
+*(As planned on 2026-12-02; §8 records what each line became.)*
+
 Each line is sized for one `mini-ork run framework-edit <kickoff>` (one
 deliverable per kickoff; an oversized kickoff produces a hollow plan).
 
 | # | Kickoff | Code? | Unlocks |
 |---|---|---|---|
 | P0 | Publish: PyPI `mini-ork`, `vsce publish`, Action tag pin in docs, GHCR image, `uv tool install` in README | no | every later phase; the open-core pin rule |
-| P1 | Move `skills/mini-ork` → `.agents/skills/mini-ork`; add `hooks/hooks.json` wrapping the four scripts | 2 files | Codex + Zed + lanes see the skill; hooks become manifest-installable |
+| P1 | Link `skills/mini-ork` and `skills/wizard` from `.agents/skills/`; add `hooks/agent-hooks.json` wrapping the four scripts | 2 symlinks + 1 file | Codex + Zed + lanes see the skill; hooks become manifest-installable |
 | P2 | `.claude-plugin/{plugin,marketplace}.json`, `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, `gemini-extension.json`; a test that every manifest path exists | manifests + 1 test | Claude Code, Codex, Gemini CLI install in one line |
 | P3 | `onboard --with claude,codex,gemini` writer commands (Zed pattern: backup, dry-run, status, uninstall) | ~3 small modules | `mini-ork onboard` wires every harness on the machine |
 | P4 | Public pack index at miniork.dev + default entry in `plugins.example.yaml`; publish the first two packs from the engine's own recipes | config + hosting | the supply side |
@@ -338,7 +349,7 @@ onward each stands alone.
 
 | # | Kickoff | Landed as |
 |---|---|---|
-| P0 | Publish | `release.yml` publishes the wheel to PyPI by trusted publishing (gated on the `PYPI_PUBLISH` variable until the pending publisher exists on pypi.org) and the server image to GHCR; the Action is already pinned to a tag in `docs/operator/github-action.md`. **Still a person's step:** the pending publisher on pypi.org, the Azure DevOps PAT for `vsce publish`, `npm login` for the two packages. |
+| P0 | Publish | `release.yml` gained a trusted-publishing PyPI job (skipped until the repository variable `PYPI_PUBLISH` is `true`, i.e. until the pending publisher exists on pypi.org) and a GHCR image job; the Action was already pinned to a tag in `docs/operator/github-action.md`. **Still a person's step:** the pending publisher on pypi.org, the org's public-packages policy for GHCR, the Azure DevOps PAT for `vsce publish`, `npm login` for the two packages. See the release table below. |
 | P1 | Skill + hooks | `.agents/skills/{mini-ork,wizard}` symlinks (the skill stays canonical in `skills/`, which every host scans by default); `hooks/agent-hooks.json`; three hook scripts made executable |
 | P2 | Manifests | `.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`, `.agents/plugins/marketplace.json`, `gemini-extension.json` + `GEMINI.md`, `mcp.json`; `tests/unit/test_host_plugin_manifests_py.py`; `claude plugin validate .` and `gemini extensions validate .` pass |
 | P3 | onboard | `mini-ork hosts setup\|status\|uninstall` runs each host's own CLI (idempotent, `--dry-run`, `--control` opt-in); `onboard --with claude,codex,gemini` |
@@ -358,4 +369,20 @@ Live install smoke on the author's machine, from a local checkout
 | Claude Code | installed and enabled; `claude plugin details` lists 2 skills, 3 hook events, the `mini-ork` MCP server (plus the checkout's dev `.mcp.json` servers — the local-source caveat in `docs/operator/host-plugins.md`) |
 | Gemini CLI | linked and enabled (`gemini extensions list` shows `mini-ork`) once `--consent` is passed |
 | Codex | from the **GitHub** marketplace source: installed and enabled (`codex plugin list` → `mini-ork@sourceshift installed, enabled 0.12.0`). From a **local-folder** marketplace source `codex plugin add` hung with no output (also with `--json`, no TTY, `RUST_LOG=debug`, logged in) — `hosts setup` says so when given a local `--source`; install Codex from GitHub. |
+
+### Release — v0.12.0, 2026-12-03
+
+Tag `v0.12.0` → `517ec30d` (PR #240 squash-merged by the maintainer). Release run
+47090427998: every CI job green; `mini_ork-0.12.0-py3-none-any.whl` (4.3 MB, 698
+files, carries `acp_orchestrator/prompt.md` and `gates/probes/`) and the sdist are
+attached to https://github.com/SourceShift/mini-ork/releases/tag/v0.12.0.
+
+| Channel | State |
+|---|---|
+| GitHub release | published |
+| GHCR `ghcr.io/sourceshift/mini-ork:0.12.0` / `:0.12` / `:latest` | pushed, **private**: the SourceShift org disallows public packages (Settings → Packages → Package creation → Public), and the package's "Public" radio is disabled until that is enabled. Flip the org setting, then the package visibility. |
+| PyPI | job skipped by design: no pending publisher yet; `PYPI_PUBLISH` unset |
+| npm (`@mini-ork/client`, `opencode-mini-ork`) | built and tested, not published: no npm session on the release machine |
+| VS Code Marketplace | not published: no Azure DevOps PAT |
+| Claude Code / Codex / Gemini CLI | install from GitHub verified on the maintainer's machine at 0.12.0 |
 
