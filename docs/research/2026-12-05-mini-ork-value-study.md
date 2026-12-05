@@ -85,3 +85,75 @@ finding:
 
 Sample sizes are small (4 repos, 2–3 seeds each), so results are reported as a case series with
 exact counts, not significance tests.
+
+## Results (2026-12-05)
+
+Raw transcripts, reports, judge verdicts and scoring files are in
+`repo-audits/value-study-20261205/`, outside this repo.
+
+### Pooled ground truth, chrome-devtools-mcp at equal compute
+
+The plain arm is the union of 3 sessions. Its tokens are 1.70M in, 437k out and 44.8M cached,
+against the panel's 1.40M, 450k and 45.6M, a ratio of 1.21×, 0.97× and 0.98×. All 68 distinct
+findings (57, plus 11 from the third seed) were judged blind against the code by Opus.
+
+| Judge's threshold | Real bugs in pool | Panel | Plain ×3 | Found by both |
+|---|---|---|---|---|
+| strict (REAL or REAL_OVERSTATED) | 45 | 28 of 40 reported (62% of the pool) | 26 of 37 reported (58%) | 9 |
+| lenient (also counts NOT_A_BUG) | 63 | 37 (59%) | 35 (56%) | 9 |
+
+**Precision** is 70% for both arms. At about 0.7× compute (two plain sessions), the panel looked
+1.6–1.75× better; that gap was compute, not orchestration. 14 of the panel's 28 real findings
+were already in the project's tracker, which its dedupe gate caught. The plain findings were not
+checked against the tracker.
+
+**Judge calibration:**
+- **Running the code:** four claims about pure logic were executed, and all four confirmed the
+  judge's reading of the code.
+- **A second judge** (Sonnet), re-scoring a 14-claim sample blind, agreed with Opus on the facts.
+  It disagreed on whether harmless or intended looseness counts as a bug (κ ≈ 0 for real vs not
+  real). Absolute precision therefore depends on the judge. The comparison between arms does not:
+  it holds under both thresholds.
+
+### Confirmed bugs (maintainer-confirmed; the panel scores 14 of 14 by construction)
+
+| Repo | Panel lenses (served model) | Plain seeds | Hits per seed | Union |
+|---|---|---|---|---|
+| chrome-devtools-mcp | GLM ×3, DeepSeek | 3 | #3605 in all 3; #3607 timer half in 2 | 2 of 3 (#3604 never; #3607's abandoned-operation half never stated) |
+| agentscope | MiniMax ×2, DeepSeek, Opus | 2 | 0, 0 (seed 2 ended before its background lenses reported) | 0 of 4 |
+| mobile-agent-testers | GLM ×2, DeepSeek, Opus | 2 | 2, 2 | 3 of 6 |
+| last30days-skill | GLM ×2, DeepSeek, MiniMax | 1 (seed 2 void twice on z.ai 429) | 0 of 1 (38 other findings) | 0 of 1 |
+
+Across the 4 repos the plain union found 5 of the 14 confirmed bugs (36%). **Several misses
+were seen and dismissed, not overlooked:**
+- agentscope A3 was rejected as "caller error", and A2's routing was marked sound;
+- on mobile, the key guard (M4), the untar (M5) and the app-id check (M3) were each "cleared";
+- chrome-devtools-mcp #3607 was rejected as "cosmetic".
+
+### Reliability
+
+| Harness | Runs that ended without a report |
+|---|---|
+| Single sessions that fan out background subagents | Fable 3 of 3; GLM 1 of 10 started (agentscope seed 2) |
+| z.ai rate limits | 3 GLM runs voided |
+| Panel runs | none, though lanes fell back across families: on chrome-devtools-mcp the "4-family" panel was served as GLM ×3 + DeepSeek |
+
+### What this does and does not show
+
+- **Detection volume and precision (H1):** at equal compute, on the one repo with pooled ground
+  truth, **a tie**. The panel and plain sessions find mostly different real bugs (9 of 45
+  shared), so the value of either is in the union, not in one arm.
+- **Confirmed-bug recall:** biased toward the panel by construction. Still, plain sessions missed
+  64% of the bugs that maintainers confirmed, often by examining and dismissing them. The panel's
+  independent lenses plus synthesis kept those. That points to the panel reducing false
+  dismissals, not finding more. The models differ on 3 of the 4 repos (agentscope had no GLM
+  lens), so this is confounded with model choice.
+- **Gates (H2):** the tracker dedupe removed 14 already-reported real bugs and 5 more candidates
+  before any filing. Filing outcomes were confounded with human review (see the session notes).
+- **Reliability:** the DAG always produced a report; single sessions with background subagents
+  sometimes did not.
+
+**Next study** (removes both remaining confounds): fresh panel runs and fresh plain runs on the
+**same model**, at the same commits and equal tokens, scored by pooled blind verification on
+every repo, not only on chrome-devtools-mcp. The confirmed-bug corpus then becomes one stratum,
+not the whole ground truth.
