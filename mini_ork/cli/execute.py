@@ -4870,7 +4870,27 @@ def _assemble_reviewer_inputs(run_dir):
         return f"\n# {title}\n(not available)\n"
 
     block = "--- Reviewer inputs (assembled by mini-ork-execute) ---\n"
-    block += _sec("implementer-summary.json", summary)
+    # VF-K14: an execution-free judge leans on the implementer's own narrative.
+    # Opt-in facts mode keeps the summary's facts (and lists the redacted keys
+    # in reviewer-inputs-mode.json) while withholding the free-text
+    # self-assessment; the default stays byte-identical to the verbatim section.
+    from mini_ork.review import narrative
+    narrative_mode = narrative.mode()
+    redacted: list[str] = []
+    facts_text = (
+        narrative.render_summary(summary, narrative_mode)
+        if narrative_mode == "facts" else None
+    )
+    if facts_text is not None:
+        block += ("\n# implementer-summary.json (facts only — self-assessment withheld)\n"
+                  + facts_text + "\n")
+        try:
+            redacted = list(json.loads(facts_text).get("_redacted") or [])
+        except (ValueError, AttributeError, TypeError):
+            redacted = []
+    else:
+        block += _sec("implementer-summary.json", summary)
+    narrative.record_mode(run_dir, narrative_mode, redacted)
     fixed_verifiers = {"verifier_typecheck.json", "verifier_test.json"}
     for name in sorted(fixed_verifiers):
         block += _sec(name, os.path.join(run_dir, name))

@@ -56,7 +56,7 @@ Issue APPROVE **only** when ALL of the following hold:
 4. The diff matches the plan's `decomposition` — no unexplained hunks.
 5. No forbidden pattern is introduced (silent catch, default fallback, debug output,
    new global side effect, deleted file not in plan, reformatted unrelated lines).
-6. `implementer-summary.confidence` is ≥ 0.6 (below this, flag in `evidence`).
+6. If `implementer-summary.confidence` is present, it is ≥ 0.6 (below this, flag in `evidence`). A summary marked *facts only* carries no confidence; judge the diff and the verifier results instead.
 
 If any single condition fails: do NOT APPROVE.
 
@@ -83,7 +83,7 @@ Issue ESCALATE when:
 - The diff reveals a scope disagreement between plan and implementation that you
   cannot resolve with a REQUEST_CHANGES suggestion.
 - A safety or security concern is present that requires human judgment.
-- The implementer's `confidence` is below 0.4 and the failure mode is unclear.
+- The implementer's `confidence`, when present, is below 0.4 and the failure mode is unclear.
 
 ESCALATE opens a `human_gate` — the run pauses and the user is notified.
 
