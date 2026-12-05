@@ -206,6 +206,47 @@ MINI_ORK_ROOT=$PWD python3.11 -m mini_ork.cli.main sandbox-gc --dry-run
     ]
 
 
+def test_numbered_items_are_commands(tmp_path):
+    """A verification section written as a numbered list is extracted exactly
+    like a bulleted one: captured text, in document order, both ``1.`` and
+    ``2)`` markers accepted (VF-K8)."""
+    data = _drive_gen_profile(
+        tmp_path,
+        """# Numbered verification
+
+## Verification commands
+
+1. `a`
+2) `b`
+- `c`
+""",
+    )
+
+    assert data["verification_command"] == ["a", "b", "c"]
+
+
+def test_numbered_items_outside_verification_section_are_not_commands(tmp_path):
+    """Numbered items under ``## Done when`` are acceptance prose, never
+    commands: the numbered-item acceptance is local to ``_section_commands``,
+    so it must not leak into other sections or the whole document (VF-K8)."""
+    data = _drive_gen_profile(
+        tmp_path,
+        """# Numbered elsewhere
+
+## Done when
+
+1. `make test` passes.
+2) `ruff check x.py` passes.
+
+## Verification commands
+
+- `echo ok`
+""",
+    )
+
+    assert data["verification_command"] == ["echo ok"]
+
+
 # ── 2. The verifier drops its own silent cap ────────────────────────────────
 #
 # ``tests/unit/test_verifier_test_env.py`` already loads the framework-edit

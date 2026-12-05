@@ -76,6 +76,10 @@ def normalize_kickoff_complete(profile_path: str) -> str:
     the outstanding questions are MOVED to ``deferred_questions`` rather than
     dropped, the confidence floor is lifted, and the reason is recorded in
     ``profile_status_normalized``.
+
+    A declared section is not enough by itself: if the profile carries no
+    runnable ``verification_command`` the profile is left ``needs_answers`` with
+    a question that names the formatting problem (VF-K8).
     """
     if not profile_path or not os.path.isfile(profile_path):
         return ""
@@ -89,6 +93,50 @@ def normalize_kickoff_complete(profile_path: str) -> str:
     status = str(profile.get("profile_status") or "")
     if status != "needs_answers":
         return status
+
+    # A declared verification heading is not by itself enough: the run must
+    # have a RUNNABLE command extracted from it. _section_commands reads only
+    # '-' bullets and fenced lines, so a section whose items are numbered (or
+    # pure prose) yields [], and readying here started seven framework-edit
+    # runs with an empty test gate and nothing said so (VF-K8). Keep the
+    # profile blocked and name the formatting problem instead.
+    #
+    # The trigger is either an explicit (but empty/non-list) command slot —
+    # what gen_profile always writes — or a kickoff that declares the section.
+    # The kickoff read covers a hand-built profile that predates the key; a
+    # profile with neither keeps the legacy readied behaviour.
+    verification_command = profile.get("verification_command")
+    runnable = isinstance(verification_command, list) and bool(verification_command)
+    declares_section = False
+    if not runnable:
+        kickoff_path = str(profile.get("kickoff_path") or "")
+        if kickoff_path and os.path.isfile(kickoff_path):
+            try:
+                with open(kickoff_path, encoding="utf-8", errors="replace") as f:
+                    declares_section = declares_verification_command(f.read())
+            except OSError:  # fallback-guard: allow: an unreadable kickoff only skips the hand-built-profile trigger; the gen_profile key check below still blocks
+                declares_section = False
+    if not runnable and ("verification_command" in profile or declares_section):
+        generic_question = "What command should prove this run succeeded?"
+        specific_question = (
+            "The kickoff's verification section yields no runnable command — "
+            "write each command as a '-' bullet or inside a fenced block under "
+            "'## Verification commands'."
+        )
+        questions = profile.get("human_questions") or []
+        questions = list(questions) if isinstance(questions, list) else []
+        if generic_question in questions:
+            questions[questions.index(generic_question)] = specific_question
+        elif specific_question not in questions:
+            questions.append(specific_question)
+        profile["human_questions"] = questions
+        try:
+            with open(profile_path, "w", encoding="utf-8") as f:
+                json.dump(profile, f, indent=2)
+                f.write("\n")
+        except OSError:  # fallback-guard: allow: returning the unchanged needs_answers status keeps the run blocked; nothing is readied
+            return status
+        return "needs_answers"
 
     questions = profile.get("human_questions") or []
     deferred = profile.get("deferred_questions") or []

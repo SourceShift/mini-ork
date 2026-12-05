@@ -102,6 +102,56 @@ def test_normalize_tolerates_missing_and_malformed(tmp_path):
     assert bad.read_text() == "{not json"      # untouched
 
 
+def test_declared_section_with_no_command_stays_needs_answers(tmp_path):
+    """A kickoff that declares a verification section but whose extracted
+    command list is empty must NOT be readied — seven framework-edit runs
+    started with an empty test gate because this gate trusted the heading
+    alone (VF-K8). Status, confidence and deferred questions are untouched;
+    the generic proof question is replaced by one naming the formatting
+    problem."""
+    specific = (
+        "The kickoff's verification section yields no runnable command — "
+        "write each command as a '-' bullet or inside a fenced block under "
+        "'## Verification commands'."
+    )
+    generic = "What command should prove this run succeeded?"
+    p = _write_profile(tmp_path, {
+        "profile_status": "needs_answers", "confidence": 0.4,
+        "human_questions": ["Which module?", generic],
+        "verification_command": [],
+        "deferred_questions": ["earlier question"],
+    })
+
+    assert profile_gate.normalize_kickoff_complete(str(p)) == "needs_answers"
+
+    after = json.loads(p.read_text())
+    assert after["profile_status"] == "needs_answers"
+    assert after["confidence"] == 0.4
+    assert after["deferred_questions"] == ["earlier question"]
+    assert after["human_questions"] == ["Which module?", specific]
+
+
+def test_declared_section_with_commands_still_readies(tmp_path):
+    """Control: a non-empty verification_command readies the profile exactly as
+    before — deferred questions moved, confidence floored, marker set."""
+    p = _write_profile(tmp_path, {
+        "profile_status": "needs_answers", "confidence": 0.4,
+        "human_questions": ["What command should prove this run succeeded?"],
+        "verification_command": ["pytest tests/"],
+        "deferred_questions": ["earlier question"],
+    })
+
+    assert profile_gate.normalize_kickoff_complete(str(p)) == "ready"
+
+    after = json.loads(p.read_text())
+    assert after["profile_status"] == "ready"
+    assert after["human_questions"] == []
+    assert after["deferred_questions"] == [
+        "earlier question", "What command should prove this run succeeded?"]
+    assert after["confidence"] >= 0.9
+    assert "verification command" in after["profile_status_normalized"]
+
+
 # ── 3. through the real planner (production entrypoint) ─────────────────────
 
 _VERIFY_KICKOFF = (

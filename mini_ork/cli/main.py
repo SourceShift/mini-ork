@@ -879,6 +879,17 @@ def gen_profile(kickoff_path, root, recipe, task_class, profile_path, agents_pat
             if m:
                 out.append(m.group(1).strip())
         return out
+    def _numbered_only(lines):
+        # Numbered list items are commands in the verification section exactly
+        # like '-' bullets. Local to _section_commands: _bullet_only also feeds
+        # the success/scope sections, where a numbered item is prose, not a
+        # command (VF-K8).
+        out = []
+        for line in lines:
+            m = re.match(r"^\s*\d+[.)]\s+(.+?)\s*$", line)
+            if m:
+                out.append(m.group(1).strip())
+        return out
     # The explicit "## Verification commands" section is the authoritative
     # acceptance bar — when it exists, store exactly its bullets, in order,
     # backtick-stripped and deduped, with no cap. command_hints() regex-scans
@@ -907,6 +918,7 @@ def gen_profile(kickoff_path, root, recipe, task_class, profile_path, agents_pat
                 continue
             if not in_fence:
                 out.extend(_bullet_only([line]))
+                out.extend(_numbered_only([line]))
                 continue
             if not stripped or stripped.startswith("#"):
                 continue
