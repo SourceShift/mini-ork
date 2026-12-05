@@ -35,7 +35,33 @@ from mini_ork.verify.test_env import scrubbed_test_env
 
 MODE_ENV = "MO_CODEFIX_CERTIFY"
 
+GENERATED_TEST_RUNS_ENV = "MO_GENERATED_TEST_RUNS"
+GENERATED_TEST_RUNS_DEFAULT = 3
+
 _NO_POC_REASON = "no python fail-to-pass test in replay overlap"
+
+
+def generated_test_runs(environ=None) -> int:
+    """Repeated runs per side for a model-written test; clamp 1..10.
+
+    Unset or blank → 3. A non-integer → 3 (never raise: this runs inside a
+    verifier). 1 restores the single-run behaviour exactly.
+    """
+    src = os.environ if environ is None else environ
+    raw = str(src.get(GENERATED_TEST_RUNS_ENV, "") or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return GENERATED_TEST_RUNS_DEFAULT
+    return min(max(value, 1), 10)
+
+
+def stable_status(statuses: list[str]) -> str | None:
+    """The common status when every run agrees, else None."""
+    if not statuses:
+        return None
+    first = statuses[0]
+    return first if all(status == first for status in statuses) else None
 
 
 def mode(environ=None) -> str:
@@ -237,48 +263,88 @@ def _discrimination_slot(poc: str, patch: str, runner) -> dict:
     the check does not reproduce on base (an authoring fact, recorded as
     ``UNVERIFIED``). A harness outcome (error / test_defect / apply_fail /
     no_run, or an incoherent pass) is unmeasured and never refutes.
+
+    Each side is measured ``generated_test_runs()`` times. A side whose runs
+    disagree is unmeasured — a flaky check must never refute a patch or become
+    a success — and every record carries the repetition count as ``runs``.
+    With ``MO_GENERATED_TEST_RUNS=1`` the record is today's, plus ``runs``.
     """
-    try:
-        base = runner.run_test(poc)
-    except Exception as exc:  # the term must never break the verifier
-        return {"verdict": None, "state": "unmeasured",
-                "reason": f"{type(exc).__name__}: {exc}", "base": "error"}
+    k = generated_test_runs()
 
-    base_status = getattr(base, "status", None)
+    base_outcomes = []
+    for _ in range(k):
+        try:
+            base_outcomes.append(runner.run_test(poc))
+        except Exception as exc:  # the term must never break the verifier
+            return {"verdict": None, "state": "unmeasured",
+                    "reason": f"{type(exc).__name__}: {exc}", "base": "error",
+                    "runs": k}
+
+    # A harness outcome on ANY base run keeps today's abstention: a run that
+    # measured nothing is never evidence of instability.
+    for base in base_outcomes:
+        base_status = getattr(base, "status", None)
+        if (base_status not in ("passed", "failed")
+                or evidence.broken_probe(base) is not None):
+            return {"verdict": None, "state": "unmeasured",
+                    "reason": "base run measured nothing", "base": base_status,
+                    "runs": k}
+
+    base_statuses = [getattr(base, "status", None) for base in base_outcomes]
+    base_status = stable_status(base_statuses)
+    if base_status is None:
+        return {"verdict": None, "state": "unmeasured",
+                "reason": "check unstable on base", "base": "unstable",
+                "base_statuses": base_statuses, "runs": k}
     if base_status == "passed":
-        if evidence.defect(base) is None:
-            return {"verdict": UNVERIFIED, "reason": _DISC_NOT_REPRODUCED,
-                    "base": "passed", "candidate": None}
-        return {"verdict": None, "state": "unmeasured",
-                "reason": "base pass is incoherent", "base": "passed"}
-    if base_status != "failed" or evidence.broken_probe(base) is not None:
-        return {"verdict": None, "state": "unmeasured",
-                "reason": "base run measured nothing", "base": base_status}
+        if any(evidence.defect(base) is not None for base in base_outcomes):
+            return {"verdict": None, "state": "unmeasured",
+                    "reason": "base pass is incoherent", "base": "passed",
+                    "runs": k}
+        return {"verdict": UNVERIFIED, "reason": _DISC_NOT_REPRODUCED,
+                "base": "passed", "candidate": None, "runs": k}
 
-    try:
-        candidate = runner.run_test(poc, patch=patch)
-    except Exception as exc:  # the term must never break the verifier
-        return {"verdict": None, "state": "unmeasured",
-                "reason": f"{type(exc).__name__}: {exc}", "base": "failed",
-                "candidate": "error"}
+    candidate_outcomes = []
+    for _ in range(k):
+        try:
+            candidate_outcomes.append(runner.run_test(poc, patch=patch))
+        except Exception as exc:  # the term must never break the verifier
+            return {"verdict": None, "state": "unmeasured",
+                    "reason": f"{type(exc).__name__}: {exc}", "base": "failed",
+                    "candidate": "error", "runs": k}
 
-    cand_status = getattr(candidate, "status", None)
-    if cand_status == "failed":
-        if evidence.broken_probe(candidate) is not None:
+    candidate_statuses = [
+        getattr(candidate, "status", None) for candidate in candidate_outcomes
+    ]
+    for candidate, cand_status in zip(candidate_outcomes, candidate_statuses):
+        if cand_status not in ("passed", "failed"):
+            return {"verdict": None, "state": "unmeasured",
+                    "reason": "candidate run measured nothing",
+                    "base": "failed", "candidate": cand_status, "runs": k}
+        if cand_status == "failed" and evidence.broken_probe(candidate) is not None:
             # A failure the harness caused (test_defect, …) is not evidence
             # against the patch — the same guard oracle.judge Term 2 applies.
             return {"verdict": None, "state": "unmeasured",
                     "reason": "candidate failure is a harness fact",
-                    "base": "failed", "candidate": "failed"}
+                    "base": "failed", "candidate": "failed", "runs": k}
+
+    cand_status = stable_status(candidate_statuses)
+    if cand_status is None:
+        return {"verdict": None, "state": "unmeasured",
+                "reason": "check unstable on candidate",
+                "base": "failed", "candidate": "unstable",
+                "candidate_statuses": candidate_statuses, "runs": k}
+    if cand_status == "failed":
         return {"verdict": REFUTED, "reason": _DISC_STILL_FAILS,
-                "base": "failed", "candidate": "failed"}
-    if cand_status == "passed" and evidence.defect(candidate) is None:
-        return {"verdict": None,
-                "reason": "check fails on base and passes on the patch",
-                "base": "failed", "candidate": "passed"}
-    return {"verdict": None, "state": "unmeasured",
-            "reason": "candidate run measured nothing",
-            "base": "failed", "candidate": cand_status}
+                "base": "failed", "candidate": "failed", "runs": k}
+    if any(evidence.defect(candidate) is not None
+           for candidate in candidate_outcomes):
+        return {"verdict": None, "state": "unmeasured",
+                "reason": "candidate run measured nothing",
+                "base": "failed", "candidate": "passed", "runs": k}
+    return {"verdict": None,
+            "reason": "check fails on base and passes on the patch",
+            "base": "failed", "candidate": "passed", "runs": k}
 
 
 def _hidden_slot(poc: str, patch: str, runner, run_id: str) -> dict:

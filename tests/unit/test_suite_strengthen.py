@@ -13,6 +13,7 @@ import pytest
 
 from mini_ork.gates import suite_adequacy
 from mini_ork.gates import suite_strengthen
+from mini_ork.runtime.engine import ExecOutcome
 
 CALC = (
     "def clamp(x, lo, hi):\n"
@@ -39,11 +40,19 @@ SURVIVOR_IDS = ["M03", "M04", "M05", "M06", "M07", "M08", "M09"]
 RESULT_KEYS = {
     "mode", "status", "reason", "targeted", "unmatched", "tests", "admitted",
     "newly_killed", "score_before", "score_after", "verdict_after",
-    "would_rescue",
+    "would_rescue", "runs",
 }
 TEST_KEYS = {
     "name", "admissible", "why", "on_candidate", "on_base", "kills", "kind",
 }
+
+
+@pytest.fixture(autouse=True)
+def _single_generated_test_run(monkeypatch):
+    """Keep the pre-repetition tests on one run per side (their assertions are
+    already pinned to a single stable outcome). The repetition tests below
+    override this to ``3`` in their own bodies."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "1")
 
 
 def _write(root, text):
@@ -335,3 +344,146 @@ class _FakeMutant:
     original = "a + b"
     mutated = "a - b"
     source = "def add(a, b):\n    return a - b\n"
+
+
+# ── repetition (VF-K3): a flaky generated test is never admitted ────────────
+
+
+class _ScriptedRunner:
+    """LocalTreeRunner stand-in: walks a scripted status list per side; the
+    last entry repeats. Any other tree (the mutant copy) gets ``other``."""
+
+    def __init__(self, base_dir, candidate_dir, *, base, candidate, other):
+        self.base_dir = base_dir
+        self.candidate_dir = candidate_dir
+        self.base = list(base)
+        self.candidate = list(candidate)
+        self.other = other
+        self.base_statuses = []
+        self.candidate_statuses = []
+        self.other_statuses = []
+
+    def run_in(self, tree_dir, test_src):
+        if tree_dir == self.candidate_dir:
+            i = min(len(self.candidate_statuses), len(self.candidate) - 1)
+            self.candidate_statuses.append(self.candidate[i])
+            return ExecOutcome(status=self.candidate[i])
+        if tree_dir == self.base_dir:
+            i = min(len(self.base_statuses), len(self.base) - 1)
+            self.base_statuses.append(self.base[i])
+            return ExecOutcome(status=self.base[i])
+        self.other_statuses.append(self.other)
+        return ExecOutcome(status=self.other)
+
+
+BLOCK_OK = "from calc import clamp\ndef test_above():\n    assert clamp(11, 0, 10) == 10\n"
+
+_ONE_SURVIVOR = {
+    "verdict": "INADEQUATE", "reason": "score 0.0 < 0.6", "score": 0.0,
+    "survivors": [{"id": "m1"}], "files": ["calc.py"], "max_mutants": 10,
+    "killed": 0, "survived": 1, "min_score": 0.6,
+}
+
+
+def _scripted(monkeypatch, trees, *, base, candidate, other="failed"):
+    cand, base_dir = trees
+    runner = _ScriptedRunner(
+        str(base_dir), str(cand), base=base, candidate=candidate, other=other,
+    )
+    monkeypatch.setattr(suite_strengthen.codefix_terms, "LocalTreeRunner",
+                        lambda *a, **k: runner)
+    monkeypatch.setattr(suite_strengthen, "match_survivors",
+                        lambda repo_dir, report: ([_FakeMutant()], []))
+    result = suite_strengthen.strengthen(
+        _ONE_SURVIVOR,
+        issue="clamp ignores hi",
+        candidate_dir=str(cand),
+        base_dir=str(base_dir),
+        dispatch=lambda prompt: f"```python\n{BLOCK_OK}\n```",
+        max_tests=1,
+        max_survivors=1,
+    )
+    return result, runner
+
+
+def test_candidate_disagreement_records_unstable(monkeypatch, trees):
+    """Candidate runs that disagree → ``unstable``, never admitted, and the
+    base side is never measured."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "3")
+    result, runner = _scripted(
+        monkeypatch, trees,
+        base=["failed"] * 3,
+        candidate=["passed", "failed", "passed"],
+    )
+    assert result["status"] == "ran"
+    assert result["runs"] == 3
+    rec = result["tests"][0]
+    assert rec["kind"] == "unstable"
+    assert rec["candidate_statuses"] == ["passed", "failed", "passed"]
+    assert rec["kills"] == []
+    assert result["admitted"] == []
+    assert runner.base_statuses == []
+
+
+def test_base_disagreement_records_unstable(monkeypatch, trees):
+    """Base runs that disagree → ``unstable``, never admitted."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "3")
+    result, runner = _scripted(
+        monkeypatch, trees,
+        base=["failed", "passed", "failed"],
+        candidate=["passed"] * 3,
+    )
+    assert result["status"] == "ran"
+    assert result["runs"] == 3
+    rec = result["tests"][0]
+    assert rec["kind"] == "unstable"
+    assert rec["base_statuses"] == ["failed", "passed", "failed"]
+    assert rec["kills"] == []
+    assert result["admitted"] == []
+    assert runner.other_statuses == []
+
+
+def test_candidate_harness_status_is_abstained_not_unstable(monkeypatch, trees):
+    """A spent budget makes later candidate runs ``no_run``; a harness status
+    is ``abstained``, never ``unstable``, and the base is never measured."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "3")
+    result, runner = _scripted(
+        monkeypatch, trees,
+        base=["failed"] * 3,
+        candidate=["passed", "no_run", "no_run"],
+    )
+    assert result["status"] == "ran"
+    rec = result["tests"][0]
+    assert rec["kind"] == "abstained"
+    assert result["admitted"] == []
+    assert runner.base_statuses == []
+
+
+def test_base_harness_status_is_abstained_not_unstable(monkeypatch, trees):
+    """The same harness-first rule holds on the base side."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "3")
+    result, runner = _scripted(
+        monkeypatch, trees,
+        base=["failed", "no_run", "no_run"],
+        candidate=["passed"] * 3,
+    )
+    assert result["status"] == "ran"
+    rec = result["tests"][0]
+    assert rec["kind"] == "abstained"
+    assert result["admitted"] == []
+
+
+def test_single_run_keeps_prior_classification(monkeypatch, trees):
+    """``MO_GENERATED_TEST_RUNS=1``: one run per side, the pre-repetition
+    classification, plus the ``runs`` key."""
+    monkeypatch.setenv("MO_GENERATED_TEST_RUNS", "1")
+    result, runner = _scripted(
+        monkeypatch, trees, base=["failed"], candidate=["passed"],
+        other="failed",
+    )
+    assert result["runs"] == 1
+    rec = result["tests"][0]
+    assert rec["kind"] == "target"
+    assert result["admitted"] == ["t1"]
+    assert runner.candidate_statuses == ["passed"]
+    assert runner.base_statuses == ["failed"]

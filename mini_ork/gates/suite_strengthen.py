@@ -13,11 +13,19 @@ tries to make that suite stronger instead of just downgrading it:
 
 There is no gold patch, so a test the candidate fails is only recorded
 (``candidate_red``) — without gold it cannot be told apart from a wrong test.
+A generated test whose repeated runs disagree on either side is recorded
+``unstable`` and is never admitted: a flaky test is not evidence.
 
 Everything is shadow: ``strengthen`` returns a record for the verifier payload
 and ``<run_dir>/strengthen/``; it never changes ``pass`` or an exit code, and it
 never raises out of ``strengthen``. The module writes nothing inside
 ``candidate_dir`` or ``base_dir``; mutant runs happen in one throwaway copy.
+
+Each side of an admissible block is measured
+``codefix_terms.generated_test_runs()`` times (``MO_GENERATED_TEST_RUNS``,
+default 3, clamp 1..10), and the record kinds are ``target``, ``preserve``,
+``candidate_red``, ``no_kill``, ``unanchored``, ``abstained``, ``inadmissible``
+and ``unstable``.
 
 Knobs (module defaults; see :func:`settings`):
 
@@ -39,6 +47,7 @@ import tempfile
 import time
 
 from mini_ork.certify import codefix_terms
+from mini_ork.certify.codefix_terms import generated_test_runs, stable_status
 from mini_ork.certify.context import imports_code_under_test, module_name
 from mini_ork.gates import suite_adequacy
 
@@ -235,8 +244,8 @@ def build_prompt(issue: str, survivors: list, candidate_dir: str,
 
 
 def _record(mode_name: str, status: str, reason: str, *, score_before,
-            unmatched=None) -> dict:
-    """The 12-key result shape shared by every non-``ran`` outcome."""
+            unmatched=None, runs=None) -> dict:
+    """The result shape shared by every non-``ran`` outcome (twelve keys plus ``runs``)."""
     return {
         "mode": mode_name,
         "status": status,
@@ -250,6 +259,7 @@ def _record(mode_name: str, status: str, reason: str, *, score_before,
         "score_after": None,
         "verdict_after": None,
         "would_rescue": False,
+        "runs": runs,
     }
 
 
@@ -316,14 +326,15 @@ def strengthen(report: dict, *, issue: str, candidate_dir: str, base_dir: str,
                max_tests: int | None = None, out_dir: str | None = None) -> dict:
     """Generate, admit and score candidate-strengthening tests. Never raises.
 
-    Returns exactly twelve keys: ``mode``, ``status``, ``reason``,
-    ``targeted``, ``unmatched``, ``tests``, ``admitted``, ``newly_killed``,
-    ``score_before``, ``score_after``, ``verdict_after``, ``would_rescue``.
-    ``status`` is ``ran``, ``skipped`` or ``error``; only ``ran`` runs a lane or
-    a pytest.
+    Returns thirteen keys: ``mode``, ``status``, ``reason``, ``targeted``,
+    ``unmatched``, ``tests``, ``admitted``, ``newly_killed``, ``score_before``,
+    ``score_after``, ``verdict_after``, ``would_rescue`` and ``runs`` (the
+    repetition count per side). ``status`` is ``ran``, ``skipped`` or
+    ``error``; only ``ran`` runs a lane or a pytest.
     """
     score_before = report.get("score") if isinstance(report, dict) else None
     unmatched: list = []
+    k = generated_test_runs()
     deadline = time.monotonic() + budget_s()
     try:
         cfg = settings()
@@ -336,18 +347,19 @@ def strengthen(report: dict, *, issue: str, candidate_dir: str, base_dir: str,
                 or report.get("verdict") != "INADEQUATE"
                 or not report.get("survivors")):
             return _record(mode, "skipped", "not inadequate",
-                           score_before=score_before)
+                           score_before=score_before, runs=k)
         if not issue.strip():
             return _record(mode, "skipped", "no kickoff text",
-                           score_before=score_before)
+                           score_before=score_before, runs=k)
         if (not isinstance(report.get("files"), list)
                 or not isinstance(report.get("max_mutants"), int)):
             return _record(mode, "skipped", "report lacks files/max_mutants",
-                           score_before=score_before)
+                           score_before=score_before, runs=k)
         matched, unmatched = match_survivors(candidate_dir, report)
         if not matched:
             return _record(mode, "skipped", "no survivor could be regenerated",
-                           score_before=score_before, unmatched=unmatched)
+                           score_before=score_before, unmatched=unmatched,
+                           runs=k)
 
         targeted_mutants = matched[:max_survivors]
         targeted = [m.id for m in targeted_mutants]
@@ -379,14 +391,39 @@ def strengthen(report: dict, *, issue: str, candidate_dir: str, base_dir: str,
                 rec["kind"] = "inadmissible"
                 tests.append(rec)
                 continue
-            on_candidate = runner.run_in(candidate_dir, src).status
-            rec["on_candidate"] = on_candidate
-            if on_candidate not in ("passed", "failed"):
+
+            candidate_statuses = [
+                runner.run_in(candidate_dir, src).status for _ in range(k)
+            ]
+            # A harness status (the deadline's `no_run`, an error) on any run
+            # measured nothing: abstain before judging disagreement, so a spent
+            # budget is never misread as instability.
+            if any(s not in ("passed", "failed") for s in candidate_statuses):
                 rec["kind"] = "abstained"
                 tests.append(rec)
                 continue
-            rec["on_base"] = runner.run_in(base_dir, src).status
-            if on_candidate == "failed":
+            rec["on_candidate"] = stable_status(candidate_statuses)
+            if rec["on_candidate"] is None:
+                # A flaky generated test is not evidence on either side.
+                rec["kind"] = "unstable"
+                rec["candidate_statuses"] = candidate_statuses
+                tests.append(rec)
+                continue
+
+            base_statuses = [
+                runner.run_in(base_dir, src).status for _ in range(k)
+            ]
+            if any(s not in ("passed", "failed") for s in base_statuses):
+                rec["kind"] = "abstained"
+                tests.append(rec)
+                continue
+            rec["on_base"] = stable_status(base_statuses)
+            if rec["on_base"] is None:
+                rec["kind"] = "unstable"
+                rec["base_statuses"] = base_statuses
+                tests.append(rec)
+                continue
+            if rec["on_candidate"] == "failed":
                 rec["kind"] = "candidate_red"
                 tests.append(rec)
                 continue
@@ -448,13 +485,14 @@ def strengthen(report: dict, *, issue: str, candidate_dir: str, base_dir: str,
             "score_after": score_after,
             "verdict_after": verdict_after,
             "would_rescue": would_rescue,
+            "runs": k,
         }
         if out_dir:
             _write_evidence(out_dir, named_blocks, result)
         return result
     except Exception as exc:  # noqa: BLE001 — the instrument must never raise
         return _record(mode, "error", f"{type(exc).__name__}: {exc}",
-                       score_before=score_before, unmatched=unmatched)
+                       score_before=score_before, unmatched=unmatched, runs=k)
 
 
 __all__ = [
