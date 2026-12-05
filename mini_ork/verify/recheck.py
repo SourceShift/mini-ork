@@ -150,6 +150,47 @@ def _as_text(value) -> str:
     return str(value)
 
 
+def _read_tolerant_json(path: Path) -> dict | None:
+    """Read a JSON object from ``path``, tolerating log lines around it.
+
+    A real ``verifier_test.json`` starts with lines such as ``[test] cmd: …``
+    and ends with one JSON object line. A whole-file pretty-printed document is
+    accepted; otherwise the LAST line that parses as a JSON object wins, so a
+    retry that appended a second verdict still reads its final result. Returns
+    ``None`` when the file is missing, unreadable, or holds no JSON object.
+
+    Mirrors :func:`mini_ork.verify.select.read_tolerant_json`; copied here
+    because this module is deliberately standard-library only.
+    """
+    try:
+        # ``errors="replace"`` keeps one stray non-UTF-8 byte (a real hazard
+        # when a diff touches a latin-1 source file) from aborting the read.
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+    stripped = text.strip()
+    if stripped:
+        try:
+            whole = json.loads(stripped)
+        except ValueError:
+            whole = None
+        if isinstance(whole, dict):
+            return whole
+
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def run_commands(dest: str, commands, *, image: str | None = None,
                  timeout_s: float = DEFAULT_TIMEOUT_S) -> list[dict]:
     """Run ``commands`` in ``dest``; return one record per command."""
@@ -172,10 +213,11 @@ def _read_inputs(run_dir: str):
     profile_path = run_dir_p / "run_profile.json"
     if not profile_path.is_file():
         raise RecheckError("missing run_profile.json in run dir")
-    try:
-        profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RecheckError(f"unreadable run_profile.json: {exc}") from exc
+    # A real run_profile.json can carry leading log lines, so read it
+    # tolerantly rather than assuming the whole file is JSON.
+    profile = _read_tolerant_json(profile_path)
+    if profile is None:
+        raise RecheckError("unreadable run_profile.json: no JSON object in the file")
     commands = profile.get("verification_command") if isinstance(profile, dict) else None
     if not isinstance(commands, list) or not commands:
         raise RecheckError(
@@ -213,10 +255,11 @@ def _read_inputs(run_dir: str):
     verdict_path = run_dir_p / "verifier_test.json"
     if not verdict_path.is_file():
         raise RecheckError("missing verifier_test.json")
-    try:
-        original = json.loads(verdict_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RecheckError(f"unreadable verifier_test.json: {exc}") from exc
+    # Real verifier_test.json files begin with ``[test] …`` log lines and end
+    # with one JSON object line. The last JSON object wins.
+    original = _read_tolerant_json(verdict_path)
+    if original is None:
+        raise RecheckError("unreadable verifier_test.json: no JSON object in the file")
     if not isinstance(original, dict):
         raise RecheckError("original verdict was not a pass or a fail")
     original_pass = original.get("pass")

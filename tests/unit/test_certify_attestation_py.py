@@ -247,6 +247,32 @@ def test_statement_carries_policy_and_engine(run_dir):
     assert attestation.build_statement(run_dir)["predicate"]["policy"] is None
 
 
+def test_statement_uses_a_given_verdict_without_a_verdict_file(run_dir):
+    """VF-K23: the publisher holds the level report it gated on.
+
+    A run that publishes before any verdict file exists must sign that dict
+    verbatim — an UNVERIFIED level survives as itself.
+    """
+    populate(run_dir)
+    (run_dir / "run-verdict.json").unlink()
+    (run_dir / "verdict.json").unlink(missing_ok=True)
+    report = {
+        "levels": {"executes": "PROVEN", "target": "UNVERIFIED"},
+        "levels_reasons": {"executes": "verifier_test.json: envelope pass=true"},
+        "levels_required": ["executes"],
+        "levels_ok": False,
+        "levels_decision": "publish",
+    }
+
+    predicate = attestation.build_statement(run_dir, verdict=report)["predicate"]
+
+    assert predicate["levels"] == report["levels"]
+    assert predicate["levels"]["target"] == "UNVERIFIED"
+    assert predicate["levels_required"] == report["levels_required"]
+    assert predicate["levels_reasons"] == report["levels_reasons"]
+    assert predicate["levels_decision"] == "publish"
+
+
 # ── build_vsa ──────────────────────────────────────────────────────────────
 
 

@@ -106,8 +106,13 @@ ATTEST_ENV = "MO_ATTEST"
 ATTEST_ERROR_FILE = "attest-error.json"
 
 
-def _attest(run_dir, target, decision):
+def _attest(run_dir, target, decision, verdict=None):
     """Sign ``run_dir``'s verdict after a publish/withhold decision.
+
+    ``verdict`` is the publisher's level report — the dict the level gate just
+    decided on. Passing it means the decision is attested even when the run has
+    no ``verdict.json`` / ``run-verdict.json`` yet (the real publish path); when
+    it is ``None`` attestation reads the verdict file as before.
 
     Never raises and never changes the decision: any failure (a missing vault
     key, missing ``cryptography``, an unwritable run dir) is recorded in
@@ -126,6 +131,7 @@ def _attest(run_dir, target, decision):
             run_dir,
             home=context_env("MINI_ORK_HOME", ".mini-ork"),
             target_repo=target or None,
+            verdict=verdict,
         )
     except Exception as exc:  # fallback-guard: allow: attestation must never change the decision
         try:
@@ -138,6 +144,26 @@ def _attest(run_dir, target, decision):
         print(f"  [warn] publisher: attestation failed ({exc}) — decision unchanged")
         return
     print(f"  [ok] publisher: verdict attested → {path}")
+
+
+def _attest_verdict(run_dir, task_class, rep):
+    """The level report to sign: the gate's own ``rep``, else rebuilt.
+
+    The level gate computes ``rep`` and decides on it; using that same dict
+    keeps the signed predicate identical to what was gated. When the gate did
+    not run (``MO_LEVEL_VECTOR`` off) there is no ``rep`` in scope, so rebuild
+    it here — inside a guard, because attestation must never take the publisher
+    down. A ``None`` return falls back to the verdict-file path in attestation.
+    """
+    if rep is not None:
+        return rep
+    if not run_dir:
+        return None
+    try:
+        from mini_ork.verify import levels as _levels  # noqa: PLC0415
+        return _levels.level_report(run_dir, task_class)
+    except Exception:  # fallback-guard: allow: attestation then reads the verdict file
+        return None
 
 
 def _publish_target(run_dir):
@@ -253,7 +279,14 @@ def _current_attempt_number(db, run_id) -> int:
 
     The live-status write appends that marker once per attempt; a row with no
     marker is still on attempt 1.
+
+    Guarded before the connect, like every other db helper here: a caller with
+    no db (the spec suite drives ``publisher_node(db=None, run_id=None)``)
+    would otherwise make ``sqlite3.connect(str(None))`` create a database file
+    literally named ``None`` in the process cwd.
     """
+    if not db or not run_id or not os.path.isfile(db):
+        return 1
     n = 0
     try:
         import sqlite3  # noqa: PLC0415
@@ -770,6 +803,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
     # right compensation); `abstain` withholds the commit WITHOUT rolling back
     # the edit (rc 0 so fail_count is not bumped — rc≠0 triggers revert_branch,
     # which DESTROYS the abstained edit and breaks test.py's abstention contract).
+    rep = None
     if _levels.enabled():
         rep = _levels.level_report(run_dir, task_class)
         detail = " ".join(f"{k}={v}" for k, v in rep["levels"].items())
@@ -817,8 +851,10 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
                 _record_publish_abstain(
                     run_dir, "levels_unverified", f"level vector not proven ({detail})")
                 set_status(db, run_id, "failed")
-                # Attest the WITHHELD decision; the return value below is unchanged.
-                _attest(run_dir, _publish_target(run_dir), "withhold")
+                # Attest the WITHHELD decision with the report it withheld on;
+                # the return value below is unchanged.
+                _attest(run_dir, _publish_target(run_dir), "withhold",
+                        verdict=rep)
                 return 0, "levels_unverified"
         else:
             print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
@@ -890,7 +926,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             from mini_ork.orchestration.run_reaper import finalize_passed  # noqa: PLC0415
             finalize_passed(db, run_id, msg + "; artifact left in the run dir")
         # Attest the PUBLISHED decision LAST, after finalization. Return unchanged.
-        _attest(run_dir, _publish_target(run_dir), "publish")
+        _attest(run_dir, _publish_target(run_dir), "publish",
+                verdict=_attest_verdict(run_dir, task_class, rep))
         return 0, "done"
     src_name, outputs = "synthesis.md", []
     try:
@@ -970,7 +1007,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         _mark_published(db, run_id)
         # The code-fix publish (contract with no outputs:): the in-place edit is
         # committed above, so attest LAST, after the commit. Return unchanged.
-        _attest(run_dir, target_repo, "publish")
+        _attest(run_dir, target_repo, "publish",
+                verdict=_attest_verdict(run_dir, task_class, rep))
         return 0, "done"
     # ── copy source_artifact → outputs[] + git-commit each.
     # B2-C: recipe-creator meta-recipe references ${MINI_ORK_DERIVED_RECIPE_NAME}; read
@@ -1100,7 +1138,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         print(f"  [warn] publisher: could not record artifact: {exc}", file=sys.stderr)
     # Attest the PUBLISHED decision LAST, after every copy/commit/gate, so the
     # signed subject is the tree that actually shipped. Return value unchanged.
-    _attest(run_dir, _publish_target(run_dir), "publish")
+    _attest(run_dir, _publish_target(run_dir), "publish",
+            verdict=_attest_verdict(run_dir, task_class, rep))
     return 0, "done"
 
 

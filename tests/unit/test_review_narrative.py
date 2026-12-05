@@ -9,8 +9,9 @@ import pytest
 from mini_ork.review import narrative
 
 FACT_KEYS = (
-    "files_changed", "scope_violations", "skipped_steps", "status",
-    "ready_for_tier1", "tests_added", "commands_run",
+    "files_changed", "touched_files", "worktree_path", "scope_violations",
+    "skipped_steps", "status", "ready_for_tier1", "tests_added",
+    "commands_run",
 )
 
 
@@ -22,6 +23,8 @@ def _no_ambient_mode(monkeypatch):
 def _summary(**overrides):
     base = {
         "files_changed": ["src/feature.py"],
+        "touched_files": ["src/feature.py", "tests/unit/test_feature.py"],
+        "worktree_path": "/worktrees/wt-feature",
         "scope_violations": [],
         "skipped_steps": [],
         "status": "completed",
@@ -122,3 +125,34 @@ def test_record_mode_never_raises_on_unwritable_dir(tmp_path):
     blocker = tmp_path / "blocker"
     blocker.write_text("not a directory", encoding="utf-8")
     narrative.record_mode(str(blocker / "run"), "facts", ["rationale"])
+
+
+def test_facts_only_keeps_real_engine_summary_shape(tmp_path):
+    """VF-K23: the REAL engine-normalised implementer-summary.json shape.
+
+    The old fixture omitted ``touched_files`` / ``worktree_path``, so facts mode
+    silently redacted them in a real run. Only the narrative pointer may go.
+    """
+    real_summary = {
+        "status": "implemented",
+        "worktree_path": "/worktrees/wt-run-x",
+        "files_changed": ["mini_ork/review/narrative.py"],
+        "implementation_log": "/runs/run-x/sessions/impl/narrative.md",
+        "touched_files": ["mini_ork/review/narrative.py",
+                          "tests/unit/test_review_narrative.py"],
+        "ready_for_tier1": True,
+    }
+
+    facts = narrative.facts_only(real_summary)
+
+    for key in ("status", "files_changed", "touched_files",
+                "worktree_path", "ready_for_tier1"):
+        assert facts[key] == real_summary[key]
+    assert facts["_redacted"] == ["implementation_log"]
+
+    path = tmp_path / "implementer-summary.json"
+    path.write_text(json.dumps(real_summary), encoding="utf-8")
+    rendered = json.loads(narrative.render_summary(str(path), "facts"))
+    assert rendered["touched_files"] == real_summary["touched_files"]
+    assert rendered["worktree_path"] == real_summary["worktree_path"]
+    assert rendered["_redacted"] == ["implementation_log"]

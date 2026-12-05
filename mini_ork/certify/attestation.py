@@ -205,10 +205,19 @@ def build_statement(
     *,
     target_repo: str | None = None,
     now: Any = None,
+    verdict: dict | None = None,
 ) -> dict:
-    """Build the mini-ork in-toto Statement for a run directory."""
+    """Build the mini-ork in-toto Statement for a run directory.
+
+    ``verdict`` lets a caller that already holds the run's verdict dict sign it
+    without a ``run-verdict.json`` / ``verdict.json`` on disk: the publisher
+    gates on the level report before any verdict file is written, and passes
+    that same report here. When ``verdict`` is ``None`` the verdict is read from
+    the run dir exactly as before (the file is required).
+    """
     run_dir = Path(run_dir)
-    verdict = _load_json(_verdict_path(run_dir))
+    if verdict is None:
+        verdict = _load_json(_verdict_path(run_dir))
     if not isinstance(verdict, dict):
         raise AttestationError(f"verdict in {run_dir} is not a JSON object")
 
@@ -576,10 +585,16 @@ def attest_run(
     home: str | os.PathLike,
     target_repo: str | None = None,
     environ: dict | None = None,
+    verdict: dict | None = None,
 ) -> Path:
-    """Sign a run's verdict into ``<run_dir>/verdict.intoto.jsonl`` atomically."""
+    """Sign a run's verdict into ``<run_dir>/verdict.intoto.jsonl`` atomically.
+
+    ``verdict`` is the publisher's level report when it holds one; it is the
+    verdict source instead of a file, so a run that publishes before any verdict
+    file exists still leaves a signed envelope.
+    """
     run_dir = Path(run_dir)
-    statement = build_statement(run_dir, target_repo=target_repo)
+    statement = build_statement(run_dir, target_repo=target_repo, verdict=verdict)
     signer = select_signer(home, environ=environ)
 
     records = [envelope(statement, signer)]

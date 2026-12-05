@@ -22,8 +22,12 @@ import os
 import time
 
 MODE_ENV = "MO_REVIEWER_NARRATIVE"  # full (default) | facts
-FACT_KEYS = ("files_changed", "scope_violations", "skipped_steps",
-             "status", "ready_for_tier1", "tests_added", "commands_run")
+# ``implementation_log`` is deliberately absent: it is a PATH to the
+# implementer's own narrative log, i.e. the self-assessment route facts mode
+# exists to withhold. Every other engine-written fact of the summary stays.
+FACT_KEYS = ("files_changed", "touched_files", "worktree_path",
+             "scope_violations", "skipped_steps", "status",
+             "ready_for_tier1", "tests_added", "commands_run")
 MODE_FILE = "reviewer-inputs-mode.json"
 
 _TRUTHY = {"facts", "1", "on", "true"}

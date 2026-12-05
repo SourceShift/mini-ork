@@ -10,6 +10,7 @@ dir's evidence alone.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -419,3 +420,62 @@ def test_no_contract_publish_attests(tmp_path, monkeypatch, capsys):
     assert "verdict attested" in combined.out
     _verify_all(rd, home)
     assert not (rd / ERROR_NAME).is_file()
+
+
+def test_publish_on_level_gate_attests_without_a_verdict_file(tmp_path,
+                                                              monkeypatch,
+                                                              capsys):
+    """VF-K23: the REAL publish path has no verdict file yet.
+
+    The publisher attests before ``verdict.json`` / ``run-verdict.json`` is
+    written, so the level report it gated on must be the signed verdict source.
+    """
+    pytest.importorskip("cryptography")
+    from mini_ork.verify import levels as _levels
+
+    home = _pin_gates(monkeypatch, tmp_path)
+    monkeypatch.setenv("MO_LEVEL_VECTOR", "1")
+    rd = tmp_path / "run-no-verdict"
+    rd.mkdir()
+    _w(rd / "framework-edit.diff",
+       "--- a/mini_ork/thing.py\n+++ b/mini_ork/thing.py\n@@ -1 +1 @@\n-x\n+y\n")
+    _wj(rd / "verifier_test.json", {"pass": True, "status": "done"})
+    assert not (rd / "verdict.json").is_file()
+    assert not (rd / "run-verdict.json").is_file()
+
+    # The dict the level gate decides on, snapshotted before the publish.
+    expected = _levels.level_report(str(rd), "generic")
+    assert expected["levels_decision"] == "publish"
+
+    assert _drive(rd, recipe="spec-no-contract", task_class="generic") == PUBLISH_RC
+
+    assert not (rd / ERROR_NAME).is_file()
+    lines = _envelope_lines(rd)
+    assert len(lines) == 2  # the verdict Statement plus the publish-only VSA
+    _verify_all(rd, home)
+
+    record = json.loads(lines[0])
+    predicate = json.loads(
+        base64.b64decode(record["payload"]).decode("utf-8"))["predicate"]
+    assert predicate["levels"] == expected["levels"]
+    assert predicate["levels_required"] == expected["levels_required"]
+    assert predicate["levels_decision"] == "publish"
+    out = capsys.readouterr().out
+    assert "verdict attested" in out
+
+
+def test_no_db_attempt_lookup_writes_no_file(tmp_path, monkeypatch):
+    """VF-K23: ``db=None`` must not materialise a file named ``None``.
+
+    ``sqlite3.connect(str(None))`` creates a database file literally called
+    ``None`` in the process cwd. The spec suite drives the publisher with
+    ``db=None, run_id=None``; the verifier's own pytest run then deposited that
+    file inside ``spec-tests/``, where the next run's tamper fence read it as a
+    post-author edit and failed the gate.
+    """
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    assert publisher._current_attempt_number(None, None) == 1
+    assert list(cwd.iterdir()) == []

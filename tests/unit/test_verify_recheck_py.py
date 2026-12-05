@@ -315,6 +315,30 @@ def test_recheck_reproduced_when_both_pass(tmp_path):
     assert len(worktree_entries(repo)) == 1
 
 
+def test_verifier_test_with_leading_log_lines_is_read(tmp_path):
+    """VF-K23: a REAL verifier_test.json starts with ``[test] …`` log lines.
+
+    The old plain ``json.load`` called that file unreadable, so every real run
+    rechecked as UNVERIFIED. The last JSON object line is the verdict.
+    """
+    repo = build_repo(tmp_path)
+    rd = build_run_dir(
+        tmp_path / "case", base_of(repo), make_patch(repo, FIX_BODY),
+        {"pass": True, "status": "done"},
+    )
+    (rd / "verifier_test.json").write_text(
+        "[test] cmd: python3 -m pytest -q tests/unit/test_calc.py\n"
+        "[test] rc=0 in 3.2s\n"
+        + json.dumps({"pass": True, "status": "done", "post_rc": 0}) + "\n"
+    )
+
+    report = rk.recheck(str(rd), str(repo))
+
+    assert report["status"] == rk.REPRODUCED, report["reason"]
+    assert report["original"]["pass"] is True
+    assert report["original"]["status"] == "done"
+
+
 def test_recheck_diverged_when_original_pass_recheck_fails(tmp_path):
     repo = build_repo(tmp_path)
     rd = build_run_dir(
