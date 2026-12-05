@@ -2734,11 +2734,19 @@ def _write_evidence_ledger_row(ctx: NodeDispatch, script: str, ev: str, rc: int,
         roots = load_run_roots(ctx.run_dir_eff or ctx.run_dir)
         target = (roots.target if roots else "") or context_env("MO_TARGET_CWD", "")
         tree = _el.tree_hash(target) if target else None
+        # Bind the inputs only when the ledger is enforcing: shadow-mode rows
+        # keep the legacy seven-key shape the existing ledger test pins.
+        inputs = None
+        if _el.mode() == "enforce" and target:
+            try:
+                inputs = _el.input_digests(target)
+            except Exception:  # noqa: BLE001 — enrichment only; row stays legacy-shaped
+                inputs = None
         ac_id = _el.verifier_ac_id(ev) or f"verifier:{vstem}"
         _el.append_row(ctx.run_dir_eff or ctx.run_dir, ac_id=ac_id, probe=script,
                        verdict="pass" if rc == 0 else
                        ("abstain" if rc == _levels.ABSTAIN_RC else "fail"),
-                       log=ev, tree=tree)
+                       log=ev, tree=tree, inputs=inputs)
     except Exception as exc:  # noqa: BLE001 — enrichment must never fail the node
         print(f"  [warn] evidence-ledger write skipped: {exc}", file=sys.stderr)
 
