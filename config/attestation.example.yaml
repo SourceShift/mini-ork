@@ -1,0 +1,27 @@
+# Attestation signer — one setting chooses between the simple and secure tiers.
+#
+# Copy this file to $MINI_ORK_HOME/config/attestation.yaml to override the
+# defaults. Environment variables win over this file:
+#   MO_ATTEST_SIGNER      local | vault
+#   MO_ATTEST_KEY_NAME    vault secret name (default MO_ATTEST_SIGNING_KEY)
+#
+# ── simple tier (default) ──────────────────────────────────────────────────
+# Signs with the Ed25519 key under $MINI_ORK_HOME/keys/, minting it on first
+# use. No server, no daemon, no setup — fine for a laptop. The key is only as
+# protected as the home directory: anything that can read it can sign.
+signer: local
+
+# ── secure tier ────────────────────────────────────────────────────────────
+# Uncomment both lines to sign with a key held by the secret vault
+# (mini_ork.dispatch.vault: env, file, sops, command or openbao backend), so
+# the key can live outside the run's reach. A missing key fails closed: the
+# attestation is refused rather than falling back to the local key.
+#
+# signer: vault
+# key_name: MO_ATTEST_SIGNING_KEY
+#
+# Generate the Ed25519 private key the vault backend serves:
+#   openssl genpkey -algorithm ed25519 -out attest-signing.pem
+#
+# The matching public key (base64) is what an operator publishes for verifiers;
+# `python -m mini_ork.certify.attestation pubkey` prints it.
