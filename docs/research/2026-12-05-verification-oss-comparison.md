@@ -1,0 +1,462 @@
+# Verification-first SDLC: what open-source projects do, and what mini-ork should take
+
+*Research date 2026-12-05. 30+ open-source projects and papers, read from source
+(shallow clones, nothing executed) and arXiv full text. Per-project notes with file
+paths and URLs are in [`verification-oss-20261205/`](verification-oss-20261205/):*
+
+| Notes | Scope |
+|---|---|
+| [A — coding agents](verification-oss-20261205/notes-a-coding-agents.md) | Agentless, AutoCodeRover/SpecRover, SWE-agent, mini-swe-agent, Trae Agent, CodeMonkeys, Moatless/SWE-Search, Aider, R2E-Gym |
+| [B — SDLC frameworks](verification-oss-20261205/notes-b-sdlc-frameworks.md) | BMAD-METHOD (+ TEA module), GitHub Spec Kit, obra/superpowers, tdd-guard, Agent-as-a-Judge/DevAI, MetaGPT, ChatDev, PR-Agent, AgentCoder |
+| [C — oracles, mutation, formal](verification-oss-20261205/notes-c-oracles-mutation-formal.md) | Qodo Cover, Meta ACH, mutahunter, Stryker, PIT, cargo-mutants, mutmut, cosmic-ray, gremlins, SWT-bench, Otter, AutoVerus, Clover, dafny-annotator, Lean Copilot, Hypothesis ghostwriter, diff-cover |
+| [D — harness, provenance, flaky](verification-oss-20261205/notes-d-harness-provenance-flaky.md) | SWE-bench harness (+ UTBoost, PatchDiff), Inspect AI, in-toto, SLSA VSA, Sigstore, witness, FlakeFlagger, iDFlakies, DeFlaker, Bazel, Nix, verdict, judgy |
+
+The comparison baseline is [`docs/architecture/verification-stack.md`](../architecture/verification-stack.md)
+and [`docs/INTERNALS.md` §4](../INTERNALS.md). Every "mini-ork has / lacks" claim
+below was checked against the code on 2026-12-05, not only the docs.
+
+## Bottom line
+
+1. **mini-ork is ahead on verdict semantics.** No project surveyed has a real
+   abstention: no coding-agent selector can return "unknown", most of them map an
+   infra error to fail or to pass, and even the in-toto / SLSA verdict formats
+   have no inconclusive value. None audits its own gates (hackability) or its
+   judge (oracle integrity with injected defects and controls).
+2. **mini-ork is behind on *selection*.** Every high-scoring coding agent uses its
+   verifier to **choose among several candidate patches**. mini-ork verifies one.
+   This is the largest measured gap: Agentless 77 → 96/300 on SWE-bench Lite from
+   execution filters over a candidate pool; CodeMonkeys 45.8% → 57.4% on Verified;
+   R2E-Gym's hybrid 51.0% vs 43.7% with tests alone.
+3. **mini-ork's evidence is not portable.** A verdict is trustworthy *inside*
+   mini-ork. A third party cannot check it: there is no standard signed
+   attestation, no input-digest binding beyond the git tree, and no independent
+   re-run.
+4. **Coverage holes in the instruments themselves:** mutation adequacy is
+   Python-only, flaky tests have no state of their own, and nothing measures
+   whether a test executed the *changed lines*.
+5. **The OSS winners enforce simple things; mini-ork measures sophisticated
+   things in shadow.** Probe validity and the evidence ledger are off by
+   default, the certify terms and promotion guards run in shadow, and ⑩ is
+   starved. Closing that backlog is worth as much as any new instrument.
+
+## Landscape at a glance
+
+"Abstains?" means the mechanism can return something other than pass or fail when the evidence is missing.
+
+| Project | Where verification decides | Enforced? | Who decides | Abstains? |
+|---|---|---|---|---|
+| Agentless | rank/filter N candidates: regression → reproduction → majority vote | harness | execution, then vote | no |
+| CodeMonkeys | selection-time tests run on base + every finalist | harness | execution + model-written tests | no |
+| R2E-Gym | hybrid: learned pre-filter → execution → learned tie-break | harness | execution first | no |
+| Trae Agent | dedupe, regression filter, selector agent + vote | harness | mix | no |
+| SpecRover | reviewer judges patch *and* test; may approve | harness | LLM can approve | no |
+| SWE-agent / Aider | lint-on-edit revert; lint+test retry loop | harness | linter / tests | no |
+| BMAD TEA | AC→test trace gate PASS/CONCERNS/FAIL/WAIVED | CLI exit code | LLM classifies, CLI recomputes | CONCERNS caps |
+| Spec Kit | requirement checklists, cross-artifact `/analyze` | advisory (human gate steps enforced) | LLM reports, human approves | no |
+| superpowers | evidence-before-claims skill | advisory (prompt only) | the agent itself | no |
+| tdd-guard | PreToolUse hook blocks edits without a failing test | hook | LLM validator + test reporter | fail-open on missing info |
+| PR-Agent | deterministic checks, then model may only veto | required check | deterministic first | fails closed |
+| SWE-bench harness | FAIL_TO_PASS / PASS_TO_PASS per instance | harness | execution | advisory infra classifier |
+| Inspect AI | scorers, epochs + reducers, sandboxes | harness | code or model graders | per-sample errors |
+| SLSA VSA / in-toto | signed verification summary | policy engine | signer's verifier | **no inconclusive value** |
+| **mini-ork** | level vector at the publisher | publisher refuses | execution artifacts only | **yes, everywhere** |
+
+## Where mini-ork is already ahead (keep these)
+
+- **Abstention is a first-class verdict.** `UNVERIFIED` never passes, and toolchain
+  failures abstain (`mini_ork/verify/levels.py`, `ABSTAINING_KINDS`). Agentless,
+  Aider and R2E-Gym count infra failures as a pass or a fail.
+- **Models may veto, never approve.** SpecRover's reviewer and SWE-agent's
+  `accept_score` stop can approve, and SpecRover's reviewer precision is 50%.
+- **The apparatus is audited.** Gate hackability (with an always-pass control
+  that must score 1.0), oracle integrity, judge validity, verifier mutation. The
+  closest anything surveyed comes is BMAD TEA's CLI, which recomputes the gate
+  and rejects LLM output that contradicts it.
+- **Tests independent of the code.** AgentCoder uses a blind test designer.
+  mini-ork adds a different model family, a seal, and hidden renamed variants
+  (`mini_ork/certify/codefix_terms.py`).
+- **Mutation accounting is honest.** Timeouts and spawn failures are `invalid`,
+  never counted as kills. Mutants are compile-filtered, the per-mutant timeout
+  is derived from the baseline run (5× baseline), and a canary must be detected
+  (`mini_ork/gates/suite_adequacy.py:581`). PIT counts `TIMED_OUT` and
+  `RUN_ERROR` as detected; mutahunter's timeout path crashes, by code reading.
+- **SWE-bench's best grading checks are already here.** Zero tests executed is
+  not a pass (`certify/evidence.py:156`). An incoherent pass abstains
+  (`certify/oracle.py:710`). A test broken before it asserts is unmeasured, not
+  a reproduction (`evidence.broken_probe`). Test-weakening edits are refused
+  (`recipes/code-fix/verifiers/test.py:904`). Gating is baseline-relative
+  F2P/P2P, as in SWE-bench.
+- **Certificates are signed.** Ed25519 plus a hash-chained audit row
+  (`mini_ork/certify/seal.py`). The format is custom, though (see R5).
+
+## Ranked improvements
+
+Ranked by measured effect elsewhere × fit to a measured mini-ork failure × build
+cost on existing modules. Each one follows §4.6 of INTERNALS: an inconclusive
+outcome is `UNVERIFIED`, it lands in shadow with `would_block`, and a test proves
+the abstention is not a pass.
+
+### R1. Candidate pool with execution-first selection
+
+**Others.**
+- **Agentless:** a regression filter, then a reproduction filter, then a vote
+  over AST-normalised candidates. 77 → 81 → 96 resolved of 300 (Lite).
+- **CodeMonkeys:** a model writes new tests at *selection* time and runs them on
+  base and on every finalist. Random pick 45.8% → 57.4%, against an oracle
+  ceiling of 69.8%.
+- **R2E-Gym:** execution decides and a learned score only pre-filters and breaks
+  ties. 51.0% vs 42.8% (learned alone) and 43.7% (tests alone).
+- **CodeMonkeys' "Barrel of Monkeys":** candidates from several model families,
+  66.2% vs 62.8% for the best single member.
+
+**mini-ork today.**
+- `code-fix` has one implementer node with `retries` edges (max 2 rounds), in
+  `recipes/code-fix/workflow.yaml`.
+- ⑫'s pool-based `discrimination.score` has no CLI caller: no run produces a
+  pool.
+- A failure in any one verifier ends the single candidate's chance.
+
+**Proposal.**
+- `MO_CODEFIX_CANDIDATES=N` (default 1) fans the implementer out across
+  heterogeneous lanes. Each candidate gets its own worktree, using the
+  `register_implementer_submode` seam (`mini_ork/cli/execute_handlers.py:1370`).
+- Normalise and dedupe the candidates, then run the existing verifiers on each.
+- A new `select` node ranks them lexicographically:
+  1. drop any candidate with a REFUTED level;
+  2. most required levels PROVEN;
+  3. independent check passes;
+  4. fewest new failures *relative to the other candidates* (Agentless) — for
+     ranking only, the publish bar stays absolute;
+  5. selection-time discriminating tests, run on base and on every finalist;
+  6. a model score only as a tie-break among execution-equivalent candidates.
+- **The publisher bar does not move:** the winner still needs every required
+  level PROVEN.
+- The losers become the `candidates=` pool for ⑫, which finally gets a producer.
+  ⑫ can also measure the share of generated tests that actually separate
+  candidates: R2E-Gym found under 20% do.
+
+**Cost and rollout.**
+- N× implementer spend. Gate it by `risk_class`, as the SDD plan's I2 does.
+- Start in shadow: run N, record which candidate the selector would have
+  published versus the single-candidate baseline, and compare against the K1
+  metrics (publish rate, $/published).
+
+```mermaid
+flowchart LR
+  K[kickoff] --> ICA["independent check author<br/>other family · sealed"]
+  K --> A[implementer · lane A]
+  K --> B[implementer · lane B]
+  K --> C[implementer · lane C]
+  A & B & C --> N[normalise + dedupe]
+  N --> V["verifiers per candidate<br/>level vector · flake state · changed-line coverage"]
+  ICA --> V
+  V --> F{any level REFUTED?}
+  F -- yes --> L["dropped → ⑫ discrimination pool"]
+  F -- no --> S["select: PROVEN levels → independent check →<br/>relative regressions → discriminating tests → model tie-break"]
+  S --> P["publisher: winner still needs every required level PROVEN"]
+```
+
+### R2. An explicit FLAKY outcome, never rerun-until-green
+
+**Others.**
+- **FlakeFlagger** (10,000 reruns): 10 reruns find about ¼ of the flaky tests,
+  and 100 find about ½.
+- **Bazel** reports `FLAKY`, capped at 10 attempts. `pytest --fail-on-flaky`
+  exits 7.
+- **DeFlaker** flags a failing test that executed no changed line as likely
+  flaky, without a rerun: 95.5% recall, 1.5% false alarms.
+- **TestGen-LLM** admits a generated test only after 5 stable runs.
+
+**mini-ork today.**
+- The replay intersects base failures over two runs (`certify/oracle.py:298`);
+  drop-outs are recorded as `flaky`.
+- The candidate-side pass is never re-run, so a flaky pass can produce a false
+  PROVEN on `target`.
+- Generated tests (suite strengthening, the authored independent check) have no
+  stability requirement.
+- There is no memory of flakiness across runs.
+
+**Proposal.**
+1. **Re-run the overlap.** Re-run the F2P overlap tests on the candidate *k*
+   times. Any instability makes `target` `UNVERIFIED` with `failure_kind: flaky`.
+2. **Stable before admission.** Generated tests must pass *k*/*k* on the
+   candidate before they are admitted.
+3. **A flake registry.** A `test_flakes` table in state.db, keyed by
+   repo + test id. A test with a flake history can never be the *sole* evidence
+   for `target`.
+4. **Triage with coverage.** Once R3 exists, a failure on a test that executed
+   no changed line is classified pre-existing or flaky, not a regression.
+
+Deterministic and cheap: about *k* × (overlap size) single-test runs.
+
+### R3. Changed-line coverage as an instrument, with a vacuity guard
+
+**Others.**
+- **TDD-Bench** scores a reproduction test as fail-to-pass × coverage of the
+  patch's changed lines.
+- **SWT-bench** measures coverage deltas.
+- **Meta ACH:** 49% of tests that kill a mutant add *no* line coverage. So
+  coverage should be a second signal next to mutation, never a replacement.
+- **diff-cover** returns **100% when no changed line has coverage data**. That
+  is the trap to avoid.
+
+**mini-ork today.** No changed-line coverage. The `coverage` key in
+`execute_handlers.py:3938` is a verifier pass fraction. `target` is proven by
+per-test *outcome* overlap, which cannot tell "fails on base because of the bug"
+from "fails on base for an unrelated reason that the patch happens to fix".
+
+**Proposal.**
+- A `changed_lines` instrument: per-test contexts from `coverage.py`
+  (`--cov-context=test`), c8/istanbul for JS, `llvm-cov` for Rust, and
+  `go test -coverprofile` for Go, intersected with `git diff -U0`.
+- It feeds `target`: the proving test must execute at least one changed line.
+- **Zero measured lines is `UNVERIFIED`, never 100%.**
+- No coverage adapter for the language → `NOT_APPLICABLE`, exactly as suite
+  adequacy does today.
+
+### R4. Polyglot suite adequacy via native mutation engines
+
+**Others.** The native engines all scope a run to the change and write JSON:
+- **Stryker:** `--mutate file:5-7`, incremental mode, and the published
+  `mutation-testing-report-schema`.
+- **cargo-mutants:** `--in-diff`.
+- **gremlins:** `--diff`, with exit 19 for "nothing judged".
+- **mutmut:** per-function hashes.
+
+PIT removed its git-diff mode in 2025-02.
+
+**mini-ork today.**
+- ③ is Python-only. A JS/TS, Rust or Go change is `NOT_APPLICABLE`, so the
+  green stands *unaudited*.
+- `recipes/recursive-validate-impl/verifiers/tier3-property-mutation.py` already
+  shells out to Stryker and fast-check, but only in that recipe.
+
+**Proposal.**
+- A per-language adapter behind `suite_adequacy`: delegate to the native engine,
+  normalise its output to the report schema, and keep mini-ork's accounting.
+- Map `Timeout`, `RuntimeError`, `CompileError` and PIT's `TIMED_OUT` /
+  `RUN_ERROR` to `invalid`, never to killed.
+- gremlins exit 19 and cargo-mutants' "nothing tested" → `UNVERIFIED`.
+- Reuse the tier3 runner code rather than writing new spawning logic.
+
+**Phase 2: concern-targeted semantic mutants (ACH style).** An LLM proposes
+mutants that plant the kickoff's bug class.
+- A deterministic pre-filter drops mutants that are identical to the original or
+  differ only in comments. That alone took ACH's equivalence judge from P/R
+  0.79/0.47 to 0.95/0.96.
+- Mutants still undecided after the pre-filter are excluded from the score and
+  reported, because letting a model *remove* a mutant is a model weakening a
+  check.
+- `mini_ork/verify/mutant_audit.py` (security mutants vs benign controls) is the
+  existing seed.
+
+### R5. Portable, signed verdicts (in-toto / SLSA VSA)
+
+**Others.**
+- in-toto Statements in DSSE envelopes, signed with cosign or `sigstore-python`.
+- SLSA's Verification Summary Attestation records the verifier and version, a
+  policy digest, input digests and the result.
+- SLSA L3 requires the signing key to be unreachable from the untrusted steps.
+- **Neither the VSA nor in-toto's simpler test-result format has an
+  "inconclusive" value.**
+
+**mini-ork today.** `certify/seal.py` signs *certificates* (Ed25519 plus the
+audit chain) in a custom format. `verdict.json` and the level vector are
+unsigned.
+
+**Proposal.**
+- Emit `verdict.intoto.jsonl` for every published run:
+  - subject: the git tree hash plus the patch sha256;
+  - a mini-ork predicate (`https://miniork.dev/verdict/v1`) carrying the
+    three-valued level vector, verifier ids and versions, the recipe and knob
+    digest, and the input digests from R6;
+  - a standard SLSA VSA alongside it **only** when every required level is
+    PROVEN, since the VSA cannot say "abstained".
+- **Simple tier:** the existing seal key under `$MINI_ORK_HOME/keys/`, checked
+  offline with `mini-ork verify-attestation --pubkey`.
+- **Secure tier:** Sigstore keyless (OIDC) plus a Rekor transparency-log entry,
+  with the key held by the control plane and never mounted into an agent
+  sandbox.
+- One config switch, per the two-tier rule in `CLAUDE.md`.
+
+**Why it matters.** A maintainer receiving a mini-ork PR, or a mini-ork Cloud
+customer, can check the claim without trusting the runtime. The public run page
+(`console.miniork.dev/r/<slug>`) could then show a verifiable signature instead
+of a screenshot of one.
+
+### R6. Verdicts bound to input digests, plus independent re-verification
+
+**Others.**
+- **Bazel** reports `NO STATUS` when a cached test result's inputs changed.
+- **Nix `--check`** fails a rebuild that differs.
+- **SLSA `SLSA_BUILD_REPRODUCED`** needs two independent platforms with
+  identical output.
+- **Anti-pattern:** the SWE-bench harness pins images only by `:latest`, and
+  caches by run id rather than patch content.
+
+**mini-ork today.** The evidence ledger binds verdicts to `git write-tree`, but
+only behind `MO_EVIDENCE_LEDGER` (default `0`). Image, toolchain and lockfile
+digests are not bound. There is no re-run command.
+
+**Proposal.**
+1. **Bind the inputs.** Extend the ledger row with the image digest, toolchain
+   versions, lockfile hash and test-file hashes. A verdict whose inputs differ
+   from the tree being published is void, i.e. `UNVERIFIED`.
+2. **Re-run independently.** `mini-ork verify --recheck <run>` re-runs the
+   verifiers on a second node through the remote providers and compares the
+   level vectors. Any divergence → `UNVERIFIED` plus a hermeticity finding.
+3. **Two tiers.** The recheck is the secure, cloud tier. Locally, step 1 alone
+   still catches stale evidence.
+
+### R7. Waivers as recorded data, plus acceptance-criterion priority
+
+**Others (BMAD TEA).**
+- A waiver never changes the computed gate.
+- It needs a named approver, an expiry, a remediation due date and an owner.
+- Security failures and infra failures can never be waived.
+- A **CONCERNS** state (pass with recorded debt): evidence that cannot be
+  re-run, low-confidence oracles and unknown NFR thresholds cap the gate at
+  CONCERNS.
+- Priority-weighted coverage: every P0 criterion must be fully covered.
+
+**mini-ork today.**
+- The only waiver is an env var, `MO_ALLOW_UNPROVEN_TARGET=1`
+  (`verify/levels.py:110`), with no approver, no expiry and no remediation.
+- Acceptance criteria are flat.
+
+**Proposal.**
+- A `waivers` table: run or AC, level, approver, rationale, expires_at,
+  remediation_due. Reuse the approvals ledger and CLI
+  (`mini-ork approvals approve … --note`).
+- The publisher reads the verdict *and* a valid waiver and records
+  `published_with_waiver` as its own status. The verdict itself is untouched.
+- REFUTED, security and toolchain levels cannot be waived.
+- AC priority in the kickoff (`P0|P1|P2`): P0 must be PROVEN; a P2 abstention may
+  publish with recorded debt.
+
+### R8. Requirements as a graph, and checks on the requirements themselves
+
+**Others.**
+- **DevAI:** a requirement counts only if its prerequisites are met. That drops
+  the top systems from ~44% to ~29%.
+- **Agent-as-a-Judge** matched human consensus 90% of the time vs 70% for
+  LLM-as-a-Judge. That is an offline evaluator, though, not a gate.
+- **Spec Kit:**
+  - `/checklist` tests whether each requirement is measurable and unambiguous;
+  - `/analyze` flags requirements with no task and tasks with no requirement.
+
+**mini-ork today.** Kickoff lint checks that the sections exist. ACs are flat.
+The SDD plan's I3 (contract lint), I4 (slice-to-fit) and I7 (unrequested-change
+audit) cover part of this, and are not yet live.
+
+**Proposal.** Fold these into the SDD roadmap rather than adding a parallel
+track:
+- `depends_on: [AC-n]` on acceptance criteria. The ledger derives AC status as
+  "own probe PROVEN and every prerequisite PROVEN".
+- A deterministic plan↔AC coverage check: every AC has a plan step and a probe,
+  and every plan step names an AC.
+- An optional measurability lint on AC text. It is advisory only: a model may
+  flag a criterion, but never pass one.
+
+### R9. Edit-time enforcement, to fail before a whole implementer round is spent
+
+**Others.**
+- **SWE-agent** reverts an edit that adds new fatal lint errors, measured
+  against a baseline: 15.0% → 18.0% (Lite).
+- **Aider** loops on fatal lint and tests: 20.3% → 26.3% (Lite).
+- **tdd-guard** blocks edits in a PreToolUse hook. Its LLM validator is the part
+  *not* to copy.
+
+**mini-ork today.** The test-weakening guard, scope guards and the fallbacks
+check run *after* the implementer finishes, so each violation costs a retry
+round (max 2). In the K0 audit, verify failures were a $126 bucket.
+
+**Proposal.** A deterministic PreToolUse hook for implementer sessions on lanes
+that support hooks, building on `hooks/scope-enforce.sh`. It blocks:
+- writes that add new fatal syntax or lint errors relative to the base: Python
+  `compile()` plus ruff's F/E9 tier, `tsc --noEmit` on touched files where it is
+  fast;
+- writes to sealed-check paths, protected test files, and paths outside "Files
+  in scope".
+
+It saves spend only. The post-hoc guards stay the authority, because a hook can
+be bypassed by a lane without hooks.
+
+### R10. Judge input hygiene, and an audit for false rejections
+
+**Others.**
+- **R2E-Gym:** with an execution-free verifier choosing, the Best@26 resolve
+  rate fell from 42.8% to 37.6% once the agent's own "thoughts" were removed
+  from its input. Judges lean on the agent's self-narrative.
+- **BMAD's claims check:** the author's claims are read only *after* an
+  independent trace.
+- **OpenAI:** of 138 SWE-bench Verified tasks that o3 did not consistently
+  solve, 59.4% had material test or description flaws (35.5% narrow tests that
+  enforce implementation details). Those are false rejections.
+- **judgy** corrects aggregate pass rates for judge TPR/TNR.
+
+**mini-ork today.** Reviewers may only veto, so the damage is false *rejects*:
+the SDD plan measured a reviewer that failed 5/8 correct fixes, and $169 of
+spend was lost to post-implementation rejections. Oracle integrity has a
+`known_good_proven` control, but it is synthetic.
+
+**Proposal.**
+- A/B a reviewer prompt that receives the diff and the evidence files but not
+  the implementer's narrative. Measure it with the existing judge-validity
+  envelopes.
+- A periodic false-REFUTED audit: sample REFUTED runs and re-check whether the
+  refuting test was valid, e.g. by applying the eventual accepted fix.
+
+### R11. A formal-verification lane (opt-in recipe)
+
+**Others.** In AutoVerus, the Verus checker decides:
+- the LLM may only add proof annotations;
+- an AST diff freezes the spec and the code;
+- any output containing `assume(` or `admit()` is rejected;
+- it proves over 90% of 150 Verus-Bench tasks.
+
+dafny-annotator allows only `assert` / `invariant` / `decreases` lines.
+
+**Fit.** This is mini-ork's rule in its purest form: the model proposes, the
+checker decides, and a timeout is `UNVERIFIED`. Applicability is narrow (Verus,
+Dafny, Lean users), so it ranks last. It is a differentiator for high-assurance
+users, not a general improvement.
+
+## Not worth copying
+
+Each item is a defect observed in the surveyed projects:
+
+- **Rerun-until-green.** It turns a flaky failure into a pass. Use an explicit
+  FLAKY state (R2).
+- **diff-cover's 100% when nothing was measured,** and its `--minimum-change`
+  auto-pass.
+- **PIT counting `TIMED_OUT`, `RUN_ERROR` and `EQUIVALENT` as detected.**
+- **SWT-bench counting a test that errors on base as a reproduction.**
+  `broken_probe` already avoids this.
+- **A reviewer allowed to approve:** SpecRover, and SWE-agent's `accept_score`
+  stop.
+- **An iteration cap that falls through to "done":** MetaGPT QA (5 rounds) and
+  ChatDev (3 cycles).
+- **Prompt-only "mandatory" gates:** Spec Kit extension hooks, superpowers'
+  skills, and BMAD v4 gate rules written as prose for the LLM to apply.
+- **A trace gate whose PASS means tests are *mapped*, not *passing*:** BMAD TEA's
+  trace step never runs tests.
+- **Image pins by `:latest` and result caches keyed by run id:** the SWE-bench
+  harness.
+- **An LLM-judged docstring equivalence counted as a vote equal to a Dafny
+  proof:** Clover.
+
+## Suggested sequence
+
+| Phase | Items | Why this order |
+|---|---|---|
+| 0 | Decide the shadow backlog: probe validity, evidence ledger, certify terms, promotion guards (`mini-ork garden` already reports `would_block` for certify terms) | Already built; the OSS lesson is that enforcement beats sophistication |
+| 1 | R2 flaky state, R3 changed-line coverage, R9 edit-time hook | Deterministic, cheap, no LLM; R2 and R3 sharpen `target` and are prerequisites for R1's ranking |
+| 2 | R1 candidate pool (shadow, N = 2–3 across model families) | The largest measured effect; needs phase 1 to rank well; gives ⑫ its producer |
+| 3 | R4 polyglot adequacy; R7 waivers + AC priority; R8 folded into the SDD roadmap (I3/I4/I7) | Widens the instruments to non-Python repos; turns waivers into data |
+| 4 | R6 input digests + recheck; R5 signed verdicts | Pairs with mini-ork Cloud; makes the verifier's output checkable from outside |
+| later | R10 judge hygiene A/B; R4 phase 2 semantic mutants; R11 formal lane | Lower or narrower measured payoff |
+
+Every item that can block a publish follows the existing rule: shadow first,
+record `would_block`, and flip only after shadow shows no veto on a fix that was
+confirmed correct, with n ≥ 30 (n = 6 is noise).

@@ -26,6 +26,7 @@ synthesis documents.
 | `citation-verification-2026-06-01.md` | Citation verification and citation-hygiene notes. |
 | `synthesis-latest.md` | Latest research synthesis snapshot. |
 | `2026-11-23-agent-friendly-codebase-practices.md` | Literature review of 26 papers on what makes a repository workable for coding agents; complements `repo-practices-latest.md`, which is the internal synthesis. |
+| `2026-12-05-verification-oss-comparison.md` | How 30+ open-source agents, SDLC frameworks, oracle tools and harnesses verify work, compared with mini-ork's verification stack; ranked improvements R1–R11. Per-project source notes in `verification-oss-20261205/`. |
 
 ## Contribution Rules
 
