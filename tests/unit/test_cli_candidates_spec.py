@@ -113,7 +113,7 @@ def main():
     with open(plan_path, "r", encoding="utf-8") as handle:
         plan = json.load(handle)
     rid = os.environ.get("MINI_ORK_RUN_ID", "")
-    idx = rid.rsplit("-c", 1)[-1] if "-c" in rid else "unknown"
+    idx = rid.rsplit("-", 1)[-1] if "-" in rid else "unknown"
     beh = plan.get(idx, plan.get("*")) or {}
 
     def flag(name, default=None):
@@ -195,7 +195,7 @@ import sys
 
 root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 rid = os.environ.get("MINI_ORK_RUN_ID", "")
-idx = rid.rsplit("-c", 1)[-1] if "-c" in rid else "unknown"
+idx = rid.rsplit("-", 1)[-1] if "-" in rid else "unknown"
 doc = {{"argv": sys.argv[1:], "cwd": os.getcwd(), "run_id": rid, "env": dict(os.environ)}}
 os.makedirs(os.path.join(root, "rec"), exist_ok=True)
 with open(os.path.join(root, "rec", "rec-%s.json" % idx), "w", encoding="utf-8") as handle:

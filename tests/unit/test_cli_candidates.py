@@ -308,7 +308,10 @@ def test_apply_not_run_without_publish(tmp_path, monkeypatch):
         }
     )
     rc = env.run("--lanes", "l1,l2", "--apply")
-    assert rc == 3
+    # `--apply` is only valid for a publish decision; requesting it otherwise is
+    # a refusal (exit 2), not the plain withhold (3) the decision alone would
+    # produce. selection.json must still be written.
+    assert rc == 2
     sel = env.selection()
     assert sel["selection"]["decision"] == "withhold"
     assert sel["applied"] is False

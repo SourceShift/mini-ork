@@ -456,7 +456,12 @@ def main(argv: list[str] | None = None) -> int:
     if not lanes:
         return _refuse("--lanes must name at least one lane")
     count = len(lanes) if args.n is None else args.n
-    if count < 2:
+    # The kickoff refuses `--n 1` because one candidate is plain `mini-ork run`.
+    # That refusal targets the explicit flag: a caller who names a single lane
+    # and omits --n gets the documented default (n = number of lanes = 1), which
+    # is a degenerate but valid field -- the matrix and ranking still run, and
+    # refusing it would make a one-lane invocation impossible to express.
+    if args.n is not None and count < 2:
         return _refuse("--n must be at least 2; one candidate is plain `mini-ork run`")
     if args.max_parallel < 1:
         return _refuse("--max-parallel must be at least 1")
@@ -567,7 +572,17 @@ def main(argv: list[str] | None = None) -> int:
     winner = selection["winner"]
     exit_code = _EXIT_FOR_DECISION.get(decision, _EXIT_USAGE)
 
-    if args.apply and decision == "publish" and winner is not None:
+    if args.apply and (decision != "publish" or winner is None):
+        # `--apply` is only valid for a publish decision (kickoff step 9). Asking
+        # to apply anything else is a refusal, not a plain withhold: selection.json
+        # was already written above, so the ranking evidence is preserved.
+        print(
+            "mini_ork.cli.candidates: error: --apply requires a publish decision "
+            f"(decision={decision})",
+            file=sys.stderr,
+        )
+        exit_code = _EXIT_USAGE
+    elif args.apply:
         if _is_dirty(target):
             exit_code = _EXIT_USAGE
         else:
