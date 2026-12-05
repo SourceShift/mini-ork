@@ -652,14 +652,64 @@ def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _attach_polyglot(result, repo_dir, source_files, base_ref, min_score,
+                     timeout_s):
+    """Attach the polyglot audit to a NOT_APPLICABLE/no-sources result.
+
+    Only a non-Python change reaches this point (``_audit`` reports
+    ``no-sources`` when no ``.py`` file is in scope). The polyglot result is
+    recorded beside the Python verdict; under ``enforce`` it also replaces
+    ``verdict``/``reason``/``score``, while ``shadow`` leaves them untouched.
+    Any failure is recorded as an UNVERIFIED harness error, never raised.
+    """
+    if base_ref is None:
+        return
+    if result.get("verdict") != "NOT_APPLICABLE":
+        return
+    if not str(result.get("reason", "")).startswith("no-sources"):
+        return
+
+    try:
+        from mini_ork.gates import mutation_engines  # lazy: avoids a cycle
+
+        poly_mode = mutation_engines.mode()
+        if poly_mode == "off":
+            return
+        polyglot = mutation_engines.audit_polyglot(
+            repo_dir, source_files, base_ref,
+            min_score=min_score, timeout_s=timeout_s,
+        )
+        if polyglot is None:
+            return
+        result["polyglot"] = polyglot
+        if poly_mode == "enforce":
+            if "verdict" in polyglot:
+                result["verdict"] = polyglot["verdict"]
+            if "reason" in polyglot:
+                result["reason"] = polyglot["reason"]
+            result["score"] = polyglot.get("score")
+    except Exception as exc:  # noqa: BLE001 — shadow never fails the audit
+        result["polyglot"] = {
+            "verdict": "UNVERIFIED",
+            "reason": f"harness-error: {exc!r}",
+        }
+
+
 def audit_suite(repo_dir, test_cmd, source_files, *, max_mutants=None,
-                min_score=None, timeout_s=None, report_path=None):
+                min_score=None, timeout_s=None, report_path=None,
+                base_ref=None):
     """Score ``test_cmd`` by how many of its own mutants it kills.
 
     Never raises: any unexpected exception becomes an UNVERIFIED
     ``harness-error``. A ``None`` argument is resolved from :func:`settings`.
     When ``report_path`` is given, the result dict is also written there as
     JSON (``indent=2``, parents created, ``OSError`` swallowed).
+
+    ``base_ref`` opts in to the polyglot branch: when the Python audit is
+    NOT_APPLICABLE with a ``no-sources`` reason (a non-Python change), the
+    native engines audit the change and the result is recorded under
+    ``result["polyglot"]``. With ``base_ref=None`` — the default for every
+    existing caller — the result is byte-identical to today.
     """
     s = settings()
     max_mutants = s["max_mutants"] if max_mutants is None else max_mutants
@@ -674,6 +724,9 @@ def audit_suite(repo_dir, test_cmd, source_files, *, max_mutants=None,
             files=_eligible_files(repo_dir, source_files),
             max_mutants=max_mutants, min_score=min_score,
         )
+
+    _attach_polyglot(result, repo_dir, source_files, base_ref, min_score,
+                     timeout_s)
 
     if report_path:
         try:
