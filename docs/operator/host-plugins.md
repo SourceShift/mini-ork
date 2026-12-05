@@ -68,16 +68,22 @@ From a local checkout instead of GitHub (development): `mini-ork hosts setup
 --source /path/to/mini-ork`. Gemini CLI links a local path
 (`gemini extensions link`), so edits show up without reinstalling.
 
-Two things a local source does that a GitHub source does not: Claude Code loads a
-`.mcp.json` at the plugin root as the plugin's own MCP servers, so a checkout
-whose gitignored `.mcp.json` names your dev servers ships them (and their
-tokens) into the plugin — `hosts setup` says so when it sees the file; and the
-hosts prompt before installing, so pass `-y` (claude `-y`, gemini `--consent`)
-when nothing is attached to a terminal, which `hosts setup --yes` does.
+Claude Code and Codex take the whole marketplace directory as the plugin, so a
+working checkout would ship its gitignored state with it: `.mini-ork/` run
+artifacts (12–17 GB per install on a dev machine — this is what looked like
+`codex plugin add` hanging on a local-path marketplace) and a dev `.mcp.json`,
+which Claude Code loads as the plugin's own MCP servers, tokens and all. So
+`hosts setup` stages a local source first: it copies the files git would commit
+(`git ls-files --cached --others --exclude-standard`, so uncommitted edits are
+included) into `~/.mini-ork/host-source` (`MINI_ORK_HOST_SOURCE_DIR` overrides)
+and adds that directory as the marketplace. Re-run `hosts setup --source` after
+an edit to refresh the staged copy. A source that is not a git checkout is
+refused, and so is an existing directory at the staging path that `hosts setup`
+did not create. `--dry-run` names the staging path and copies nothing.
 
-Codex: installing from a **local-path** marketplace hung in testing (`codex plugin add`
-printed nothing and never returned); from the GitHub source it installs in seconds.
-`hosts setup` notes this when given a local `--source`.
+The hosts prompt before installing, so pass `-y` (claude `-y`, gemini
+`--consent`) when nothing is attached to a terminal, which `hosts setup --yes`
+does.
 
 `mini-ork onboard` offers the same as the `claude`, `codex` and `gemini`
 components, on when the CLI is present and selectable with

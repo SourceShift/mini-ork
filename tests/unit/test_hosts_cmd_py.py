@@ -3,18 +3,31 @@
 The command's value is that it is predictable: it runs the hosts' own CLIs and
 nothing else, adds run control only when asked, skips what is already there,
 and prints every command before running it under ``--dry-run``. None of these
-tests shell out.
+tests shell out to a host; only the staging tests run ``git`` on a temp checkout.
 """
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
 from mini_ork.cli import hosts_cmd
 
 
-def _hooks(present=("claude", "codex", "gemini"), probe_out: dict | None = None, rc: int = 0):
+@pytest.fixture(autouse=True)
+def _stage_dir(tmp_path, monkeypatch):
+    """Every test stages into its own temp dir, never ``~/.mini-ork/host-source``."""
+    stage = tmp_path / "host-source"
+    monkeypatch.setenv(hosts_cmd.STAGE_DIR_ENV, str(stage))
+    for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):  # set when run from a git hook
+        monkeypatch.delenv(var, raising=False)
+    return stage
+
+
+def _hooks(present=("claude", "codex", "gemini"), probe_out: dict | None = None, rc: int = 0,
+           staged: list[tuple[str, str]] | None = None):
+    """Fake hooks; pass ``staged`` to record each ``(source, dest)`` the command stages."""
     calls: list[list[str]] = []
     probes: list[list[str]] = []
     probe_out = probe_out or {}
@@ -30,7 +43,12 @@ def _hooks(present=("claude", "codex", "gemini"), probe_out: dict | None = None,
         probes.append(list(argv))
         return 0, probe_out.get(" ".join(argv), "")
 
-    return hosts_cmd.Hooks(which=which, run=run, probe=probe), calls, probes
+    def stage(source, dest):
+        if staged is not None:
+            staged.append((source, str(dest)))
+        return 3
+
+    return hosts_cmd.Hooks(which=which, run=run, probe=probe, stage=stage), calls, probes
 
 
 # --------------------------------------------------------------------------
@@ -83,18 +101,25 @@ def test_yes_adds_each_hosts_non_interactive_flag():
 
 
 def test_local_source_links_gemini_with_consent_under_yes(tmp_path):
-    hooks, calls, _ = _hooks(present=("gemini",))
+    staged: list[tuple[str, str]] = []
+    hooks, calls, _ = _hooks(present=("gemini",), staged=staged)
     hosts_cmd.run(["setup", "--yes", "--source", str(tmp_path)], hooks)
     assert calls == [["gemini", "extensions", "link", str(tmp_path.resolve()), "--consent"]]
+    assert staged == []  # Gemini links the checkout; nothing to stage
 
 
-def test_local_source_is_linked_in_gemini_and_added_as_a_path_marketplace(tmp_path):
-    hooks, calls, _ = _hooks()
-    hosts_cmd.run(["setup", "--source", str(tmp_path)], hooks)
-    assert ["claude", "plugin", "marketplace", "add", str(tmp_path)] in calls
-    assert ["codex", "plugin", "marketplace", "add", str(tmp_path)] in calls
-    assert ["gemini", "extensions", "link", str(tmp_path.resolve())] in calls
+def test_local_source_is_staged_for_claude_and_codex_and_linked_in_gemini(tmp_path, _stage_dir):
+    src = tmp_path / "checkout"
+    src.mkdir()
+    staged: list[tuple[str, str]] = []
+    hooks, calls, _ = _hooks(staged=staged)
+    results, _ = hosts_cmd.run(["setup", "--source", str(src)], hooks)
+    assert staged == [(str(src), str(_stage_dir))]  # once, not once per host
+    assert ["claude", "plugin", "marketplace", "add", str(_stage_dir)] in calls
+    assert ["codex", "plugin", "marketplace", "add", str(_stage_dir)] in calls
+    assert ["gemini", "extensions", "link", str(src.resolve())] in calls
     assert not any("install" in c and c[0] == "gemini" for c in calls)
+    assert "staged 3 files" in results[0].detail
 
 
 def test_uninstall_reverses_setup_and_removes_control_only_when_asked():
@@ -159,15 +184,15 @@ def test_dry_run_lists_commands_even_for_a_host_not_on_path(capsys):
     assert "[skip]" in out and "$ codex plugin marketplace add SourceShift/mini-ork" in out
 
 
-def test_local_source_with_a_dev_mcp_json_is_called_out_for_claude(tmp_path):
-    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
-    hooks, _, _ = _hooks(present=("claude",))
-    results, _ = hosts_cmd.run(["setup", "--source", str(tmp_path)], hooks)
-    assert results[0].status == "ok"
-    assert ".mcp.json" in results[0].detail and "install from GitHub" in results[0].detail
-    hooks, _, _ = _hooks(present=("claude",))
-    results, _ = hosts_cmd.run(["setup"], hooks)
-    assert ".mcp.json" not in results[0].detail
+def test_dry_run_names_the_staged_source_and_copies_nothing(tmp_path, _stage_dir):
+    src = tmp_path / "checkout"
+    src.mkdir()
+    staged: list[tuple[str, str]] = []
+    hooks, calls, _ = _hooks(present=("claude",), staged=staged)
+    results, _ = hosts_cmd.run(["setup", "--dry-run", "--source", str(src)], hooks)
+    assert staged == [] and calls == []
+    assert ["claude", "plugin", "marketplace", "add", str(_stage_dir)] in results[0].commands
+    assert "would stage" in results[0].detail
 
 
 def test_installed_gemini_extension_is_not_reinstalled():
@@ -274,10 +299,56 @@ def test_every_host_has_a_default_source_and_an_install_hint(host):
     assert hosts_cmd._INSTALL_HINT[host]
 
 
-def test_local_source_warns_codex_about_the_hang(tmp_path):
-    hooks, _, _ = _hooks(present=("codex",))
-    results, _ = hosts_cmd.run(["setup", "--source", str(tmp_path)], hooks)
-    assert "GitHub source" in results[0].detail
-    hooks, _, _ = _hooks(present=("codex",))
-    results, _ = hosts_cmd.run(["setup"], hooks)
-    assert "GitHub source" not in results[0].detail
+# --------------------------------------------------------------------------
+# Staging a local checkout: only what git would commit
+# --------------------------------------------------------------------------
+
+
+def _checkout(root):
+    """A git checkout shaped like mini-ork: tracked files, an uncommitted one, ignored run state."""
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".gitignore").write_text(".mini-ork/*\n.mcp.json\n", encoding="utf-8")
+    (root / "plugin.json").write_text("{}", encoding="utf-8")
+    (root / "skills").mkdir()
+    (root / "skills" / "SKILL.md").write_text("skill", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", ".gitignore", "plugin.json", "skills"], check=True)
+    (root / "new_hook.py").write_text("# not committed yet", encoding="utf-8")
+    (root / ".mini-ork" / "runs").mkdir(parents=True)
+    (root / ".mini-ork" / "runs" / "big.log").write_text("x" * 1000, encoding="utf-8")
+    (root / ".mcp.json").write_text('{"token": "dev"}', encoding="utf-8")
+    return root
+
+
+def test_staging_copies_what_git_would_commit_and_leaves_ignored_state_behind(tmp_path):
+    src = _checkout(tmp_path / "checkout")
+    dest = tmp_path / "stage"
+    assert hosts_cmd.stage_local_source(str(src), dest) == 4
+    assert (dest / "plugin.json").is_file() and (dest / "skills" / "SKILL.md").is_file()
+    assert (dest / "new_hook.py").is_file()  # uncommitted edits still reach the host
+    assert not (dest / ".mini-ork").exists() and not (dest / ".mcp.json").exists()
+
+
+def test_restaging_drops_files_removed_from_the_checkout(tmp_path):
+    src = _checkout(tmp_path / "checkout")
+    dest = tmp_path / "stage"
+    hosts_cmd.stage_local_source(str(src), dest)
+    (src / "new_hook.py").unlink()
+    assert hosts_cmd.stage_local_source(str(src), dest) == 3
+    assert not (dest / "new_hook.py").exists()
+
+
+def test_staging_refuses_a_non_git_source_an_overlap_and_a_foreign_dir(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(ValueError, match="not a git checkout"):
+        hosts_cmd.stage_local_source(str(plain), tmp_path / "stage")
+    src = _checkout(tmp_path / "checkout")
+    with pytest.raises(ValueError, match="overlaps"):
+        hosts_cmd.stage_local_source(str(src), src / ".mini-ork" / "stage")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a mini-ork staging dir"):
+        hosts_cmd.stage_local_source(str(src), foreign)
+    assert (foreign / "keep.txt").read_text(encoding="utf-8") == "mine"

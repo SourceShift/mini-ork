@@ -7,7 +7,7 @@ layout. Each host owns its configuration and ships a CLI that edits it, so this
 command never writes a settings file itself: it runs the host's own commands
 with the right arguments, in the right order, and reports what each one did.
 
-Three properties the tests pin:
+Four properties the tests pin:
 
 * **Idempotent.** A marketplace or plugin the host already lists is not added
   again; a second ``setup`` is a no-op that says so.
@@ -17,6 +17,11 @@ Three properties the tests pin:
 * **Nothing hidden.** ``--dry-run`` prints every argv this command would run,
   one per line, and runs none of them. A host whose CLI is not on ``PATH`` is
   reported as skipped with the exact command to run later, never as done.
+* **A local checkout ships only what git would commit.** Claude Code and Codex
+  take the whole marketplace directory as the plugin, so a local ``--source``
+  is staged first (``stage_local_source``) and the hosts get the staged copy:
+  gitignored run state under ``.mini-ork/`` and a dev ``.mcp.json`` never
+  reach them.
 """
 from __future__ import annotations
 
@@ -46,6 +51,15 @@ DEFAULT_SOURCE = {
     "gemini": "https://github.com/SourceShift/mini-ork",
 }
 
+#: Hosts whose plugin root is the marketplace directory itself, so a local
+#: ``--source`` is staged for them. Gemini CLI links the checkout instead.
+STAGED_HOSTS = ("claude", "codex")
+#: Overrides where a local ``--source`` is staged (default ``~/.mini-ork/host-source``).
+#: Not ``MINI_ORK_HOME``: that is usually the checkout's own ``.mini-ork/``.
+STAGE_DIR_ENV = "MINI_ORK_HOST_SOURCE_DIR"
+#: Written into a staging dir; an existing directory without it is never wiped.
+_STAGE_MARKER = ".mini-ork-host-source"
+
 _USAGE = """Usage:
   mini-ork hosts setup     [--host <list>] [--source <repo|url|path>] [--control] [-y] [--dry-run] [--json]
   mini-ork hosts status    [--host <list>] [--json]
@@ -57,8 +71,10 @@ this machine by running each host's own CLI: Claude Code, Codex, Gemini CLI.
 Options:
       --host <list>        Hosts to drive: claude,codex,gemini (default: every one on PATH)
       --source <src>       Marketplace / extension source: owner/repo, a git URL, or a local
-                           checkout (default: SourceShift/mini-ork). A local path is linked
-                           in Gemini CLI so edits show up without reinstalling.
+                           checkout (default: SourceShift/mini-ork). A local checkout is
+                           staged for Claude Code and Codex as the files git would commit
+                           (never .mini-ork/ run state) under ~/.mini-ork/host-source, and
+                           linked in Gemini CLI so edits show up without reinstalling.
       --control            Also add the run-control MCP server (mini-ork-control:
                            `mini-ork mcp-context --control`) — start_run, stop_run, certify
   -y, --yes                Skip the hosts' confirmation prompts (gemini --consent)
@@ -100,12 +116,16 @@ class Hooks:
     run: Callable[[list[str]], int] = field(default=None)  # type: ignore[assignment]
     #: Run a probe step capturing stdout; returns (exit code, stdout).
     probe: Callable[[list[str]], tuple[int, str]] = field(default=None)  # type: ignore[assignment]
+    #: Stage a local source into a directory; returns the number of files copied.
+    stage: Callable[[str, Path], int] = field(default=None)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.run is None:
             self.run = _run
         if self.probe is None:
             self.probe = _probe
+        if self.stage is None:
+            self.stage = stage_local_source
 
 
 def _run(argv: list[str]) -> int:
@@ -132,6 +152,56 @@ def _probe(argv: list[str]) -> tuple[int, str]:
 
 def _is_local_source(source: str) -> bool:
     return os.path.isdir(os.path.expanduser(source))
+
+
+def stage_dir() -> Path:
+    """Where ``setup`` stages a local ``--source`` for the hosts in ``STAGED_HOSTS``."""
+    return Path(os.environ.get(STAGE_DIR_ENV) or "~/.mini-ork/host-source").expanduser()
+
+
+def stage_local_source(source: str, dest: Path) -> int:
+    """Copy the files git would commit from ``source`` into ``dest``; returns how many.
+
+    A working checkout carries gitignored state the plugin must not ship:
+    ``.mini-ork/`` run artifacts (12-17 GB per install on a dev machine, which
+    is what looked like ``codex plugin add`` hanging on a local-path
+    marketplace) and a dev ``.mcp.json`` that Claude Code would load, tokens
+    and all. ``git ls-files --cached --others --exclude-standard`` is the
+    tracked files plus the untracked ones not ignored, so uncommitted edits
+    still reach the host. Raises ``ValueError`` for a source that is not a git
+    checkout, a ``dest`` that overlaps it, or an existing ``dest`` this
+    function did not create.
+    """
+    src = Path(source).expanduser().resolve()
+    dest = dest.expanduser().resolve()
+    if src.is_relative_to(dest) or dest.is_relative_to(src):
+        raise ValueError(f"staging dir {dest} overlaps --source {src}; point {STAGE_DIR_ENV} elsewhere")
+    proc = subprocess.run(
+        ["git", "-C", str(src), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        check=False, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"--source {source} is not a git checkout, so its gitignored run state "
+                         "cannot be left out; install from GitHub (omit --source)")
+    if dest.exists():
+        if any(dest.iterdir()) and not (dest / _STAGE_MARKER).is_file():
+            raise ValueError(f"refusing to replace {dest}: it is not a mini-ork staging dir")
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    copied = 0
+    for rel in filter(None, proc.stdout.split("\0")):
+        path, target = src / rel, dest / rel
+        if path.is_symlink():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(os.readlink(path), target)
+        elif path.is_file():  # skips files deleted in the working tree and submodule dirs
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+        else:
+            continue
+        copied += 1
+    (dest / _STAGE_MARKER).write_text(f"{src}\n", encoding="utf-8")
+    return copied
 
 
 def plan_setup(host: str, *, source: str | None, control: bool, yes: bool) -> list[Step]:
@@ -367,22 +437,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def local_source_warning(source: str | None) -> str:
-    """Claude Code loads ``.mcp.json`` at the plugin root as the plugin's servers.
-
-    A checkout installed from disk therefore ships whatever dev servers (and
-    their tokens) its gitignored ``.mcp.json`` names. Say so; a GitHub source
-    has no such file.
-    """
-    if not source or not _is_local_source(source):
-        return ""
-    mcp = Path(source).expanduser() / ".mcp.json"
-    if not mcp.exists():
-        return ""
-    return (f"note: {mcp} exists and Claude Code loads it as this plugin's MCP servers; "
-            "keep dev servers out of a checkout you install from, or install from GitHub")
-
-
 def run(argv: Sequence[str], hooks: Hooks | None = None) -> tuple[list[HostResult], argparse.Namespace]:
     """Parse ``argv`` and run it; returns the per-host results. Raises ``ValueError`` on bad input."""
     hooks = hooks or Hooks()
@@ -397,22 +451,28 @@ def run(argv: Sequence[str], hooks: Hooks | None = None) -> tuple[list[HostResul
     hosts = _parse_hosts(args.host, hooks)
     dry_run = bool(getattr(args, "dry_run", False))
     control = bool(getattr(args, "control", False))
+    source = getattr(args, "source", None)
+    local = source if args.verb == "setup" and source and _is_local_source(source) else ""
+    staged = str(stage_dir()) if local else ""
+    stage_note = ""
+    if local:
+        if dry_run:
+            stage_note = f"would stage the files git would commit from {local} into {staged}"
+        elif any(h in STAGED_HOSTS and hooks.which(h) for h in hosts):
+            copied = hooks.stage(local, Path(staged))
+            stage_note = f"staged {copied} files from {local} into {staged}"
     results: list[HostResult] = []
     for host in hosts:
         if args.verb == "setup":
-            steps = plan_setup(host, source=args.source, control=control, yes=args.yes)
+            host_source = staged if staged and host in STAGED_HOSTS else source
+            steps = plan_setup(host, source=host_source, control=control, yes=args.yes)
         elif args.verb == "uninstall":
             steps = plan_uninstall(host, control=control)
         else:
             steps = plan_status(host)
         result = run_host(host, steps, hooks, dry_run=dry_run, verb=args.verb)
-        if args.verb == "setup" and result.status == "ok":
-            warning = local_source_warning(args.source) if host == "claude" else ""
-            if host == "codex" and args.source and _is_local_source(args.source):
-                warning = ("note: codex plugin add has hung against a local-path marketplace; if it blocks, "
-                           "install Codex from the GitHub source (omit --source)")
-            if warning:
-                result.detail += "\n" + warning
+        if stage_note and host in STAGED_HOSTS and result.status == "ok":
+            result.detail += "\n" + stage_note
         results.append(result)
     if not hosts:
         results.append(HostResult(
