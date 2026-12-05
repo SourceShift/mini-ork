@@ -370,6 +370,36 @@ def effective_status(acs: Iterable[AC], ledger_rows: Iterable[dict]) -> dict[str
     return status
 
 
+_STEP_TEXT_FIELDS = ("description", "action", "title", "name")
+
+
+def _step_fields(step: dict, index: int) -> tuple[str, str]:
+    """``(step_id, text)`` for one plan step in either supported shape.
+
+    Plans are not shaped alike: a framework-edit plan uses ``{"id",
+    "description"}`` while a code-fix plan uses ``{"step", "action"}``.
+    ``step_id`` is the first non-empty of ``id``, ``step`` (stringified), else
+    ``step-<index + 1>`` — never an empty string.  ``text`` joins the non-empty
+    ``description`` / ``action`` / ``title`` / ``name`` values with a newline,
+    so an AC id mentioned in any of them counts.
+    """
+    step_id = ""
+    for field in ("id", "step"):
+        value = step.get(field)
+        if value is not None and str(value).strip():
+            step_id = str(value).strip()
+            break
+    if not step_id:
+        step_id = "step-%d" % (index + 1)
+
+    parts = []
+    for field in _STEP_TEXT_FIELDS:
+        value = step.get(field)
+        if value is not None and str(value).strip():
+            parts.append(str(value).strip())
+    return step_id, "\n".join(parts)
+
+
 def _mentioned_ids(text: str) -> set[str]:
     """The normalised AC ids mentioned anywhere in ``text``."""
     return {_normalise_id(tok) for tok in _AC_ID_RE.findall(text or "")}
@@ -391,16 +421,21 @@ def plan_coverage(acs: Iterable[AC], plan: dict) -> dict:
 
     step_mentions: set[str] = set()
     unanchored: list[str] = []
-    for step in decomposition:
-        description = str(step.get("description", ""))
-        mentioned = _mentioned_ids(description)
+    for index, step in enumerate(decomposition):
+        if not isinstance(step, dict):
+            continue
+        step_id, text = _step_fields(step, index)
+        mentioned = _mentioned_ids(text)
         if not mentioned:
-            unanchored.append(str(step.get("id", "")))
+            unanchored.append(step_id)
         step_mentions |= mentioned
 
     check_mentions: set[str] = set()
-    for check in checks:
-        check_mentions |= _mentioned_ids(str(check.get("description", "")))
+    for index, check in enumerate(checks):
+        if not isinstance(check, dict):
+            continue
+        _check_id, text = _step_fields(check, index)
+        check_mentions |= _mentioned_ids(text)
 
     ac_ids = [ac.id for ac in acs]
     uncovered = [ac_id for ac_id in ac_ids if ac_id not in step_mentions]

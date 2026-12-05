@@ -143,6 +143,54 @@ def test_smoke_refuted_prerequisite_blocks_dependants_and_fails(tmp_path):
     assert data["coverage"]["uncovered_acs"] == ["AC3"]
 
 
+def test_smoke_code_fix_step_shape_covers_acs_and_reports_ids(tmp_path):
+    """The CLI reads a code-fix plan whose steps use ``step`` / ``action``."""
+    kickoff = tmp_path / "kickoff.md"
+    kickoff.write_text(
+        "# Smoke kickoff\n\n## Acceptance criteria\n\n"
+        "- AC1: the first criterion\n"
+        "- AC2: the second criterion\n",
+        encoding="utf-8",
+    )
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "decomposition": [
+                    {
+                        "step": 1,
+                        "node_type": "implementer",
+                        "action": "implement AC1 and AC2",
+                    },
+                    {
+                        "step": 2,
+                        "node_type": "verifier",
+                        "action": "tidy up, no criterion named",
+                    },
+                ],
+                "verifier_contract": {
+                    "checks": [
+                        {"id": "check-1", "description": "AC1 holds"},
+                        {"id": "check-2", "description": "AC2 holds"},
+                    ]
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+    proc = _run_cli("--kickoff", str(kickoff), "--plan", str(plan), "--json")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    coverage = _payload(proc.stdout)["coverage"]
+    assert coverage["uncovered_acs"] == []
+    assert coverage["unchecked_acs"] == []
+    assert "" not in coverage["unanchored_steps"]
+    assert coverage["unanchored_steps"] == ["2"]
+    assert coverage["covered"] is True
+
+
 def test_smoke_repaired_ledger_and_plan_pass_every_ac(tmp_path):
     kickoff, ledger, plan = _write_inputs(tmp_path)
 

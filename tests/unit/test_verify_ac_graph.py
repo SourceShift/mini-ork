@@ -332,6 +332,81 @@ def test_plan_coverage_without_acs_is_null_never_true():
     assert coverage["reason"] == "no ACs declared"
 
 
+def test_plan_coverage_reads_the_code_fix_step_shape():
+    acs = parse_acs(_kickoff("AC1: first\n"))
+    plan = {
+        "decomposition": [
+            {"step": 1, "node_type": "implementer", "action": "implement AC1"}
+        ],
+        "verifier_contract": {
+            "checks": [{"id": "check-a", "description": "AC1 passes"}]
+        },
+    }
+    coverage = plan_coverage(acs, plan)
+    assert coverage["uncovered_acs"] == []
+    assert coverage["unanchored_steps"] == []
+    assert coverage["covered"] is True
+
+
+def test_plan_coverage_reports_a_code_fix_step_id_as_a_string():
+    acs = parse_acs(_kickoff("AC1: first\n"))
+    plan = {
+        "decomposition": [
+            {"step": 1, "node_type": "implementer", "action": "refactor internals"}
+        ],
+        "verifier_contract": {
+            "checks": [{"id": "check-a", "description": "AC1 passes"}]
+        },
+    }
+    coverage = plan_coverage(acs, plan)
+    assert coverage["unanchored_steps"] == ["1"]
+    assert "" not in coverage["unanchored_steps"]
+
+
+def test_plan_coverage_synthesizes_ids_for_idless_steps():
+    acs = parse_acs(_kickoff("AC1: first\n"))
+    plan = {
+        "decomposition": [
+            {"description": "no criterion named"},
+            {"action": "still no criterion named"},
+        ],
+        "verifier_contract": {
+            "checks": [{"id": "check-a", "description": "AC1 passes"}]
+        },
+    }
+    coverage = plan_coverage(acs, plan)
+    assert coverage["unanchored_steps"] == ["step-1", "step-2"]
+    assert "" not in coverage["unanchored_steps"]
+
+
+def test_plan_coverage_counts_an_ac_named_in_a_title():
+    acs = parse_acs(_kickoff("AC1: first\n"))
+    plan = {
+        "decomposition": [{"id": "step-a", "title": "make AC1 hold"}],
+        "verifier_contract": {
+            "checks": [{"id": "check-a", "description": "AC1 passes"}]
+        },
+    }
+    coverage = plan_coverage(acs, plan)
+    assert coverage["uncovered_acs"] == []
+    assert coverage["covered"] is True
+
+
+def test_plan_coverage_skips_non_dict_steps():
+    acs = parse_acs(_kickoff("AC1: first\n"))
+    plan = {
+        "decomposition": [42, {"id": "step-a", "description": "covers AC1"}],
+        "verifier_contract": {
+            "checks": ["not a dict", {"id": "check-a", "description": "AC1 passes"}]
+        },
+    }
+    coverage = plan_coverage(acs, plan)
+    assert coverage["uncovered_acs"] == []
+    assert coverage["unchecked_acs"] == []
+    assert coverage["unanchored_steps"] == []
+    assert coverage["covered"] is True
+
+
 # --------------------------------------------------------- priority_decision
 
 
