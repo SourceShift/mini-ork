@@ -65,6 +65,14 @@
 #   MO_SUITE_STRENGTHEN_MAX_TESTS   generated tests to keep (default 3, 1..10)
 #   MO_SUITE_STRENGTHEN_TIMEOUT_S   per-run pytest timeout (default 60, >=1)
 #   MO_SUITE_STRENGTHEN_BUDGET_S    wall budget for the whole pass (default 240)
+#   MO_CHANGED_LINES                shadow (default) | gate | 0|off — after a
+#                                   replay PASS, record whether at least one
+#                                   overlap test executed a changed statement
+#                                   (shadow: record only; gate: levels.py may
+#                                   downgrade target to UNVERIFIED)
+#   MO_CHANGED_LINES_PYTHON         interpreter that owns coverage+pytest
+#                                   (default: this verifier's own sys.executable)
+#   MO_CHANGED_LINES_TIMEOUT_S      changed-line measurement timeout (default 300)
 
 from __future__ import annotations
 import json
@@ -1311,6 +1319,12 @@ STRENGTHEN = None
 # returns; emitted into every later payload as `flake_registry`. In `off` mode
 # it stays None so the payload is byte-identical to the pre-registry verifier.
 FLAKE_REGISTRY = None
+# The changed-line coverage record for this replay, or None. Set right after a
+# replay PASS (pytest only); emitted into the payload as `changed_lines`. In
+# `off` mode it stays None so the payload is byte-identical to the pre-VF-K9
+# verifier. It NEVER changes `pass` or the exit code — the gating consumer is
+# `mini_ork.verify.levels.derive_levels`.
+CHANGED_LINES = None
 
 
 def run_suite(log, env=None):  # returns the exit code, never raises
@@ -1364,6 +1378,13 @@ def emit(passed, reason, post_rc, replay=None, adequacy=None):
         kind = _suite_failure_kind(post_rc)
         if kind:
             payload["failure_kind"] = kind
+    # `changed_lines` is emitted BEFORE `flake_registry` rather than simply
+    # appended: tests/unit/test_codefix_flake_registry_verifier.py:188 asserts
+    # that `flake_registry` is the LAST payload key, and that existing test may
+    # not change. This deliberately deviates from the kickoff's "appended after
+    # the existing keys"; when the registry is off `changed_lines` is last.
+    if CHANGED_LINES is not None:
+        payload["changed_lines"] = CHANGED_LINES
     if FLAKE_REGISTRY is not None:
         payload["flake_registry"] = FLAKE_REGISTRY
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
@@ -1405,6 +1426,11 @@ def emit_unverified(post_rc, reason, replay=None, adequacy=None, flag="replay_un
     payload["suite_green"] = post_rc == 0
     if replay_applicable is False:
         payload["replay_applicable"] = False
+    # Emitted before `flake_registry` because
+    # tests/unit/test_codefix_flake_registry_verifier.py:188 asserts
+    # `flake_registry` is the LAST payload key (see `emit` above).
+    if CHANGED_LINES is not None:
+        payload["changed_lines"] = CHANGED_LINES
     if FLAKE_REGISTRY is not None:
         payload["flake_registry"] = FLAKE_REGISTRY
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
@@ -1920,6 +1946,135 @@ def _replay_applies(cmd, results_dir, post_log=None):
     return False
 
 
+def _changed_lines_mode() -> str:
+    """``"off"``, ``"gate"`` or ``"shadow"`` (default) for ``MO_CHANGED_LINES``.
+
+    Mirrors ``mini_ork.certify.codefix_terms.mode``: a typo never gates — only
+    an explicit ``1``/``gate`` enables gate mode and only
+    ``0``/``off``/``false``/``no`` disables the measurement entirely.
+    """
+    raw = str(os.environ.get("MO_CHANGED_LINES", "") or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return "off"
+    if raw in ("1", "gate"):
+        return "gate"
+    return "shadow"
+
+
+def _changed_lines_python() -> str:
+    """The interpreter to measure with (the verifier's own by default)."""
+    return os.environ.get("MO_CHANGED_LINES_PYTHON") or sys.executable
+
+
+def _changed_lines_timeout() -> float:
+    """The measurement timeout in seconds (default 300, never non-positive).
+
+    A malformed or non-positive value falls back to the default rather than
+    raising: the measurement must never break a verifier run.
+    """
+    raw = os.environ.get("MO_CHANGED_LINES_TIMEOUT_S", "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 300.0
+    return value if value > 0 else 300.0
+
+
+def _is_pytest_command(cmd) -> bool:
+    """True when ``cmd`` drives pytest — the same detection the replay uses.
+
+    ``detect_runners`` classifies pytest by substring, jest/vitest by shell
+    word; checking its ``pytest`` membership keeps this decision in lockstep
+    with ``_replay_applies``/``replay_check``. When the runner classifier is
+    unavailable (no ``mini_ork`` on path), fall back to the same substring.
+    """
+    if _runner_detection_available():
+        try:
+            return "pytest" in detect_runners(cmd)
+        except Exception:                       # pragma: no cover — defensive
+            return "pytest" in (cmd or "")
+    return "pytest" in (cmd or "")
+
+
+def _measure_changed_lines(rep):
+    """The ``changed_lines`` payload block for a replay PASS, or None.
+
+    Called only after a pytest replay PASS (and only when the mode is not
+    ``off``). Measures whether the overlap tests executed a changed Python
+    statement and records:
+
+      - ``would_block`` when the measurement is MEASURED, the change holds at
+        least one executable statement, and NO overlap test touched it;
+      - the merged ``overlap_touching`` ids.
+
+    The helper is an instrument, never a gate: any exception is recorded as an
+    ``UNVERIFIED`` block with ``would_block: false`` and never fails the run.
+    """
+    mode = _changed_lines_mode()
+    if mode == "off":
+        return None
+    if not _is_pytest_command(CMD):
+        return None
+
+    # Resolve every env-reading value BEFORE the environment is scrubbed: the
+    # base ref reads MINI_ORK_HOME/MINI_ORK_RUN_ID and both knobs below are
+    # MO_* keys that `_child_env()` strips from the target's environment.
+    base = _run_dir_base_ref() or "HEAD"
+    python = _changed_lines_python()
+    timeout_s = _changed_lines_timeout()
+    overlap = sorted(rep.get("overlap") or [])
+    # The measurement runs agent-authored tests inside the target repo, so it
+    # must see the SAME scrubbed environment as every other target-repo test
+    # execution (`run_suite` uses `_child_env()`, the replay uses
+    # `scrubbed_test_env()`). `changed_lines.measure` snapshots
+    # `dict(os.environ)` for its coverage subprocess, so this scope is what it
+    # sees. See mini_ork/verify/test_env.py for the leak this closes.
+    target_env = _child_env()
+    scrub = {key: None for key in os.environ if key not in target_env}
+    try:
+        from mini_ork.context import scoped_environ
+        from mini_ork.verify import changed_lines as _changed_lines
+        with scoped_environ(scrub):
+            report = _changed_lines.measure(
+                os.getcwd(),
+                base,
+                overlap,
+                python=python,
+                timeout_s=timeout_s,
+            )
+        status = report.get("status")
+        statements = report.get("statements_changed")
+        touching = sorted(
+            set(overlap) & set(report.get("tests_touching_change") or [])
+        )
+        would_block = (
+            status == "MEASURED"
+            and isinstance(statements, int)
+            and statements > 0
+            and not touching
+        )
+        return {
+            "mode": mode,
+            "status": status,
+            "reason": report.get("reason", ""),
+            "statements_changed": statements,
+            "executed_changed": report.get("executed_changed"),
+            "coverage_ratio": report.get("coverage_ratio"),
+            "overlap_touching": touching,
+            "would_block": would_block,
+            # The interpreter that actually ran the measurement, so a gate
+            # reader can tell it apart from the one in the target test command.
+            "tool": report.get("tool"),
+        }
+    except Exception as exc:            # noqa: BLE001 — never fail the verifier
+        return {
+            "mode": mode,
+            "status": "UNVERIFIED",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "would_block": False,
+        }
+
+
 def _track_flake_registry(rep):
     """Record this replay and consult the per-repo flake registry.
 
@@ -2002,9 +2157,10 @@ def _run_replay_check():
 
 
 def main():
-    global BASE_RC, TARGET_WAIVER, FLAKE_REGISTRY
+    global BASE_RC, TARGET_WAIVER, FLAKE_REGISTRY, CHANGED_LINES
 
     FLAKE_REGISTRY = None
+    CHANGED_LINES = None
 
     if not CMD:
         sys.stderr.write("[test] no test command detected — skipping (pass)\n")
@@ -2106,6 +2262,11 @@ def main():
                     replay=rep,
                     flag="flake_registry_unverified",
                 )
+            # ── Changed-line coverage: did the overlap exercise the change? ──
+            # An instrument only: it records `changed_lines` in the payload and
+            # never touches `pass`. `levels.py` is the consumer that gates.
+            if replay_result.get("passed"):
+                CHANGED_LINES = _measure_changed_lines(rep)
             if replay_result.get("unverified"):
                 return emit_unverified(post_rc, replay_result["reason"],
                                        replay=replay_result.get("replay"),

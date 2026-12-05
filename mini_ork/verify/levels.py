@@ -675,6 +675,23 @@ def derive_levels(run_dir, task_class=None):
     else:
         reasons["target"] = "verifier_test.json: target not proven"
 
+    # changed-lines gate — the fail-to-pass proof must have EXECUTED a changed
+    # statement. Only a gate-mode record that measured MEASURED with no overlap
+    # test touching the change withholds `target`; the recorded mode decides
+    # (never the environment), any other shape leaves today's verdict, and the
+    # rule never produces REFUTED.
+    changed_lines = T.get("changed_lines")
+    if (
+        vector["target"] == PROVEN
+        and isinstance(changed_lines, dict)
+        and changed_lines.get("mode") == "gate"
+        and changed_lines.get("would_block") is True
+    ):
+        vector["target"] = UNVERIFIED
+        reasons["target"] = (
+            "changed-lines: no fail-to-pass test executed a changed statement"
+        )
+
     # preserve — no regression against a green base. `au` downgrades PROVEN: the
     # suite is the only witness for "no regression" and was measured unable to
     # detect faults in the changed files. `ru` does not affect preserve (rc==0
