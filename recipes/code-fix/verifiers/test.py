@@ -40,6 +40,10 @@
 #   MINI_ORK_RUN_ID      current run id (used in log path)
 #   MO_TEST_BASELINE     set to 0 to disable baseline (revert to absolute gating)
 #   MO_CODEFIX_REPLAY    set to 0 to disable the delta-gate replay (default ON)
+#   MO_FLAKE_REGISTRY    shadow (default) | 1|enforce | 0|off — consult the
+#                        per-repo flake registry before accepting a replay pass;
+#                        enforce abstains when the whole overlap has flake history
+#   MO_FLAKE_REGISTRY_MIN  flaky observations before a test counts (default 1, 1..100)
 #   MO_SUITE_ADEQUACY               DEFAULT ON; set to 0 to skip the mutant-kill audit
 #   MO_SUITE_ADEQUACY_MAX_MUTANTS   cap on generated mutants (default 12, 1..50)
 #   MO_SUITE_ADEQUACY_MIN_SCORE     adequacy threshold (default 0.6, 0..1)
@@ -1303,6 +1307,10 @@ CERTIFY_REPORT = os.path.join(LOG_DIR, "certify_terms.json")
 # emitted into the payload as `suite_strengthening`. It NEVER changes `pass` or
 # the exit code.
 STRENGTHEN = None
+# The flake-registry record for this replay, or None. Set right after a replay
+# returns; emitted into every later payload as `flake_registry`. In `off` mode
+# it stays None so the payload is byte-identical to the pre-registry verifier.
+FLAKE_REGISTRY = None
 
 
 def run_suite(log, env=None):  # returns the exit code, never raises
@@ -1356,6 +1364,8 @@ def emit(passed, reason, post_rc, replay=None, adequacy=None):
         kind = _suite_failure_kind(post_rc)
         if kind:
             payload["failure_kind"] = kind
+    if FLAKE_REGISTRY is not None:
+        payload["flake_registry"] = FLAKE_REGISTRY
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
     return 0 if passed else 1
 
@@ -1395,6 +1405,8 @@ def emit_unverified(post_rc, reason, replay=None, adequacy=None, flag="replay_un
     payload["suite_green"] = post_rc == 0
     if replay_applicable is False:
         payload["replay_applicable"] = False
+    if FLAKE_REGISTRY is not None:
+        payload["flake_registry"] = FLAKE_REGISTRY
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
     return 0
 
@@ -1908,6 +1920,48 @@ def _replay_applies(cmd, results_dir, post_log=None):
     return False
 
 
+def _track_flake_registry(rep):
+    """Record this replay and consult the per-repo flake registry.
+
+    Returns the payload block ``{"mode", "recorded", "known_flaky",
+    "would_block"}`` for a configured, non-off registry, else ``None``. The
+    registry is an instrument, not a gate: every failure is swallowed here so
+    an unwritable or unavailable registry can never fail a verifier run.
+    """
+    try:
+        from mini_ork.verify import flake_registry as _flake_registry
+        fr_mode = _flake_registry.mode()
+    except Exception as exc:            # noqa: BLE001 — never fail the verifier
+        # Recorded, not hidden: a broken registry must not read like "off".
+        return {"mode": "error", "recorded": False, "known_flaky": [],
+                "would_block": False, "error": f"{type(exc).__name__}: {exc}"}
+    if fr_mode == "off":
+        return None
+    overlap = list(rep.get("overlap") or [])
+    flaky_ids = list(rep.get("flaky") or [])
+    recorded = False
+    try:
+        observed = sorted(set(overlap) | set(flaky_ids))
+        rec = _flake_registry.record(
+            os.getcwd(), flaky=flaky_ids, observed=observed,
+            run_id=MINI_ORK_RUN_ID,
+        )
+        recorded = isinstance(rec, dict) and "error" not in rec
+    except Exception:                   # noqa: BLE001 — never fail the verifier
+        recorded = False
+    try:
+        hits = _flake_registry.known_flaky(os.getcwd(), overlap)
+    except Exception:                   # noqa: BLE001 — never fail the verifier
+        hits = []
+    would_block = bool(overlap) and set(overlap).issubset(set(hits))
+    return {
+        "mode": fr_mode,
+        "recorded": recorded,
+        "known_flaky": hits,
+        "would_block": would_block,
+    }
+
+
 def _run_replay_check():
     """Run the delta-gate replay. Returns the replay_check() dict, or None if skipped.
 
@@ -1948,7 +2002,9 @@ def _run_replay_check():
 
 
 def main():
-    global BASE_RC, TARGET_WAIVER
+    global BASE_RC, TARGET_WAIVER, FLAKE_REGISTRY
+
+    FLAKE_REGISTRY = None
 
     if not CMD:
         sys.stderr.write("[test] no test command detected — skipping (pass)\n")
@@ -2036,6 +2092,20 @@ def main():
             replay_result = _run_replay_check()
             if replay_result is None:
                 return _green_pass("post-patch suite green (replay skipped: certify unavailable or not a git repo)", post_rc)
+            # ── Flake registry: record this replay, consult the history ─────
+            rep = replay_result.get("replay") or {}
+            FLAKE_REGISTRY = _track_flake_registry(rep)
+            if (replay_result.get("passed")
+                    and FLAKE_REGISTRY is not None
+                    and FLAKE_REGISTRY["mode"] == "enforce"
+                    and FLAKE_REGISTRY["would_block"]):
+                return emit_unverified(
+                    post_rc,
+                    "overlap rests only on tests with a flake history: "
+                    + ", ".join(FLAKE_REGISTRY["known_flaky"]),
+                    replay=rep,
+                    flag="flake_registry_unverified",
+                )
             if replay_result.get("unverified"):
                 return emit_unverified(post_rc, replay_result["reason"],
                                        replay=replay_result.get("replay"),
