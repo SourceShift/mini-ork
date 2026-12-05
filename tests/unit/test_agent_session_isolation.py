@@ -254,5 +254,25 @@ def test_rubric_argv_carries_isolation(monkeypatch, tmp_path):
     assert cmd[cmd.index("--settings") + 1] == str(SETTINGS)
 
 
+# ── the VF-K5 edit guard rides the same settings file ────────────────────────
+
+
+def test_edit_guard_hook_registered_for_edit_tools():
+    data = json.loads(SETTINGS.read_text())
+    entries = data["hooks"]["PreToolUse"]
+    edit_entries = [
+        entry
+        for entry in entries
+        if {"Edit", "Write", "MultiEdit"}
+        <= {part.strip() for part in entry.get("matcher", "").split("|")}
+    ]
+    assert edit_entries, "expected a PreToolUse hook covering Edit, Write and MultiEdit"
+    command_hooks = [
+        hook for hook in edit_entries[0].get("hooks", []) if hook.get("type") == "command"
+    ]
+    assert command_hooks, "the edit entry must carry a type:command hook"
+    assert "mini_ork.verify.edit_guard" in command_hooks[0]["command"]
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))

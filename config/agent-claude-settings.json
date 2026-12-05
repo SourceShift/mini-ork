@@ -8,7 +8,10 @@
   "hooks": {
     "PreToolUse": [
       {"matcher": "Bash", "hooks": [{"type": "command",
-        "command": "if command -v rtk >/dev/null 2>&1; then exec rtk hook claude; fi; cat >/dev/null"}]}
+        "command": "if command -v rtk >/dev/null 2>&1; then exec rtk hook claude; fi; cat >/dev/null"}]},
+      {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command",
+        "command": "ROOT=\"${MINI_ORK_ROOT:-${MINI_ORK_ENGINE_ROOT:-}}\"; if [ -n \"${MINI_ORK_RUN_DIR:-}\" ] && [ -n \"$ROOT\" ]; then PYTHONPATH=\"$ROOT${PYTHONPATH:+:$PYTHONPATH}\" exec python3 -m mini_ork.verify.edit_guard; fi; cat >/dev/null",
+        "timeout": 10}]}
     ]
   }
 }
