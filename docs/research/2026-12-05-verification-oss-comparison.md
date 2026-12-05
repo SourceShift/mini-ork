@@ -32,8 +32,8 @@ below was checked against the code on 2026-12-05, not only the docs.
    attestation, no input-digest binding beyond the git tree, and no independent
    re-run.
 4. **Coverage holes in the instruments themselves:** mutation adequacy is
-   Python-only, flaky tests have no state of their own, and nothing measures
-   whether a test executed the *changed lines*.
+   Python-only, a fully flaky overlap is scored as a fail rather than an
+   abstention, and nothing measures whether a test executed the *changed lines*.
 5. **The OSS winners enforce simple things; mini-ork measures sophisticated
    things in shadow.** Probe validity and the evidence ledger are off by
    default, the certify terms and promotion guards run in shadow, and ⑩ is
@@ -86,6 +86,13 @@ below was checked against the code on 2026-12-05, not only the docs.
   a reproduction (`evidence.broken_probe`). Test-weakening edits are refused
   (`recipes/code-fix/verifiers/test.py:904`). Gating is baseline-relative
   F2P/P2P, as in SWE-bench.
+- **The overlap is flake-checked and split by failure class.** When the
+  fail-to-pass overlap is non-empty, the replay runs both sides a second time
+  and keeps only tests stable on both (`MO_REPLAY_FLAKE_RERUN`, default on;
+  `certify/oracle.py:390` for pytest, `:548` for the jest/vitest/go/cargo
+  adapters). A base failure that was a collection or load error is reported as
+  `weak_overlap`, separately from a real assertion failure (`strong_overlap`).
+  That is the distinction Otter++ ranks on and SWT-bench misses.
 - **Certificates are signed.** Ed25519 plus a hash-chained audit row
   (`mini_ork/certify/seal.py`). The format is custom, though (see R5).
 
@@ -156,7 +163,7 @@ flowchart LR
   S --> P["publisher: winner still needs every required level PROVEN"]
 ```
 
-### R2. An explicit FLAKY outcome, never rerun-until-green
+### R2. Flakiness as an abstention, with memory across runs
 
 **Others.**
 - **FlakeFlagger** (10,000 reruns): 10 reruns find about ¼ of the flaky tests,
@@ -168,22 +175,38 @@ flowchart LR
 - **TestGen-LLM** admits a generated test only after 5 stable runs.
 
 **mini-ork today.**
-- The replay intersects base failures over two runs (`certify/oracle.py:298`);
-  drop-outs are recorded as `flaky`.
-- The candidate-side pass is never re-run, so a flaky pass can produce a false
-  PROVEN on `target`.
-- Generated tests (suite strengthening, the authored independent check) have no
-  stability requirement.
-- There is no memory of flakiness across runs.
+- **The re-run exists.** When the fail-to-pass overlap is non-empty, the replay
+  runs *both* sides a second time. The final overlap is
+  `(cand_pass₁ ∩ cand_pass₂) ∩ (base_fail₁ ∩ base_fail₂)`, the drop-outs are
+  listed as `flaky`, and a re-run that cannot produce outcomes abstains
+  (`certify/oracle.py:294`, `:390`, `:548`).
+- **An entirely flaky overlap is a fail, not an abstention.** If nothing
+  survives the re-run, the result is `passed: False, unverified: False` with
+  reason `tests-do-not-exercise-change (flaky: …)` (`certify/oracle.py:429`).
+  The test verifier emits it as a fail (`recipes/code-fix/verifiers/test.py:2058`),
+  which sends the run back to the implementer and, once the retry rounds are
+  spent, to rollback. A fix whose proving tests merely flickered is treated as
+  a wrong fix. Under mini-ork's own rule, a measurement that could
+  not settle should abstain and keep the tree.
+- **Two runs is a minimal stability check.** Per FlakeFlagger, a test that
+  stays stable over 2 runs is weak evidence that it is not flaky.
+- **Generated tests are admitted on a single run per side.** Suite
+  strengthening's candidate/base runs (`gates/suite_strengthen.py`) and the
+  independent check's base/candidate pair (`certify/codefix_terms.py`) are not
+  repeated.
+- **There is no memory of flakiness across runs.** The same test can flicker in
+  every run and be judged fresh each time.
 
 **Proposal.**
-1. **Re-run the overlap.** Re-run the F2P overlap tests on the candidate *k*
-   times. Any instability makes `target` `UNVERIFIED` with `failure_kind: flaky`.
-2. **Stable before admission.** Generated tests must pass *k*/*k* on the
-   candidate before they are admitted.
-3. **A flake registry.** A `test_flakes` table in state.db, keyed by
-   repo + test id. A test with a flake history can never be the *sole* evidence
-   for `target`.
+1. **A flaky-only overlap abstains.** When the re-run empties a non-empty
+   overlap, return `unverified: True` with `failure_kind: flaky`: the publish is
+   withheld, the tree is kept, nothing is rolled back.
+2. **Stable before admission.** Generated tests must reproduce *k*/*k* on base
+   and pass *k*/*k* on the candidate before they are admitted (TestGen-LLM uses
+   5).
+3. **A flake registry.** A `test_flakes` table in state.db, keyed by repo + test
+   id, fed by every replay's `flaky` list. A test with a flake history can never
+   be the *sole* evidence for `target`.
 4. **Triage with coverage.** Once R3 exists, a failure on a test that executed
    no changed line is classified pre-existing or flaky, not a regression.
 
