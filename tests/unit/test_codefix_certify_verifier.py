@@ -132,6 +132,10 @@ def test_off_no_certify_key_byte_identical(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(repo)
     mod = _load_verifier(monkeypatch, tmp_path)
     monkeypatch.setenv("MO_CODEFIX_CERTIFY", "0")
+    # The flake-registry and changed-lines shadow keys are not this test's
+    # subject; switch them off so the pinned key set stays about certify.
+    monkeypatch.setenv("MO_FLAKE_REGISTRY", "0")
+    monkeypatch.setenv("MO_CHANGED_LINES", "0")
     calls = _install_stubs(mod, monkeypatch, tmp_path)
     rc, out, _err = _run_main(mod, capsys)
     assert rc == 0 and out["pass"] is True

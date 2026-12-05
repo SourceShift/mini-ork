@@ -392,6 +392,11 @@ def _invoke(repo: Path, tmp_path: Path, *, replay: str, run_id: str,
     env["MINI_ORK_RUN_ID"] = run_id
     env["MO_CODEFIX_REPLAY"] = replay
     env.pop("MO_SUITE_ADEQUACY", None)  # DEFAULT ON now; only set when pinned
+    # The flake registry and changed-lines instruments add their own shadow
+    # payload keys by default; these tests pin the adequacy audit, so keep the
+    # payload shape about adequacy alone.
+    env["MO_FLAKE_REGISTRY"] = "0"
+    env["MO_CHANGED_LINES"] = "0"
     if adequacy is not None:
         env["MO_SUITE_ADEQUACY"] = adequacy
     env["MINI_ORK_TEST_CMD"] = MINI_ORK_TEST_CMD
