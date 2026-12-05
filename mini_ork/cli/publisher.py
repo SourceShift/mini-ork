@@ -142,6 +142,54 @@ def _note(db, run_id, note):
     _pv.record_note(db, run_id, note)
 
 
+_WAIVERS_APPLIED_FILE = "waivers-applied.json"
+
+
+def _run_kickoff_sha256(run_dir, db, run_id):
+    """The run's kickoff sha, from ``task_runs.kickoff_sha256`` else its kickoff file.
+
+    A waiver scoped to a kickoff sha must match the contract the run actually
+    received. The row's column is authoritative (delegation records it); when the
+    DB, the row or the column is unavailable, fall back to hashing the run dir's
+    ``kickoff.md``. Never raises: an unknown sha simply means no kickoff-scoped
+    waiver matches, and a run_id-scoped one still does.
+    """
+    sha = ""
+    if db and run_id and os.path.isfile(db):
+        try:
+            import sqlite3  # noqa: PLC0415
+            con = sqlite3.connect(db, timeout=15.0)
+            try:
+                row = con.execute(
+                    "SELECT kickoff_sha256 FROM task_runs WHERE id = ?",
+                    (run_id,)).fetchone()
+            finally:
+                con.close()
+            if row and row[0]:
+                sha = str(row[0])
+        except Exception:  # fallback-guard: allow: an unreadable run row means no kickoff-scoped waiver matches
+            sha = ""
+    if not sha and run_dir:
+        try:
+            with open(os.path.join(run_dir, "kickoff.md"), "rb") as fh:
+                sha = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:  # fallback-guard: allow: a missing kickoff file means no kickoff-scoped waiver matches
+            sha = ""
+    return sha or None
+
+
+def _write_waivers_applied(run_dir, covering, levels):
+    """Record which waivers let this run publish — the verdict is never rewritten."""
+    if not run_dir:
+        return
+    try:
+        with open(os.path.join(run_dir, _WAIVERS_APPLIED_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"waivers": covering, "levels": levels,
+                       "decision": "publish_with_waiver"}, fh, indent=1)
+    except OSError:  # fallback-guard: allow: the publish itself already succeeded; this is a record for the run dir
+        pass
+
+
 # The markers an attempt writes for a revise/retry loop. They describe the
 # attempt that produced them, so a publish archives them instead of leaving a
 # dead attempt's narrative at the run-dir root (RB-16). ``publish-abstain.json``
@@ -681,14 +729,48 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             print(f"  [BLOCK] publisher: level vector REFUTED ({detail})")
             return 1, "levels_refuted"
         if decision == "abstain":
-            print(f"  [ABSTAIN] publisher: level vector not proven ({detail}) — publish withheld")
-            _note(db, run_id,
-                  f"publisher: level vector not proven ({detail}) — publish withheld")
-            _record_publish_abstain(
-                run_dir, "levels_unverified", f"level vector not proven ({detail})")
-            set_status(db, run_id, "failed")
-            return 0, "levels_unverified"
-        print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
+            # A waiver never rewrites the verdict; it only lets this abstain
+            # publish. A REFUTED level or an empty required set can never be
+            # covered (see waivers.covers_all), and any register failure is
+            # treated as not covered so the withhold stays fail-closed.
+            from mini_ork.verify import waivers as _waivers  # noqa: PLC0415
+            home = context_env("MINI_ORK_HOME", ".mini-ork")
+            try:
+                covered, covering, rejected = _waivers.covers_all(
+                    home,
+                    run_id=run_id,
+                    kickoff_sha256=_run_kickoff_sha256(run_dir, db, run_id),
+                    vector=rep["levels"],
+                    required=rep["levels_required"],
+                )
+            except Exception as exc:  # fallback-guard: allow: any register failure withholds the publish instead of crashing it
+                print(f"  [warn] publisher: waiver lookup failed ({exc}); "
+                      "treating as not covered")
+                covered, covering, rejected = False, [], []
+            if covered:
+                ids = ", ".join(str(w.get("id")) for w in covering)
+                approvers = ", ".join(
+                    sorted({str(w.get("approver")) for w in covering
+                            if w.get("approver")}))
+                print(f"  [ok] publisher: level vector not proven ({detail}) "
+                      f"— published with waiver(s) {ids} (approver {approvers})")
+                _write_waivers_applied(run_dir, covering, rep["levels"])
+                _note(db, run_id,
+                      f"publisher: published with waiver(s) {ids} "
+                      f"(approver {approvers})")
+            else:
+                print(f"  [ABSTAIN] publisher: level vector not proven ({detail}) — publish withheld")
+                note = f"publisher: level vector not proven ({detail}) — publish withheld"
+                if rejected:
+                    note += "; rejected waiver(s): " + "; ".join(
+                        f"{w.get('id')}: {w.get('why')}" for w in rejected)
+                _note(db, run_id, note)
+                _record_publish_abstain(
+                    run_dir, "levels_unverified", f"level vector not proven ({detail})")
+                set_status(db, run_id, "failed")
+                return 0, "levels_unverified"
+        else:
+            print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
     # ── probe validity (I1, MO_PROBE_VALIDITY=1|shadow|enforce, default OFF): a
     # verify that proved nothing, an aliased probe, or a probe that already
     # passes on the untouched tree cannot publish. `shadow` evaluates and
