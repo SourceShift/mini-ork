@@ -15,6 +15,8 @@ exercised directly.
 from __future__ import annotations
 
 import importlib.util
+import json
+import pathlib
 import sqlite3
 from pathlib import Path
 
@@ -258,3 +260,370 @@ def test_all_passing_suite_has_no_harness_defects_and_no_report(verifier, tmp_pa
     assert result["rc"] == 0
     assert result["harness_defects"] == []
     assert not (run_dir / REPORT).exists()
+
+
+# ── self_inflicted_faults ───────────────────────────────────────────────────
+# A spec test that breaks in its OWN code (helper arity, a crash in a non-test
+# helper, a NameError) never reaches the code under test. `harness_defects`
+# only knows pytest usage errors, so these are classified separately.
+
+_FIXTURE_SPEC = '''\
+from pathlib import Path
+
+
+def _strengthen(monkeypatch, trees, *, base):
+    return base
+
+
+def build_run_dir(tmp):
+    (Path(tmp) / "run" / "sub").mkdir()
+    return tmp
+
+
+def helper_probe(value):
+    return value
+'''
+
+
+def _spec_on_disk(tmp_path: Path) -> tuple[Path, Path]:
+    spec_dir = tmp_path / "spec-tests"
+    spec_dir.mkdir()
+    spec_file = spec_dir / "test_spec_fixture.py"
+    spec_file.write_text(_FIXTURE_SPEC, encoding="utf-8")
+    return spec_dir, spec_file
+
+
+def _trace_block(unit: str, frames, e_line: str, footer: str) -> str:
+    lines = ["_" * 30 + f" {unit} " + "_" * 30]
+    for path, lineno, func in frames:
+        lines.append(f"{path}:{lineno}: in {func}")
+    lines.append("E   " + e_line)
+    lines.append(footer)
+    return "\n".join(lines)
+
+
+def _trace(*blocks: str) -> str:
+    return "=" * 25 + " FAILURES " + "=" * 25 + "\n" + "\n".join(blocks) + "\n"
+
+
+def _stdlib_file() -> str:
+    return str(Path(pathlib.__file__).resolve())
+
+
+def _repo_file() -> Path:
+    package = REPO / "mini_ork"
+    for name in ("context.py", "__init__.py"):
+        if (package / name).is_file():
+            return (package / name).resolve()
+    return next(package.glob("*.py")).resolve()
+
+
+def test_arity_helper_defined_in_spec_file_is_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'the K3 arity case (helper defined in the spec file →
+    self-inflicted)'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    output = _trace(_trace_block(
+        "test_k3_arity",
+        [(str(spec_file), 12, "test_k3_arity")],
+        "TypeError: _strengthen() missing 1 required positional argument: 'monkeypatch'",
+        f"{spec_file}:12: TypeError"))
+
+    found = verifier.self_inflicted_faults(output, str(spec_dir))
+
+    assert set(found) == {"test_k3_arity"}, found
+    reason = found["test_k3_arity"]
+    assert reason.startswith("self-inflicted TypeError in ")
+    assert f"{spec_file}:12" in reason
+    assert reason.endswith("the code under test was never reached")
+
+
+def test_arity_naming_callable_not_in_spec_file_is_not_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'the same `TypeError` wording naming a function NOT defined in
+    the spec file (e.g. the module under test's `recheck()`) → NOT
+    self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    output = _trace(_trace_block(
+        "test_foreign_callable",
+        [(str(spec_file), 9, "test_foreign_callable")],
+        "TypeError: recheck() missing 1 required positional argument: 'baseline'",
+        f"{spec_file}:9: TypeError"))
+
+    assert verifier.self_inflicted_faults(output, str(spec_dir)) == {}
+
+
+def test_filenotfound_under_build_run_dir_is_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'the K12b `FileNotFoundError` raised under helper
+    `build_run_dir` with only spec-file and stdlib frames → self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    stdlib = _stdlib_file()
+    output = _trace(_trace_block(
+        "test_k12b",
+        [(str(spec_file), 20, "test_k12b"),
+         (str(spec_file), 81, "build_run_dir"),
+         (stdlib, 1032, "mkdir")],
+        "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/x/run/sub'",
+        f"{stdlib}:1032: FileNotFoundError"))
+
+    found = verifier.self_inflicted_faults(output, str(spec_dir))
+
+    assert set(found) == {"test_k12b"}, found
+    assert "build_run_dir" in found["test_k12b"]
+
+
+def test_filenotfound_directly_in_test_body_is_not_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'a `FileNotFoundError` raised directly in a `test_*` function
+    (the implementation did not write a file) → NOT self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    stdlib = _stdlib_file()
+    output = _trace(_trace_block(
+        "test_missing_artefact",
+        [(str(spec_file), 7, "test_missing_artefact"),
+         (stdlib, 415, "read_text")],
+        "FileNotFoundError: [Errno 2] No such file or directory: 'state/run/artifact.json'",
+        f"{stdlib}:415: FileNotFoundError"))
+
+    assert verifier.self_inflicted_faults(output, str(spec_dir)) == {}
+
+
+def test_repo_frame_outside_spec_dir_is_not_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'any frame inside the repo outside the spec dir → NOT
+    self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    repo_file = _repo_file()
+    output = _trace(_trace_block(
+        "test_repo_frame",
+        [(str(spec_file), 15, "test_repo_frame"),
+         (str(spec_file), 30, "helper_probe"),
+         (str(repo_file), 88, "load")],
+        "ValueError: could not resolve the run root",
+        f"{repo_file}:88: ValueError"))
+
+    assert verifier.self_inflicted_faults(output, str(spec_dir)) == {}
+
+
+def test_assertionerror_in_helper_is_not_self_inflicted(verifier, tmp_path):
+    """Kickoff: '`AssertionError` in a helper → NOT self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    output = _trace(_trace_block(
+        "test_asserts",
+        [(str(spec_file), 40, "test_asserts"),
+         (str(spec_file), 52, "helper_probe")],
+        "assert 1 == 2",
+        f"{spec_file}:52: AssertionError"))
+
+    assert verifier.self_inflicted_faults(output, str(spec_dir)) == {}
+
+
+def test_nameerror_in_a_test_is_self_inflicted(verifier, tmp_path):
+    """Kickoff: '`NameError` in a test → self-inflicted'."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    output = _trace(_trace_block(
+        "test_nameerror",
+        [(str(spec_file), 60, "test_nameerror")],
+        "NameError: name 'expcted' is not defined",
+        f"{spec_file}:60: NameError"))
+
+    found = verifier.self_inflicted_faults(output, str(spec_dir))
+
+    assert set(found) == {"test_nameerror"}, found
+    assert "self-inflicted NameError in " in found["test_nameerror"]
+
+
+def _bare_trace_block(unit: str, locations, e_line: str, footer: str) -> str:
+    """A block shaped like real pytest's long output: no ``in <func>`` on the
+    location lines (pytest prints the function name only on intermediate
+    frames, never on the entry frame or the closing footer)."""
+    lines = ["_" * 30 + f" {unit} " + "_" * 30]
+    for path, lineno in locations:
+        lines.append(f"{path}:{lineno}:")
+    lines.append("E   " + e_line)
+    lines.append(footer)
+    return "\n".join(lines)
+
+
+def test_helper_body_crash_without_in_frame_is_self_inflicted(verifier, tmp_path):
+    """Kickoff: 'a crash inside a non-`test_*` helper' — real pytest prints the
+    innermost location as `<path>:<line>: KeyError` with no `in <func>`, so the
+    function has to be recovered from the source rather than guessed from the
+    unit name (which starts with `test_` and would hide the fault)."""
+    spec_dir, spec_file = _spec_on_disk(tmp_path)
+    # `_FIXTURE_SPEC` line 9 is the body of `build_run_dir`.
+    output = _trace(_bare_trace_block(
+        "test_helper_key",
+        [(str(spec_file), 9)],
+        "KeyError: 'missing'",
+        f"{spec_file}:9: KeyError"))
+
+    found = verifier.self_inflicted_faults(output, str(spec_dir))
+
+    assert set(found) == {"test_helper_key"}, found
+    assert "(build_run_dir)" in found["test_helper_key"]
+
+
+def test_module_level_nameerror_is_keyed_to_its_file(verifier, tmp_path):
+    """Kickoff: 'a NameError/SyntaxError in the test' — a module-level NameError
+    is a pytest collection error, whose header is `ERROR collecting <file>.py`.
+    The prefix must be stripped so the reason can reach the module's tests."""
+    spec_dir = tmp_path / "spec-tests"
+    spec_dir.mkdir()
+    spec_file = spec_dir / "test_spec_module.py"
+    module = str(spec_file)
+    output = "\n".join([
+        "==================================== ERRORS ====================================",
+        "____________________ ERROR collecting test_spec_module.py _____________________",
+        f"{module}:3: in <module>",
+        "    BROKEN = undefined_name",
+        "E   NameError: name 'undefined_name' is not defined",
+        "=========================== short test summary info ============================",
+        "ERROR test_spec_module.py - NameError: name 'undefined_name' is not defined",
+    ])
+
+    found = verifier.self_inflicted_faults(output, str(spec_dir))
+
+    assert set(found) == {"test_spec_module.py"}, found
+    assert "self-inflicted NameError" in found["test_spec_module.py"]
+
+
+# ── the payload: an all-harness suite abstains ─────────────────────────────
+
+SUITE_SELF_INFLICTED = (
+    "from pathlib import Path\n"
+    "\n"
+    "\n"
+    "def _strengthen(monkeypatch, trees, *, base):\n"
+    "    return base\n"
+    "\n"
+    "\n"
+    "def build_run_dir(tmp):\n"
+    '    (Path(tmp) / "run" / "sub").mkdir()\n'
+    "    return tmp\n"
+    "\n"
+    "\n"
+    "def test_arity():\n"
+    '    """Kickoff: the helper is called with the wrong arity."""\n'
+    '    _strengthen(["t"], base=2)\n'
+    "\n"
+    "\n"
+    "def test_mkdir(tmp_path):\n"
+    '    """Kickoff: the fixture helper mkdirs under a missing parent."""\n'
+    "    build_run_dir(tmp_path)\n"
+)
+
+MIXED_EXTRA = (
+    "\n\n"
+    "def test_plain():\n"
+    '    """Kickoff: a real refutation still gates the run."""\n'
+    "    assert False\n"
+)
+
+
+def _payload(verifier, run_dir: Path) -> tuple[int, dict]:
+    rc = verifier._normal(str(run_dir))
+    return rc, json.loads(
+        (run_dir / "verifier_spec-tests.json").read_text(encoding="utf-8"))
+
+
+def test_all_self_inflicted_suite_payload_is_an_abstention(verifier, tmp_path, monkeypatch):
+    """Kickoff: an all-harness suite yields verdict/status `unverified` and
+    `failure_kind: harness`; the defect report is still filed."""
+    run_dir = _make_run_dir(tmp_path, monkeypatch, SUITE_SELF_INFLICTED)
+
+    rc, payload = _payload(verifier, run_dir)
+
+    assert rc == 1
+    assert payload["pass"] is False
+    assert payload["verdict"] == "unverified", payload["verdict"]
+    assert payload["status"] == "unverified", payload.get("status")
+    assert payload["failure_kind"] == "harness", payload.get("failure_kind")
+    assert sorted(payload["harness_defects"]) == ["test_arity", "test_mkdir"]
+    assert payload["harness_defect_report"]
+    assert (run_dir / REPORT).is_file()
+
+
+def test_mixed_suite_payload_keeps_fail_verdict(verifier, tmp_path, monkeypatch):
+    """Kickoff: 'a mixed suite keeps `verdict == "fail"`.'"""
+    run_dir = _make_run_dir(tmp_path, monkeypatch, SUITE_SELF_INFLICTED + MIXED_EXTRA)
+
+    rc, payload = _payload(verifier, run_dir)
+
+    assert rc == 1
+    assert payload["verdict"] == "fail", payload["verdict"]
+    assert payload.get("status") != "unverified", payload.get("status")
+    assert payload.get("failure_kind") != "harness", payload.get("failure_kind")
+    assert not (run_dir / REPORT).exists()
+
+
+# A genuine refutation and a self-inflicted fault can share a bare unit name
+# across two spec files; the reason must never cross files.
+SUITE_NAMEERROR = (
+    "def test_payload():\n"
+    '    """Kickoff: a NameError is the test\'s own fault."""\n'
+    "    return missing_name + 1\n"
+)
+
+SUITE_ASSERTION = (
+    "def test_payload():\n"
+    '    """Kickoff: a real refutation still gates the run."""\n'
+    "    assert False\n"
+)
+
+
+def test_same_unit_in_another_file_does_not_inherit_a_reason(verifier, tmp_path, monkeypatch):
+    """Done-When 2: a real refutation in `test_spec_second.py::test_payload`
+    must not abstain because `test_spec_subject.py::test_payload` is a NameError
+    with the same bare unit name."""
+    run_dir = _make_run_dir(tmp_path, monkeypatch, SUITE_NAMEERROR)
+    (run_dir / "spec-tests" / "test_spec_second.py").write_text(
+        SUITE_ASSERTION, encoding="utf-8")
+
+    rc, payload = _payload(verifier, run_dir)
+
+    assert rc == 1
+    assert payload["verdict"] == "fail", payload["verdict"]
+    assert payload.get("status") != "unverified", payload.get("status")
+    by_test = {failure["test"]: failure for failure in payload["failures"]}
+    assert "harness_defect" in by_test[f"{SPEC_FILE}::test_payload"]
+    assert "harness_defect" not in by_test["test_spec_second.py::test_payload"]
+    assert not (run_dir / REPORT).exists()
+
+
+SUITE_MODULE_ERROR = (
+    "BROKEN = undefined_name\n"
+    "\n"
+    "\n"
+    "def test_x():\n"
+    '    """Kickoff: a module-level NameError breaks the import."""\n'
+    "    assert True\n"
+)
+
+
+def test_module_level_nameerror_abstains(verifier, tmp_path, monkeypatch):
+    """Done-When 1/3: pytest reports a collection error; the module's selected
+    tests are marked and the suite abstains rather than refuting."""
+    run_dir = _make_run_dir(tmp_path, monkeypatch, SUITE_MODULE_ERROR)
+
+    rc, payload = _payload(verifier, run_dir)
+
+    assert rc == 1
+    assert payload["pass"] is False
+    assert payload["verdict"] == "unverified", payload["verdict"]
+    assert payload["status"] == "unverified", payload.get("status")
+    assert payload["failure_kind"] == "harness", payload.get("failure_kind")
+    assert any("test_x" in failure["test"] for failure in payload["failures"])
+    assert (run_dir / REPORT).is_file()
+
+
+def test_unparsable_spec_file_abstains(verifier, tmp_path, monkeypatch):
+    """Done-When 1: a SyntaxError in a spec file never reaches pytest, but it is
+    still the author's own broken code — so it abstains instead of refuting."""
+    run_dir = _make_run_dir(tmp_path, monkeypatch, "def test_x(:\n    pass\n")
+
+    rc, payload = _payload(verifier, run_dir)
+
+    assert rc == 1
+    assert payload["pass"] is False
+    assert payload["verdict"] == "unverified", payload["verdict"]
+    assert payload["status"] == "unverified", payload.get("status")
+    assert payload["failure_kind"] == "harness", payload.get("failure_kind")
+    assert payload["failed_checks"] == ["spec-tests-parse"]
+    assert (run_dir / REPORT).is_file()

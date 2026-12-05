@@ -1289,6 +1289,330 @@ def harness_defects(output: str) -> dict[str, str]:
     return found
 
 
+# ── self-inflicted fault classification ─────────────────────────────────────
+# `harness_defects` above knows only pytest USAGE errors (fixture misuse). A
+# spec test can also break in its OWN code: its helper called with the wrong
+# arity, a crash inside a non-`test_` helper, a NameError typo. No
+# implementation can make such a test pass, yet the traceback never reaches the
+# code under test — so it measured nothing and must abstain, not refute.
+#
+# A frame line is `<path>:<line>: in <func>`; the innermost frame of the
+# traceback is the block's closing `<path>:<line>: <ExceptionType>` footer
+# (pytest omits `in <func>` there), and pytest's `auto` style can print a bare
+# `<path>:<line>: ` location for the test frame whose source it just showed.
+_FRAME_IN_RE = re.compile(r"^(?P<path>.+?\.py):(?P<line>\d+): in (?P<func>.+)$")
+_FRAME_FOOTER_RE = re.compile(
+    r"^(?P<path>.+?\.py):(?P<line>\d+): (?P<exc>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$")
+_FRAME_BARE_RE = re.compile(r"^(?P<path>.+?\.py):(?P<line>\d+):\s*$")
+# A TypeError from a wrong call arity names the callable it was calling and the
+# argument it wanted: `_strengthen() missing 1 required positional argument`.
+_ARITY_RE = re.compile(
+    r"(\w+)\(\) (?:missing \d+ required|takes \d+ positional"
+    r"|got an unexpected keyword|got multiple values)")
+# A plain assertion is a judgement about the change; it is never self-inflicted.
+_NOT_SELF_INFLICTED_TYPES = frozenset({"AssertionError", "Failed", "XPassed"})
+# Types that are self-inflicted wherever they are raised in a spec-only trace:
+# they name a fault in the test's own source, not a refuted requirement.
+_UNCONDITIONAL_SELF_INFLICTED = frozenset({
+    "NameError", "SyntaxError", "IndentationError", "UnboundLocalError"})
+# Types that are only self-inflicted when the innermost spec-file frame is a
+# non-`test_` helper: raised directly in a `test_` body they mean the change
+# failed to produce the artefact the test asked for.
+_HELPER_FAULT_TYPES = frozenset({
+    "FileNotFoundError", "FileExistsError", "NotADirectoryError", "IsADirectoryError",
+    "PermissionError", "KeyError", "IndexError", "AttributeError", "TypeError",
+    "ValueError"})
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+# A module that raises on import (a module-level NameError) is a collection
+# error: the header names only the file, not a unit. The prefix is stripped so
+# the block can be applied to every selected test in that file.
+_COLLECT_ERROR_PREFIXES = ("ERROR collecting ",)
+
+
+def _strip_block_prefix(name: str) -> tuple[str, bool]:
+    """``(token, is_collection_error)`` for one pytest block header."""
+    for prefix in _SETUP_ERROR_PREFIXES:
+        if name.startswith(prefix):
+            return name[len(prefix):], False
+    for prefix in _COLLECT_ERROR_PREFIXES:
+        if name.startswith(prefix):
+            target = name[len(prefix):].strip()
+            return os.path.basename(target), True
+    return name, False
+
+
+def _traceback_blocks(output: str) -> list[dict]:
+    """``[{"unit", "frames", "e_line", "collecting"}]`` from pytest's output.
+
+    Blocks are opened by the same `___ unit ___` header `harness_defects` walks;
+    a `===` section banner closes one so the `-rA` summary is never read as a
+    frame. Each frame carries its raw path, line and (when pytest prints it)
+    function name; a footer frame also carries the raised exception type. A
+    collection error (`ERROR collecting <file>`) has ``collecting`` true and
+    ``unit`` set to the module file it names."""
+    blocks: list[dict] = []
+    current: dict | None = None
+    for raw in output.splitlines():
+        line = raw.strip()
+        header = _TRACEBACK_HEADER_RE.match(line)
+        if header:
+            name = header.group(1)
+            # pytest separates traceback frames with `_ _ _ _`; that line
+            # matches the header shape but names nothing.
+            if any(ch.isalnum() for ch in name):
+                name, collecting = _strip_block_prefix(name)
+                current = {"unit": _unit_key(name), "frames": [], "e_line": "",
+                           "collecting": collecting}
+                blocks.append(current)
+            continue
+        if line.startswith("==="):
+            current = None
+            continue
+        if current is None:
+            continue
+        frame_in = _FRAME_IN_RE.match(line)
+        if frame_in:
+            current["frames"].append({"path": frame_in.group("path"),
+                                      "line": int(frame_in.group("line")),
+                                      "func": frame_in.group("func").strip(),
+                                      "exc": None})
+            continue
+        footer = _FRAME_FOOTER_RE.match(line)
+        if footer:
+            current["frames"].append({"path": footer.group("path"),
+                                      "line": int(footer.group("line")),
+                                      "func": None,
+                                      "exc": footer.group("exc")})
+            continue
+        bare = _FRAME_BARE_RE.match(line)
+        if bare:
+            current["frames"].append({"path": bare.group("path"),
+                                      "line": int(bare.group("line")),
+                                      "func": None, "exc": None})
+            continue
+        if not current["e_line"]:
+            exception = _EXCEPTION_LINE_RE.match(raw)
+            if exception:
+                current["e_line"] = " ".join(exception.group(1).split())
+    return blocks
+
+
+def _block_exception(block: dict) -> tuple[str, str]:
+    """``(ExceptionType, message)`` for one block's failure.
+
+    The `E` line carries `Type: message` for a named exception, but assertion
+    rewriting prints a bare `E   assert 1 == 2`; the traceback footer is the
+    only place that type appears, so it is the fallback (and the authority when
+    both exist)."""
+    exc = ""
+    for frame in block["frames"]:
+        if frame.get("exc"):
+            exc = frame["exc"]
+    text = block["e_line"]
+    typed = re.match(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):\s*(.*)$", text)
+    if typed:
+        exc = exc or typed.group(1)
+        return exc, typed.group(2)
+    return exc, text
+
+
+def _resolved_path(path: str | None) -> str | None:
+    """A frame path made absolute against pytest's cwd, or None.
+
+    pytest prints frame paths relative to its own working directory, which is
+    ``spec_cwd()`` — not necessarily the verifier's cwd. A path that cannot be
+    resolved is reported as None, which callers treat as inside the repository:
+    the fail-safe direction is to NOT excuse a failure."""
+    if not path:
+        return None
+    try:
+        return os.path.realpath(os.path.join(spec_cwd(), path))
+    except (OSError, ValueError):
+        return None
+
+
+def _path_under(path: str, root: str) -> bool:
+    root = root.rstrip(os.sep) or os.sep
+    return path == root or path.startswith(root + os.sep)
+
+
+def _spec_defines(spec_path: str | None, name: str) -> bool:
+    """True when `name` is declared by a `def <name>(` line in the spec file."""
+    if not spec_path or not os.path.isfile(spec_path):
+        return False
+    try:
+        with open(spec_path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return False
+    return re.search(r"(?m)^\s*def\s+" + re.escape(name) + r"\s*\(", text) is not None
+
+
+def _parse_error_reason(spec_path: str) -> str | None:
+    """A self-inflicted reason for a spec file that does not parse, or None.
+
+    pytest never runs an unparsable file, so its SyntaxError/IndentationError
+    never reaches the traceback classifier. The error is still in the author's
+    own file, so it is reported here in the same shape (file, line, function).
+    Any other read failure returns None so the caller keeps the old verdict."""
+    try:
+        with open(spec_path, encoding="utf-8", errors="replace") as fh:
+            ast.parse(fh.read(), filename=spec_path)
+    except SyntaxError as exc:
+        line = exc.lineno or 0
+        return (f"self-inflicted {type(exc).__name__} in {spec_path}:{line} "
+                "(<module>); the code under test was never reached")
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+_FUNCTION_SPAN_CACHE: dict[str, tuple[tuple[int, int, str], ...]] = {}
+
+
+def _function_spans(spec_path: str) -> tuple[tuple[int, int, str], ...]:
+    """``(start, end, name)`` for every function in `spec_path` (cached).
+
+    A file that cannot be read or parsed yields no spans, so callers fall back
+    to the block's unit name rather than guessing."""
+    cached = _FUNCTION_SPAN_CACHE.get(spec_path)
+    if cached is not None:
+        return cached
+    spans: list[tuple[int, int, str]] = []
+    try:
+        with open(spec_path, encoding="utf-8", errors="replace") as fh:
+            tree = ast.parse(fh.read(), filename=spec_path)
+    except (OSError, SyntaxError, ValueError):
+        spans_t: tuple[tuple[int, int, str], ...] = ()
+    else:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end = getattr(node, "end_lineno", None) or node.lineno
+                spans.append((node.lineno, end, node.name))
+        spans_t = tuple(spans)
+    _FUNCTION_SPAN_CACHE[spec_path] = spans_t
+    return spans_t
+
+
+def _enclosing_function(spec_path: str | None, line: int) -> str | None:
+    """The innermost function in `spec_path` whose body contains `line`.
+
+    pytest's long traceback prints the entry frame and the final exception
+    location WITHOUT ``in <func>`` (only intermediate frames carry it), so the
+    function name has to be recovered from the source. The innermost match (the
+    greatest start line) wins, so a nested helper is not mistaken for the test
+    that defines it."""
+    if not spec_path:
+        return None
+    best: tuple[int, str] | None = None
+    for start, end, name in _function_spans(spec_path):
+        if start <= line <= end and (best is None or start > best[0]):
+            best = (start, name)
+    return best[1] if best else None
+
+
+def _frame_function(spec_path: str, frame: dict, block: dict) -> str:
+    """The function a frame died in, recovered from source when pytest omits it.
+
+    The footer that closes a traceback carries no ``in <func>``. When another
+    frame in the same block names the same file and line, pytest DID print the
+    function there, so that explicit name wins over the AST guess."""
+    func = frame.get("func")
+    if func and _IDENTIFIER_RE.match(func):
+        return func
+    for other in block.get("frames", ()):
+        if other is frame:
+            continue
+        if other["line"] != frame["line"]:
+            continue
+        if _resolved_path(other["path"]) != spec_path:
+            continue
+        other_func = other.get("func")
+        if other_func and _IDENTIFIER_RE.match(other_func):
+            return other_func
+    resolved = _enclosing_function(spec_path, frame["line"])
+    if resolved:
+        return resolved
+    if block.get("collecting"):
+        return "<module>"
+    unit = block["unit"]
+    return unit if _IDENTIFIER_RE.match(unit) else "helper"
+
+
+def _self_inflicted_records(output: str, spec_dir_path: str) -> list[dict]:
+    """Classified self-inflicted failures, each with the spec file it belongs to.
+
+    A record is ``{"unit", "file", "scope", "reason"}``. ``scope`` is
+    ``"module"`` for a collection error — pytest named only the file, so the
+    reason applies to every selected test in it — and ``"unit"`` otherwise.
+    Recording the file lets the caller refuse to attach a reason to a
+    same-named test in a DIFFERENT file (which would turn a real refutation
+    into an abstention)."""
+    repo = os.path.realpath(spec_cwd())
+    spec = os.path.realpath(spec_dir_path)
+
+    def frame_allowed(frame_path: str | None) -> bool:
+        resolved = _resolved_path(frame_path)
+        if resolved is None:
+            return False  # fail safe: an unresolvable path counts as in-repo
+        if _path_under(resolved, spec):
+            return True
+        return not _path_under(resolved, repo)
+
+    records: list[dict] = []
+    for block in _traceback_blocks(output):
+        frames = block["frames"]
+        exc_type, message = _block_exception(block)
+        if not exc_type or exc_type in _NOT_SELF_INFLICTED_TYPES:
+            continue
+        if not frames or any(not frame_allowed(f["path"]) for f in frames):
+            continue
+        innermost: tuple[str, dict] | None = None
+        for frame in reversed(frames):
+            resolved = _resolved_path(frame["path"])
+            if resolved is not None and _path_under(resolved, spec):
+                innermost = (resolved, frame)
+                break
+        if innermost is None:
+            continue  # no spec-file frame: nothing the author's own file raised
+        spec_path, frame = innermost
+        func = _frame_function(spec_path, frame, block)
+        inflicted = exc_type in _UNCONDITIONAL_SELF_INFLICTED
+        if exc_type == "TypeError" and not inflicted:
+            arity = _ARITY_RE.search(message)
+            inflicted = bool(arity and _spec_defines(spec_path, arity.group(1)))
+        if not inflicted:
+            inflicted = exc_type in _HELPER_FAULT_TYPES and not func.startswith("test_")
+        if not inflicted:
+            continue
+        reason = (f"self-inflicted {exc_type} in {spec_path}:{frame['line']} ({func}); "
+                  "the code under test was never reached")
+        records.append({
+            "unit": block["unit"],
+            "file": os.path.basename(spec_path),
+            "scope": "module" if block.get("collecting") else "unit",
+            "reason": reason,
+        })
+    return records
+
+
+def self_inflicted_faults(output: str, spec_dir_path: str) -> dict[str, str]:
+    """``{unit name: reason}`` for failures raised in the spec test's own code.
+
+    Same unit keys as `harness_defects`. A failure is self-inflicted only when
+    every traceback frame is either under the spec dir or outside the repo
+    (stdlib / site-packages) — a frame inside the repo being verified but
+    outside the spec dir means the code under test was reached — AND one of:
+    an unconditionally self-inflicted type, an arity TypeError naming a
+    callable the spec file defines, or a helper-typed crash whose innermost
+    spec-file frame is a non-`test_` function. A collection error is keyed by
+    the module file it names."""
+    found: dict[str, str] = {}
+    for record in _self_inflicted_records(output, spec_dir_path):
+        found.setdefault(record["unit"], record["reason"])
+    return found
+
+
 def unselected_executed(output: str, selected: list[str]) -> list[str]:
     """Executed items that were NOT selected — the c:0 violation, if any.
 
@@ -1407,6 +1731,26 @@ def evaluate(run_dir: str, log) -> dict:
         result["error"] = "spec test file(s) do not parse: " + ", ".join(unparsable)
         result["checks"] = [_fail("spec-tests-parse", "every spec test file parses",
                                   result["error"])]
+        # A file the AUTHOR wrote that does not even parse is unsatisfiable by
+        # any implementation, exactly like a self-inflicted traceback — so it
+        # abstains instead of refuting. The test still fails closed (no pass)
+        # and the parse check is still red; only the verdict envelope changes.
+        reasons = {name: _parse_error_reason(os.path.join(path, name))
+                   for name in unparsable}
+        if all(reasons.values()):
+            failures = [{"test": name, "kickoff": "", "harness_defect": reasons[name]}
+                        for name in unparsable]
+            result["failures"] = failures
+            result["harness_defects"] = list(unparsable)
+            result["all_harness_defects"] = True
+            report = os.path.join(run_dir, SPEC_DEFECT_REPORT_NAME)
+            if not os.path.exists(report):
+                try:
+                    with open(report, "x", encoding="utf-8") as fh:
+                        fh.write(_harness_defect_report(failures))
+                except OSError:
+                    pass  # a failed write must never change the gate verdict
+            result["harness_defect_report"] = report
         return result
 
     # Static import-time surgery scan. Reported, never gating: isolation makes a
@@ -1547,8 +1891,24 @@ def evaluate(run_dir: str, log) -> dict:
         result["failures"].append(failure)
 
     harness = harness_defects(output)
+    # Faults the spec test inflicts on itself (a helper called with the wrong
+    # arity, a crash inside a non-`test_` helper, a NameError typo) are the
+    # same kind of unsatisfiable failure, just not pytest usage errors — layer
+    # them on WITHOUT re-marking a unit `harness_defects` already caught, and
+    # only for the spec file the failure actually came from: two files may
+    # reuse a test name, and a reason from one must never excuse the other.
+    self_records = _self_inflicted_records(output, path)
     for failure in result["failures"]:
-        defect = harness.get(_unit_key(failure["test"]))
+        key = _unit_key(failure["test"])
+        defect = harness.get(key)
+        if not defect:
+            file_name = _file_of_nodeid(failure["test"])
+            for record in self_records:
+                if record["file"] != file_name:
+                    continue
+                if record["scope"] == "module" or record["unit"] == key:
+                    defect = record["reason"]
+                    break
         if defect:
             failure["harness_defect"] = defect
     result["harness_defects"] = sorted(
@@ -1584,6 +1944,9 @@ def evaluate(run_dir: str, log) -> dict:
 
     all_harness_defects = (bool(result["failures"])
                            and all(f.get("harness_defect") for f in result["failures"]))
+    # Read by `_normal` to shape the payload as an abstention: the suite
+    # measured nothing about the change, so it must withhold the tree.
+    result["all_harness_defects"] = all_harness_defects
     if all_harness_defects:
         report = os.path.join(run_dir, SPEC_DEFECT_REPORT_NAME)
         if not os.path.exists(report):
@@ -1797,7 +2160,10 @@ def _normal(run_dir: str) -> int:
         # one-line split summary, including "no split declared".
         "probes": result.get("probes", []),
         "held_out": result.get("held_out", ""),
-        "harness_defects": result["harness_defects"],
+        # Unit names (the keys the classifier returns), not nodeids: the
+        # payload is what an operator reads to see WHICH tests are broken. The
+        # evidence record keeps the nodeid form in `result["harness_defects"]`.
+        "harness_defects": sorted(_unit_key(t) for t in result["harness_defects"]),
         "author_node_end": result["author_node_end"],
         "rc": result["rc"],
         "timed_out": result["timed_out"],
@@ -1815,6 +2181,14 @@ def _normal(run_dir: str) -> int:
         payload["error"] = result["error"]
     if result.get("failure_kind"):
         payload["failure_kind"] = result["failure_kind"]
+    if result.get("all_harness_defects"):
+        # Every failure is a defect in the spec test's own code, so the suite
+        # could not judge the change: this is an abstention, not a refutation.
+        # `pass` stays False and the exit code stays today's (1) for a failing
+        # suite; only the verdict envelope changes so the run keeps its tree.
+        payload["verdict"] = "unverified"
+        payload["status"] = "unverified"
+        payload["failure_kind"] = "harness"
     if result.get("harness_defect_report"):
         payload["harness_defect_report"] = result["harness_defect_report"]
     # The executor copies its captured stdout over verifier_spec-tests.json
