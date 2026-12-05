@@ -100,6 +100,55 @@ def _envsubst(s):
 
 _PUBLISH_ABSTAIN_FILE = "publish-abstain.json"
 
+# Verdict attestation (VF-K10a): sign the run's verdict after the publisher's
+# decision. ``MO_ATTEST`` is ON by default; 0/off/false/no turn it off entirely.
+ATTEST_ENV = "MO_ATTEST"
+ATTEST_ERROR_FILE = "attest-error.json"
+
+
+def _attest(run_dir, target, decision):
+    """Sign ``run_dir``'s verdict after a publish/withhold decision.
+
+    Never raises and never changes the decision: any failure (a missing vault
+    key, missing ``cryptography``, an unwritable run dir) is recorded in
+    ``<run_dir>/attest-error.json`` and printed as a warning, then the caller's
+    own return value goes through untouched.
+    """
+    if not run_dir:
+        return
+    from mini_ork.verify import knobs as _knobs  # noqa: PLC0415
+    if not _knobs.flag(ATTEST_ENV, context_env(ATTEST_ENV, "1"), True):
+        return
+    from mini_ork.certify import attestation  # noqa: PLC0415
+    signer = context_env("MO_ATTEST_SIGNER", "") or "local"
+    try:
+        path = attestation.attest_run(
+            run_dir,
+            home=context_env("MINI_ORK_HOME", ".mini-ork"),
+            target_repo=target or None,
+        )
+    except Exception as exc:  # fallback-guard: allow: attestation must never change the decision
+        try:
+            with open(os.path.join(run_dir, ATTEST_ERROR_FILE), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"error": f"{type(exc).__name__}: {exc}",
+                           "decision": decision, "signer": signer}, fh, indent=1)
+        except OSError:
+            pass
+        print(f"  [warn] publisher: attestation failed ({exc}) — decision unchanged")
+        return
+    print(f"  [ok] publisher: verdict attested → {path}")
+
+
+def _publish_target(run_dir):
+    """The target tree this publish writes to: the run's pinned root, else ``MO_TARGET_CWD``.
+
+    One helper for every call site (attestation, probe validity, the evidence
+    ledger, the empty-outputs commit) so the fallback ladder cannot drift.
+    """
+    roots = load_run_roots(run_dir) if run_dir else None
+    return (roots.target if roots else "") or context_env("MO_TARGET_CWD", "")
+
 
 def _record_publish_abstain(run_dir, reason, detail):
     """``publish-abstain.json``: the approved change was NOT committed, and why.
@@ -768,6 +817,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
                 _record_publish_abstain(
                     run_dir, "levels_unverified", f"level vector not proven ({detail})")
                 set_status(db, run_id, "failed")
+                # Attest the WITHHELD decision; the return value below is unchanged.
+                _attest(run_dir, _publish_target(run_dir), "withhold")
                 return 0, "levels_unverified"
         else:
             print(f"  [ok] publisher: level gate pass (required={rep['levels_required'] or None})")
@@ -780,8 +831,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
     from mini_ork.verify import probe_validity as _pv  # noqa: PLC0415
     _pv_mode = _pv.mode()
     if _pv_mode != "off":
-        roots = load_run_roots(run_dir) if run_dir else None
-        target = (roots.target if roots else "") or context_env("MO_TARGET_CWD", "")
+        target = _publish_target(run_dir)
         plan_path = context_env("MINI_ORK_PLAN_PATH", "") or (os.path.join(run_dir, "plan.json") if run_dir else "")
         try:
             plan = json.load(open(plan_path, encoding="utf-8")) if plan_path else {}
@@ -808,8 +858,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
     if _el_mode in ("1", "shadow"):
         from mini_ork.verify import evidence_ledger as _el  # noqa: PLC0415
         from mini_ork.verify import probe_validity as _pv  # noqa: PLC0415
-        roots = load_run_roots(run_dir) if run_dir else None
-        target = (roots.target if roots else "") or context_env("MO_TARGET_CWD", "")
+        target = _publish_target(run_dir)
         shadow = _el_mode == "shadow"
         ok, reason, _report = _el.publish_gate(run_dir=run_dir, target_repo=target,
                                                gate_mode="shadow" if shadow else "enforce")
@@ -840,6 +889,8 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         if db and run_id and os.path.isfile(db):
             from mini_ork.orchestration.run_reaper import finalize_passed  # noqa: PLC0415
             finalize_passed(db, run_id, msg + "; artifact left in the run dir")
+        # Attest the PUBLISHED decision LAST, after finalization. Return unchanged.
+        _attest(run_dir, _publish_target(run_dir), "publish")
         return 0, "done"
     src_name, outputs = "synthesis.md", []
     try:
@@ -854,8 +905,7 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         # M1 empty-outputs: commit the implementer's in-place edits (code-fix recipes)
         # Prefer the pinned target from run_profile.json["roots"] when present;
         # fall back to MO_TARGET_CWD for legacy run dirs without the record.
-        roots = load_run_roots(run_dir) if run_dir else None
-        target_repo = (roots.target if roots else context_env("MO_TARGET_CWD", ""))
+        target_repo = _publish_target(run_dir)
         if not target_repo:
             try:
                 target_repo = subprocess.check_output(
@@ -889,6 +939,10 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             # failure (run-1791785967-43108, 2026-10-12). The abstain still
             # records that nothing was committed; only the status differs.
             if _delegated_to_children(db, run_id):
+                # Not attested: a run that delegated every edit to child runs
+                # delivered nothing of its own, so there is no tree or patch of
+                # its own to bind. The kickoff's two attested decisions are the
+                # level-gate withhold and an actual publish; this is neither.
                 msg = ("publisher: the run delegated its implementation to child runs and its "
                        "contract declares outputs: [] — nothing of its own to deliver")
                 print(f"  [ok] {msg}", file=sys.stderr)
@@ -914,6 +968,9 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
         _archive_stale_attempt_markers(run_dir, db, run_id)
         _clear_publish_abstain(run_dir)
         _mark_published(db, run_id)
+        # The code-fix publish (contract with no outputs:): the in-place edit is
+        # committed above, so attest LAST, after the commit. Return unchanged.
+        _attest(run_dir, target_repo, "publish")
         return 0, "done"
     # ── copy source_artifact → outputs[] + git-commit each.
     # B2-C: recipe-creator meta-recipe references ${MINI_ORK_DERIVED_RECIPE_NAME}; read
@@ -1041,6 +1098,9 @@ def publisher_node(root, run_dir, db, run_id, recipe, task_class, review_file=""
             set_artifact_path(db, run_id, delivered)
     except Exception as exc:  # fallback-guard: allow: the run is already published
         print(f"  [warn] publisher: could not record artifact: {exc}", file=sys.stderr)
+    # Attest the PUBLISHED decision LAST, after every copy/commit/gate, so the
+    # signed subject is the tree that actually shipped. Return value unchanged.
+    _attest(run_dir, _publish_target(run_dir), "publish")
     return 0, "done"
 
 
