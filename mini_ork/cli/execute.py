@@ -1803,56 +1803,84 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
             _emit_orchestrator_armed(db, run_id)
 
         while pending:
-            blocked = []
-            for node_id in pending:
-                parents = set(control_parents.get(node_id, ())) & selected_ids
-                failed = sorted(
-                    parent for parent in parents
-                    if statuses.get(parent) in {"failed", "blocked", "abstained", "paused"}
-                )
-                if failed:
-                    blocked.append((node_id, failed))
-            for node_id, failed in blocked:
-                pending.pop(node_id)
-                abstained_parents = [p for p in failed if statuses.get(p) == "abstained"]
-                paused_parents = [p for p in failed if statuses.get(p) == "paused"]
-                if paused_parents and not abstained_parents and not [
-                    p for p in failed if statuses.get(p) in {"failed", "blocked"}
-                ]:
-                    # Every blocker is paused (reviewing) — propagate the pause
-                    # rather than counting this child as a failure. A paused
-                    # ancestor means a human is reviewing upstream work; we
-                    # leave that hand-off intact and never roll back the edit.
-                    statuses[node_id] = "paused"
-                    pause_count += 1
+            # Propagate terminal parent states (failed / blocked / abstained /
+            # paused) to a fixpoint before any downstream decision. A single
+            # pass only reaches the *children* of already-terminal nodes: a
+            # node classified "abstained" (or blocked) this pass changes the
+            # status its own children read, which the next pass must see.
+            # Without the repeat, grandchildren keep a pending parent, fail the
+            # ``all(... == "success")`` readiness test, and land in the
+            # defensive "unresolved workflow parents" branch below — counted as
+            # failures even though every real blocker abstained.
+            #
+            # Termination: every pass with a non-empty ``blocked`` pops each of
+            # those nodes from ``pending``, so the set strictly shrinks; a pass
+            # that classifies nothing ends the loop.
+            #
+            # The pause drain *owns* everything once a pause has been seen: stop
+            # repeating the moment ``pause_count > 0``. A paused parent must be
+            # drained as paused, not re-classified by a later pass — otherwise a
+            # node with one abstained and one paused parent is counted as
+            # ``blocked by failed parent(s)`` (fail_count++) even though no node
+            # failed, and the edit is rolled back while a human review is still
+            # pending. Once a pause exists, one pass then the drain below is the
+            # old, correct behaviour; the fixpoint still applies to
+            # abstain/fail-only runs where no pause is ever recorded.
+            while True:
+                blocked = []
+                for node_id in pending:
+                    parents = set(control_parents.get(node_id, ())) & selected_ids
+                    failed = sorted(
+                        parent for parent in parents
+                        if statuses.get(parent) in {"failed", "blocked", "abstained", "paused"}
+                    )
+                    if failed:
+                        blocked.append((node_id, failed))
+                if not blocked:
+                    break
+                for node_id, failed in blocked:
+                    pending.pop(node_id)
+                    abstained_parents = [p for p in failed if statuses.get(p) == "abstained"]
+                    paused_parents = [p for p in failed if statuses.get(p) == "paused"]
+                    if paused_parents and not abstained_parents and not [
+                        p for p in failed if statuses.get(p) in {"failed", "blocked"}
+                    ]:
+                        # Every blocker is paused (reviewing) — propagate the pause
+                        # rather than counting this child as a failure. A paused
+                        # ancestor means a human is reviewing upstream work; we
+                        # leave that hand-off intact and never roll back the edit.
+                        statuses[node_id] = "paused"
+                        pause_count += 1
+                        print(
+                            f"  [skip] node_id={node_id} paused: parent(s) awaiting review: "
+                            f"{', '.join(paused_parents)}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    if abstained_parents and len(abstained_parents) == len(failed):
+                        # Every blocker abstained, so a tool that could not run is
+                        # all that stands between this node and its gate: it is
+                        # unverified too, never a failure. Counting these as failures
+                        # is what rolled back a tree no verifier had checked.
+                        statuses[node_id] = "abstained"
+                        abstain_count += 1
+                        print(
+                            f"  [skip] node_id={node_id} unverified: parent(s) abstained: "
+                            f"{', '.join(abstained_parents)}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    # A real failure anywhere in the blocker set outranks an
+                    # abstention (fail-closed): the node is blocked and counted.
+                    statuses[node_id] = "blocked"
+                    fail_count += 1
+                    failed_outcomes[node_id] = "blocked by failed parent(s)"
                     print(
-                        f"  [skip] node_id={node_id} paused: parent(s) awaiting review: "
-                        f"{', '.join(paused_parents)}",
+                        f"  [skip] node_id={node_id} blocked by failed parent(s): {', '.join(failed)}",
                         file=sys.stderr,
                     )
-                    continue
-                if abstained_parents and len(abstained_parents) == len(failed):
-                    # Every blocker abstained, so a tool that could not run is
-                    # all that stands between this node and its gate: it is
-                    # unverified too, never a failure. Counting these as failures
-                    # is what rolled back a tree no verifier had checked.
-                    statuses[node_id] = "abstained"
-                    abstain_count += 1
-                    print(
-                        f"  [skip] node_id={node_id} unverified: parent(s) abstained: "
-                        f"{', '.join(abstained_parents)}",
-                        file=sys.stderr,
-                    )
-                    continue
-                # A real failure anywhere in the blocker set outranks an
-                # abstention (fail-closed): the node is blocked and counted.
-                statuses[node_id] = "blocked"
-                fail_count += 1
-                failed_outcomes[node_id] = "blocked by failed parent(s)"
-                print(
-                    f"  [skip] node_id={node_id} blocked by failed parent(s): {', '.join(failed)}",
-                    file=sys.stderr,
-                )
+                if not pending or pause_count > 0:
+                    break
             if not pending:
                 break
 
