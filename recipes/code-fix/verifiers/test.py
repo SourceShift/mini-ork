@@ -73,6 +73,10 @@
 #   MO_CHANGED_LINES_PYTHON         interpreter that owns coverage+pytest
 #                                   (default: this verifier's own sys.executable)
 #   MO_CHANGED_LINES_TIMEOUT_S      changed-line measurement timeout (default 300)
+#   MO_CODEFIX_CANDIDATE_DIFF         set to 0 to stop recording the exact patch
+#                                   this verifier judged (tracked + untracked
+#                                   changes, real index untouched) to
+#                                   <run_dir>/candidate.diff (default ON)
 
 from __future__ import annotations
 import json
@@ -2156,6 +2160,162 @@ def _run_replay_check():
         _detach_git_worktree(wt)
 
 
+# ── Candidate diff recorder ─────────────────────────────────────────────
+#
+# Every code-fix verification judges a patch: the tracked changes plus every
+# untracked (non-ignored) file in the target working tree, against the run's
+# pre-implementer base. Recording that exact patch to <run_dir>/candidate.diff
+# is what lets `mini_ork.verify.recheck` rebuild the verified tree instead of
+# guessing it from `git diff HEAD` (which omits the untracked files a fix is
+# often delivered as). The recorder is an instrument: it never changes the
+# verdict, never adds a payload key, and every failure is swallowed into a
+# `candidate_diff_error` note in the evidence log.
+#
+# Untracked files are made intent-to-add on a THROWAWAY COPY of the index
+# (GIT_INDEX_FILE), so the real index — and the operator's staged state — is
+# never written.
+
+
+def _candidate_diff_enabled() -> bool:
+    """Whether the recorder may write (``MO_CODEFIX_CANDIDATE_DIFF=0`` opts out)."""
+    raw = os.environ.get("MO_CODEFIX_CANDIDATE_DIFF")
+    if _knobs is not None:
+        try:
+            return _knobs.flag("MO_CODEFIX_CANDIDATE_DIFF", raw, True)
+        except Exception:  # pragma: no cover  # fallback-guard: allow: the explicit parse below reads the same knob
+            pass
+    return str(raw).strip().lower() not in {"0", "off", "false", "no"}
+
+
+def _git_index_path(cwd: str) -> str:
+    """The repo's real index path (worktrees and GIT_INDEX_FILE respected)."""
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-path", "index"],
+        cwd=cwd, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git rev-parse failed: {(proc.stderr or '').strip()[:300]}"
+        )
+    path = proc.stdout.strip()
+    if not path:
+        raise RuntimeError("git rev-parse --git-path index produced no path")
+    return path if os.path.isabs(path) else os.path.join(cwd, path)
+
+
+def _candidate_diff_text(cwd: str, base: str) -> bytes:
+    """``git diff --binary <base>`` of the working tree, untracked files included.
+
+    Untracked, non-ignored files are added intent-to-add on a temporary copy
+    of the real index so they appear in the diff; the real index is untouched
+    and the temp index is removed in a ``finally``.
+    """
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+        cwd=cwd, capture_output=True, text=True,
+    )
+    if listed.returncode != 0:
+        raise RuntimeError(
+            f"git ls-files failed: {(listed.stderr or '').strip()[:300]}"
+        )
+    untracked = [p for p in listed.stdout.split("\0") if p]
+
+    tmp_dir = tempfile.mkdtemp(prefix="mo-candidate-diff-")
+    try:
+        tmp_index = os.path.join(tmp_dir, "index")
+        real_index = _git_index_path(cwd)
+        if os.path.exists(real_index):
+            shutil.copyfile(real_index, tmp_index)
+        env = dict(os.environ)
+        env["GIT_INDEX_FILE"] = tmp_index
+        if not os.path.exists(tmp_index):
+            # No usable real index: seed the temp index from the base tree so
+            # tracked files are diffed as tracked, never as additions.
+            seeded = subprocess.run(
+                ["git", "read-tree", base], cwd=cwd, env=env,
+                capture_output=True, text=True,
+            )
+            if seeded.returncode != 0:
+                raise RuntimeError(
+                    "git read-tree failed: "
+                    + (seeded.stderr or "").strip()[:300]
+                )
+        if untracked:
+            added = subprocess.run(
+                ["git", "add", "-N", "--", *untracked],
+                cwd=cwd, env=env, capture_output=True, text=True,
+            )
+            if added.returncode != 0:
+                raise RuntimeError(
+                    "git add -N failed: "
+                    + (added.stderr or "").strip()[:300]
+                )
+        diff = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "diff", "--binary", base],
+            cwd=cwd, env=env, capture_output=True,
+        )
+        if diff.returncode != 0:
+            raise RuntimeError(
+                "git diff failed: "
+                + (diff.stderr or b"").decode("utf-8", "replace").strip()[:300]
+            )
+        return diff.stdout
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _record_candidate_diff(run_dir: str, base: str) -> None:
+    """Write ``<run_dir>/candidate.diff``; an empty diff clears a stale one."""
+    text = _candidate_diff_text(os.getcwd(), base)
+    target = os.path.join(run_dir, "candidate.diff")
+    if not text.strip():
+        try:
+            os.unlink(target)
+        except FileNotFoundError:
+            pass
+        return
+    fd, tmp = tempfile.mkstemp(
+        dir=run_dir, prefix=".candidate-", suffix=".diff.tmp"
+    )
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_candidate_diff() -> None:
+    """Record the exact patch this verifier judged to ``<run_dir>/candidate.diff``.
+
+    Instrument only: never raises, never changes pass/reason, never adds a
+    payload key. ``MO_CODEFIX_CANDIDATE_DIFF=0`` disables it. The base follows
+    the replay's own convention — ``_run_dir_base_ref() or "HEAD"`` — so the
+    ordinary uncommitted-diff run (dirty tree, ``pre-implementer-ref`` == HEAD)
+    still records. A failure is swallowed into a ``candidate_diff_error`` note
+    in the evidence log (mirrored to stderr).
+    """
+    if not _candidate_diff_enabled():
+        return
+    try:
+        _record_candidate_diff(LOG_DIR, _run_dir_base_ref() or "HEAD")
+    except Exception as exc:            # noqa: BLE001 — never fail the verifier
+        note = f"candidate_diff_error: {type(exc).__name__}: {exc}\n"
+        try:
+            with open(LOG_PATH, "a", encoding="utf-8") as fh:
+                fh.write(note)
+        except OSError:
+            pass
+        try:
+            sys.stderr.write(f"[test] {note}")
+        except Exception:  # pragma: no cover  # fallback-guard: allow: the note is already in the evidence log; a closed stderr must not fail the verifier
+            pass
+
+
 def main():
     global BASE_RC, TARGET_WAIVER, FLAKE_REGISTRY, CHANGED_LINES
 
@@ -2218,6 +2378,12 @@ def main():
 
     try:
         post_rc = run_suite(LOG_PATH, env=post_env)
+
+        # Record the exact patch this run judged (tracked + untracked, real
+        # index untouched) so `mini_ork.verify.recheck` can rebuild it later.
+        # An instrument only: it never raises, never changes the verdict, and
+        # adds no payload key.
+        _write_candidate_diff()
 
         if post_rc == 0:
             # ── Replay applicability (decided BEFORE any base worktree) ─────
