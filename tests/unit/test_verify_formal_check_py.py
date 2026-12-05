@@ -344,7 +344,10 @@ def test_lean_statement_without_a_definition_body_is_frozen(monkeypatch):
     candidate = "structure Point where\n  x : Nat\n  y : Int\n"
     report = fc.check("lean", original, candidate)
     assert report["verdict"] == fc.REFUTED, report
-    assert _rule_violations(report, "spec-changed")
+    # review-634: a non-theorem declaration is frozen as CODE now, not as a
+    # spec line — the whole declaration text must match, so the named rule is
+    # `code-changed` (strictly stricter than the old line-level spec freeze).
+    assert _rule_violations(report, "code-changed")
 
 
 # --- rule 4: annotation allow-list -----------------------------------------
@@ -429,14 +432,17 @@ def test_annotation_comment_lookalike_cannot_hide_code(lang, original, added):
     assert _rule_violations(report, "code-changed")
 
 
-def test_dafny_annotation_with_a_string_literal_and_comment_is_allowed(monkeypatch):
-    _install_fake_run(monkeypatch, probe_stdout="Dafny 4.2.0", checker_stdout="ok")
+def test_dafny_annotation_with_a_string_literal_is_rejected():
+    # review-634: this used to be accepted, but a line carrying a string
+    # literal is never an annotation now — a Rust raw string cannot be parsed
+    # reliably, so the conservative rule rejects every quote-bearing line.
     candidate = DAFNY_ORIGINAL.replace(
         "  var t := a + b;",
         '  assert x == "a"; // a real trailing comment\n  var t := a + b;',
     )
     report = fc.check("dafny", DAFNY_ORIGINAL, candidate)
-    assert report["verdict"] == fc.PROVEN, report
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed")
 
 
 @pytest.mark.parametrize(
@@ -488,6 +494,312 @@ def test_smt_annotation_cannot_carry_a_second_form():
     report = fc.check("smt", SMT_OBLIGATION, candidate)
     assert report["verdict"] == fc.REFUTED, report
     assert _rule_violations(report, "code-changed")
+
+
+# --- review-634 regressions: one per soundness finding ---------------------
+
+
+def test_finding1_lean_constant_postulate_is_an_escape_token():
+    # A frozen theorem can be "proved" by postulating it as a `constant`.
+    original = "theorem t : 2 + 2 = 4 := by rfl\n"
+    candidate = "constant foo : 2 + 2 = 5\ntheorem t := foo\n"
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    escapes = _rule_violations(report, "escape-token")
+    assert escapes and "constant" in escapes[0]["token"]
+
+
+def test_finding2_lean_statement_after_an_inner_default_is_spec_changed():
+    # The old freeze truncated at the FIRST `:=`, leaving the goal mutable when
+    # a default argument introduced an earlier one at bracket depth 1.
+    original = "theorem t (x : Nat := 0) : x = x := by rfl\n"
+    candidate = "theorem t (x : Nat := 0) : True := by rfl\n"
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "spec-changed")
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "/- note -/ axiom cheat : False",
+        "private axiom cheat : False",
+    ],
+)
+def test_finding3_lean_axiom_anywhere_is_an_escape_token(added):
+    # The old `^`-anchored, line-local pattern missed a comment prefix and a
+    # modifier prefix alike.
+    reference = "theorem t : True := by trivial\n"
+    report = fc.check("lean", reference, reference + added + "\n")
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "escape-token")
+
+
+def test_finding3_lean_axiom_is_counted_not_masked_by_a_comment():
+    # Presence alone would let an original comment mentioning "axiom" mask a
+    # real new axiom; the count rule exposes it.
+    original = "-- the axiom rule is strict\ntheorem t : True := by trivial\n"
+    candidate = original + "axiom cheat : False\n"
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "escape-token")
+
+
+def test_finding4_verus_raw_string_line_is_code_changed():
+    # `_strip_comments` misparses a Rust raw string, so code could ride on a
+    # line the allow-list saw as an annotation.
+    original = "fn main() {\n}\n"
+    candidate = 'fn main() {\n  assert(x == r#"a//b"#.len()); x = 0;\n}\n'
+    report = fc.check("verus", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed")
+
+
+def test_finding4_dafny_string_literal_line_is_code_changed():
+    original = "method m() {\n}\n"
+    candidate = 'method m() {\n  assert s == "//"; x := 0;\n}\n'
+    report = fc.check("dafny", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed")
+
+
+def test_finding5_lean_def_rewrite_while_proving_theorem_is_code_changed():
+    # Lean `code_may_change` let the candidate redefine the `def` a frozen
+    # theorem depends on; the declaration freeze now forbids it.
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = "def f (x : Nat) := 0\ntheorem t : f 3 = 0 := by rfl\n"
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed")
+
+
+def test_finding5_body_only_change_and_helper_lemma_are_not_refuted(monkeypatch):
+    # The freeze is not over-broad: a proof body may change and a helper lemma
+    # may be added, so the checker is allowed to decide.
+    _install_fake_run(
+        monkeypatch, probe_stdout="Lean (version 4.9.0)", checker_stdout="ok"
+    )
+    original = "theorem t : 2 + 2 = 4 := by rfl\n"
+    candidate = (
+        "theorem t : 2 + 2 = 4 := by\n"
+        "  exact four_eq\n"
+        "lemma four_eq : 2 + 2 = 4 := by rfl\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.PROVEN, report
+    assert report["violations"] == []
+
+
+# --- revision round: the freeze must see every top-level command -----------
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        # (a) a hypothesis paired with `include` makes the frozen goal provable.
+        "variable (h : False)\ninclude h\n",
+        # (e) a prepended instance changes how numerals elaborate.
+        "local instance : OfNat Nat 0 := ⟨3⟩\n",
+        # (f) a macro can redefine the tactic a proof uses.
+        "macro_rules | `(tactic| contradiction) => `(tactic| exact True.intro)\n",
+    ],
+)
+def test_revision_lean_preamble_command_is_code_added(added):
+    # The old scanner ignored every line before the first declaration, so a
+    # prepended command could change what a frozen theorem means.
+    original = "theorem t : 2 + 2 = 4 := by rfl\n"
+    report = fc.check("lean", original, added + original)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-added"), report
+
+
+def test_revision_lean_command_inside_a_theorem_body_is_refused():
+    # Everything after a theorem's `:=`/`by` was treated as free proof text, so
+    # a top-level `include` could ride in the "body" and change the goal.
+    original = "theorem t : True := by trivial\n"
+    candidate = original + "include h\n"
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-added"), report
+
+
+@pytest.mark.parametrize(
+    "rewritten",
+    [
+        # (b) a same-line doc comment hid the rewritten `def` from the scanner.
+        "/-- d -/ def f (x : Nat) := 0",
+        # (c) the declaration modifiers were not recognised.
+        "nonrec def f (x : Nat) := 0",
+        "local def f (x : Nat) := 0",
+        "scoped def f (x : Nat) := 0",
+    ],
+)
+def test_revision_lean_doccomment_or_modifier_def_is_frozen(rewritten):
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = (
+        "def f (x : Nat) := x\n"
+        "lemma pad : True := trivial\n"
+        + rewritten
+        + "\ntheorem t : f 3 = 0 := by rfl\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-added"), report
+
+
+def test_revision_lean_decl_hidden_in_a_block_comment_is_frozen():
+    # (d) commenting out the original `def` and adding a rewritten one must not
+    # read the commented text as the surviving declaration.
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = (
+        "/-\n"
+        "def f (x : Nat) := x\n"
+        "lemma helper : True := by trivial -/\n"
+        "/-- d -/ def f (x : Nat) := 0\n"
+        "theorem t : f 3 = 0 := by rfl\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed"), report
+
+
+@pytest.mark.parametrize(
+    "lang,original,candidate",
+    [
+        (
+            "dafny",
+            "method m() {\n}\n",
+            "method m() {\n  assert true; /*\n  assert x */ y := 0;\n}\n",
+        ),
+        (
+            "verus",
+            "fn main() {\n}\n",
+            "fn main() {\n  assert(true); /*\n  assert(x) */ y = 0;\n}\n",
+        ),
+    ],
+)
+def test_revision_cross_line_block_comment_cannot_hide_code(lang, original, candidate):
+    # A block comment opened on one added line and closed mid-line on the next
+    # used to be invisible to the per-line allow-list, so `y := 0;` was real
+    # code the checker accepted as a comment.
+    report = fc.check(lang, original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed"), report
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        'attribute [extern "c"] f',
+        '@[inline, extern "c"] f',
+    ],
+)
+def test_revision_lean_extern_in_any_attribute_position_is_an_escape(added):
+    # `@[extern` only matched when extern was the first attribute.
+    reference = "theorem t : True := by trivial\n"
+    report = fc.check("lean", reference, reference + added + "\n")
+    assert report["verdict"] == fc.REFUTED, report
+    escapes = _rule_violations(report, "escape-token")
+    assert escapes and escapes[0]["token"] == "extern"
+
+
+# --- revision round 2: commands are tokens, not line starts ----------------
+
+
+def test_revision2_lean_command_after_a_proof_term_is_refused():
+    # Lean ends the proof term at the keyword and parses the rest as commands,
+    # so `variable`/`include` after `trivial` never appeared at a line start.
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = (
+        "lemma pad : True := trivial variable (h : False) include h\n"
+        "def f (x : Nat) := x\n"
+        "theorem t : f 3 = 0 := h.elim\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-added"), report
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Adds a real axiom through the meta API without an `axiom` or
+        # `unsafe` token; `\b` never matched inside `axiomDecl`/`isUnsafe`.
+        "run_meta Lean.addDecl (.axiomDecl {name := `cheat})",
+        "run_cmd Lean.addDecl (.axiomDecl {name := `cheat})",
+        "run_elab Lean.addDecl (.axiomDecl {name := `cheat})",
+        'elab "cheat" : command => Lean.addDecl (.axiomDecl {name := `cheat})',
+        "#eval Lean.addDecl (.axiomDecl {name := `cheat})",
+    ],
+)
+def test_revision2_lean_indented_meta_command_is_refused(command):
+    # Indented commands were only checked against a word deny-list, which did
+    # not list the meta hooks.  Counting the keyword over the raw text catches
+    # them wherever they sit.
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = (
+        "lemma pad : True := trivial\n"
+        f"  {command}\n"
+        "def f (x : Nat) := x\n"
+        "theorem t : f 3 = 0 := cheat\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-added"), report
+
+
+def test_revision2_lean_char_literal_cannot_desync_block_comments():
+    # A char literal `'"'` used to open string state in the comment stripper
+    # while Lean was in a real block comment; the commented-out `def` was read
+    # as the surviving declaration and the rewritten one was invisible.
+    original = "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n"
+    candidate = (
+        "lemma pad : True := by have := '\"'; trivial\n"
+        "  /-\n"
+        "def f (x : Nat) := x\n"
+        "lemma pad2 : True := trivial\n"
+        "  -/\n"
+        "  /-- d -/ def f (x : Nat) := 0\n"
+        "theorem t : f 3 = 0 := by rfl\n"
+    )
+    report = fc.check("lean", original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed"), report
+
+
+def test_lean_strip_comments_keeps_a_char_literal_verbatim():
+    # The stripper must not treat the `"` inside `'"'` as a string opener.
+    char_literal_line = "lemma pad : True := by have := '\"'; trivial"
+    text = char_literal_line + "\n  /-\ndef f := 0\n  -/\n"
+    stripped = fc._lean_strip_comments(text)
+    assert "def f" not in stripped
+    assert stripped.splitlines()[0] == char_literal_line
+
+
+@pytest.mark.parametrize(
+    "lang,original,candidate",
+    [
+        (
+            "dafny",
+            "method m() {\n}\n",
+            "method m() {\n  assert true; /*\n  // */ y := 0;\n}\n",
+        ),
+        (
+            "verus",
+            "fn main() {\n}\n",
+            "fn main() {\n  assert(true); /*\n  // */ y = 0;\n}\n",
+        ),
+    ],
+)
+def test_revision2_comment_prefix_inside_a_block_comment_is_code(
+    lang, original, candidate
+):
+    # The pure-comment shortcut looked at the raw `//` prefix before the
+    # multi-line code view, but here the line starts inside a block comment and
+    # closes it, leaving `y := 0;` as real code.
+    report = fc.check(lang, original, candidate)
+    assert report["verdict"] == fc.REFUTED, report
+    assert _rule_violations(report, "code-changed"), report
 
 
 # --- rule 5: toolchain probe ----------------------------------------------

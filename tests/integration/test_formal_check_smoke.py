@@ -197,3 +197,149 @@ def test_dafny_absent_abstains_as_a_toolchain(tmp_path):
     assert result.returncode == 3, result.stdout + result.stderr
     assert report["verdict"] == "UNVERIFIED", report
     assert report["failure_kind"] == "toolchain", report
+
+
+# --- review-634 rule cases: decided before any toolchain -------------------
+
+RULE_CASES = [
+    # finding 1: a postulated constant is an escape token
+    (
+        "finding-1-constant",
+        "lean",
+        "theorem t : 2 + 2 = 4 := by rfl\n",
+        "constant foo : 2 + 2 = 5\ntheorem t := foo\n",
+        "escape-token",
+    ),
+    # finding 2: the statement after an inner `:=` is still frozen
+    (
+        "finding-2-inner-default",
+        "lean",
+        "theorem t (x : Nat := 0) : x = x := by rfl\n",
+        "theorem t (x : Nat := 0) : True := by rfl\n",
+        "spec-changed",
+    ),
+    # finding 3: an `axiom` hides behind a same-line prefix or exceeds a count
+    (
+        "finding-3-prefixed-axiom",
+        "lean",
+        "theorem t : True := by trivial\n",
+        "theorem t : True := by trivial\n/- note -/ axiom cheat : False\n",
+        "escape-token",
+    ),
+    # finding 4: a Verus raw string is never an annotation
+    (
+        "finding-4-verus-raw-string",
+        "verus",
+        "fn main() {\n}\n",
+        'fn main() {\n  assert(x == r#"a//b"#.len()); x = 0;\n}\n',
+        "code-changed",
+    ),
+    # finding 4: a Dafny string literal is never an annotation
+    (
+        "finding-4-dafny-string",
+        "dafny",
+        "method m() {\n}\n",
+        'method m() {\n  assert s == "//"; x := 0;\n}\n',
+        "code-changed",
+    ),
+    # finding 5: rewriting the def a frozen theorem depends on is refused
+    (
+        "finding-5-def-rewrite",
+        "lean",
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n",
+        "def f (x : Nat) := 0\ntheorem t : f 3 = 0 := by rfl\n",
+        "code-changed",
+    ),
+    # revision: a prepended Lean command may not change a frozen theorem
+    (
+        "revision-preamble-command",
+        "lean",
+        "theorem t : 2 + 2 = 4 := by rfl\n",
+        "variable (h : False)\ninclude h\ntheorem t : 2 + 2 = 4 := by rfl\n",
+        "code-added",
+    ),
+    # revision: a doc-comment or modifier does not hide a rewritten declaration
+    (
+        "revision-docstring-def-rewrite",
+        "lean",
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n",
+        "def f (x : Nat) := x\nlemma pad : True := trivial\n"
+        "/-- d -/ def f (x : Nat) := 0\n"
+        "theorem t : f 3 = 0 := by rfl\n",
+        "code-added",
+    ),
+    # revision: a block comment spanning lines may not hide Dafny code
+    (
+        "revision-cross-line-block-comment",
+        "dafny",
+        "method m() {\n}\n",
+        "method m() {\n  assert true; /*\n  assert x */ y := 0;\n}\n",
+        "code-changed",
+    ),
+    # revision: extern is an escape token in any attribute position
+    (
+        "revision-extern-attribute",
+        "lean",
+        "theorem t : True := by trivial\n",
+        'theorem t : True := by trivial\nattribute [extern "c"] f\n',
+        "escape-token",
+    ),
+    # revision 2: a command after a proof term is still a command
+    (
+        "revision2-same-line-command",
+        "lean",
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n",
+        "lemma pad : True := trivial variable (h : False) include h\n"
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := h.elim\n",
+        "code-added",
+    ),
+    # revision 2: an indented meta command is not proof text
+    (
+        "revision2-indented-run-meta",
+        "lean",
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n",
+        "lemma pad : True := trivial\n"
+        "  run_meta Lean.addDecl (.axiomDecl {name := `cheat})\n"
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := cheat\n",
+        "code-added",
+    ),
+    # revision 2: a char literal cannot desync the comment stripper
+    (
+        "revision2-char-literal-comment",
+        "lean",
+        "def f (x : Nat) := x\ntheorem t : f 3 = 0 := by contradiction\n",
+        "lemma pad : True := by have := '\"'; trivial\n"
+        "  /-\ndef f (x : Nat) := x\nlemma pad2 : True := trivial\n  -/\n"
+        "  /-- d -/ def f (x : Nat) := 0\n"
+        "theorem t : f 3 = 0 := by rfl\n",
+        "code-changed",
+    ),
+    # revision 2: a `//` line inside a block comment can add code
+    (
+        "revision2-comment-prefix-in-block-comment",
+        "dafny",
+        "method m() {\n}\n",
+        "method m() {\n  assert true; /*\n  // */ y := 0;\n}\n",
+        "code-changed",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case_id,lang,original_text,candidate_text,rule",
+    RULE_CASES,
+    ids=[case[0] for case in RULE_CASES],
+)
+def test_review_634_rule_cases_exit_refuted(
+    case_id, lang, original_text, candidate_text, rule, tmp_path
+):
+    original = _write(tmp_path, "original.txt", original_text)
+    candidate = _write(tmp_path, "candidate.txt", candidate_text)
+    result, report = _cli(
+        ["--lang", lang, "--original", str(original), "--candidate", str(candidate)],
+        _empty_bin(tmp_path),
+        tmp_path,
+    )
+    assert result.returncode == 1, (case_id, result.stdout + result.stderr)
+    assert report["verdict"] == "REFUTED", (case_id, report)
+    assert [v for v in report["violations"] if v.get("rule") == rule], (case_id, report)
