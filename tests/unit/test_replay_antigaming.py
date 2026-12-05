@@ -129,10 +129,40 @@ def test_flaky_base_failure_empties_overlap(tmp_path, monkeypatch):
     result = replay_check("pytest", base_cwd=str(base), candidate_cwd=str(cand))
 
     assert result["passed"] is False, result
+    assert result["unverified"] is True, result
+    assert result["flaky_only"] is True, result
     assert result["replay"]["overlap"] == [], result["replay"]
     assert result["replay"]["flaky"] == ["test_mod.py::test_target"], result["replay"]
-    assert "tests-do-not-exercise-change" in result["reason"], result
+    assert "flaky overlap" in result["reason"], result
     assert "test_mod.py::test_target" in result["reason"], result
+
+
+def test_flaky_abstain_disabled_restores_refutation(tmp_path, monkeypatch):
+    monkeypatch.setenv("MO_REPLAY_FLAKY_ABSTAIN", "0")
+    base, cand = _make_trees(tmp_path)
+    _patch_path(monkeypatch, _install_fake_pytest(tmp_path, mode="flake"))
+
+    result = replay_check("pytest", base_cwd=str(base), candidate_cwd=str(cand))
+
+    assert result["passed"] is False, result
+    assert result["unverified"] is False, result
+    assert not result.get("flaky_only"), result
+    assert result["reason"].startswith("tests-do-not-exercise-change (flaky:"), result
+
+
+def test_flaky_abstain_knob_parsing(monkeypatch):
+    from mini_ork.certify import oracle
+
+    knob = oracle.FLAKY_ABSTAIN_ENV
+    for value in (None, "1", "yes", ""):
+        if value is None:
+            monkeypatch.delenv(knob, raising=False)
+        else:
+            monkeypatch.setenv(knob, value)
+        assert oracle._flaky_abstain_enabled() is True, value
+    for value in ("0", "off", "FALSE", "no"):
+        monkeypatch.setenv(knob, value)
+        assert oracle._flaky_abstain_enabled() is False, value
 
 
 def test_flake_rerun_disabled_keeps_single_run(tmp_path, monkeypatch):

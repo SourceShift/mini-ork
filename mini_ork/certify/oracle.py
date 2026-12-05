@@ -252,6 +252,18 @@ def _opaque_delta(
     }
 
 
+FLAKY_ABSTAIN_ENV = "MO_REPLAY_FLAKY_ABSTAIN"
+
+
+def _flaky_abstain_enabled(environ=None) -> bool:
+    """On unless the knob is 0/off/false/no (case-insensitive)."""
+    env = os.environ if environ is None else environ
+    value = env.get(FLAKY_ABSTAIN_ENV)
+    if value is None:
+        return True
+    return value.strip().lower() not in ("0", "off", "false", "no")
+
+
 def replay_check(
     cmd: str,
     *,
@@ -296,8 +308,12 @@ def replay_check(
     is not ``"0"`` (default on), both sides are run once more with the same
     command. The final overlap is ``(cand_pass₁ ∩ cand_pass₂) ∩
     (base_fail₁ ∩ base_fail₂)``; ids that dropped out land in ``flaky``. If
-    the final overlap is empty the result is ``tests-do-not-exercise-change``
-    naming the flaky ids. There is no re-run when the overlap is empty, so the
+    the final overlap is empty, the measurement could not settle: the result
+    abstains (``unverified=True, flaky_only=True``) rather than refuting the
+    patch. An unstable overlap proved nothing — abstention withholds the
+    publish and keeps the tree. Set ``MO_REPLAY_FLAKY_ABSTAIN=0`` to restore
+    the old ``tests-do-not-exercise-change`` refutation naming the flaky ids.
+    There is no re-run when the overlap is empty, so the
     failure path costs nothing extra.
 
     Outcomes (mapped to the kickoff):
@@ -424,6 +440,15 @@ def replay_check(
                 "reason": "tests exercise the change (delta-gate overlap)",
                 "unverified": False,
                 "weak": not strong_overlap,
+                "replay": info,
+            }
+        if flaky and _flaky_abstain_enabled():
+            return {
+                "passed": False,
+                "reason": "flaky overlap: no fail-to-pass test was stable across the "
+                          f"flake re-run (flaky: {', '.join(flaky)})",
+                "unverified": True,
+                "flaky_only": True,
                 "replay": info,
             }
         reason = "tests-do-not-exercise-change"
@@ -580,6 +605,15 @@ def replay_check(
             "reason": "tests exercise the change (delta-gate overlap)",
             "unverified": False,
             "weak": not strong_overlap,
+            "replay": info,
+        }
+    if flaky and _flaky_abstain_enabled():
+        return {
+            "passed": False,
+            "reason": "flaky overlap: no fail-to-pass test was stable across the "
+                      f"flake re-run (flaky: {', '.join(flaky)})",
+            "unverified": True,
+            "flaky_only": True,
             "replay": info,
         }
     reason = "tests-do-not-exercise-change"
