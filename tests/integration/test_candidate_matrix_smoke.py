@@ -176,3 +176,66 @@ def test_rank_picks_the_correct_median_fix(median_scenario):
     result = select.rank(candidates, matrix=scenario["doc"]["matrix"])
     assert result["winner"] == "c1"
     assert result["ranked"][0]["id"] == "c1"
+
+
+def test_syntax_error_tree_keeps_real_statuses_and_ranking(tmp_path):
+    """A syntax-error file beside the valid files poisons neither the row nor rank.
+
+    Kickoff: "add one tree containing a test file with a syntax error alongside
+    the valid files: the other ids in that tree still get real statuses, and
+    ``select.rank`` still picks the correct candidate."
+    """
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "calc.py").write_text(CALC_BASE)
+    (base / "test_c1.py").write_text(TEST_C1)
+    (base / "test_c2.py").write_text(TEST_C2)
+
+    c1 = tmp_path / "tree-c1"
+    c1.mkdir()
+    (c1 / "calc.py").write_text(CALC_C1)
+    (c1 / "test_c1.py").write_text(TEST_C1)
+    (c1 / "test_c2.py").write_text(TEST_C2)
+
+    c2 = tmp_path / "tree-c2"
+    c2.mkdir()
+    (c2 / "calc.py").write_text(CALC_C2)
+    (c2 / "test_c1.py").write_text(TEST_C1)
+    (c2 / "test_c2.py").write_text(TEST_C2)
+    # The uncollectible file lives in c2's tree only.
+    (c2 / "broken.py").write_text("def broken(:\n")
+
+    overlaps = {
+        "c1": ["test_c1.py::test_even", "test_c1.py::test_odd"],
+        "c2": ["test_c2.py::test_exact", "broken.py::test_broken"],
+    }
+    run_dirs = {}
+    for cid in ("c1", "c2"):
+        run_dir = tmp_path / "runs" / cid
+        run_dir.mkdir(parents=True)
+        (run_dir / "verifier_test.json").write_text(
+            json.dumps({"replay": {"overlap": overlaps[cid]}}) + "\n",
+            encoding="utf-8",
+        )
+        run_dirs[cid] = run_dir
+
+    document = cm.build_from_run_dirs(
+        str(base),
+        {cid: (str(tmp_path / f"tree-{cid}"), str(run_dirs[cid])) for cid in ("c1", "c2")},
+    )
+
+    matrix = document["matrix"]
+    # The syntax-error file is an "error" cell -- not a crash, not a pass.
+    assert matrix["broken.py::test_broken"]["c2"] == "error"
+    # The valid files in the same tree keep their real statuses.
+    assert matrix["test_c1.py::test_even"]["c2"] == "failed"
+    assert matrix["test_c2.py::test_exact"]["c2"] == "passed"
+    assert matrix["test_c1.py::test_even"]["c1"] == "passed"
+
+    candidates = [
+        select.load_candidate(str(run_dirs[cid]), cid=cid) for cid in ("c1", "c2")
+    ]
+    result = select.rank(candidates, matrix=matrix)
+    assert result["winner"] == "c1"
+    assert result["ranked"][0]["id"] == "c1"
