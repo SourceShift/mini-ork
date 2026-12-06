@@ -57,6 +57,22 @@ feature decides and the evidence it writes.
 | `MO_SUITE_ADEQUACY_MAX_MUTANTS` | `12` | Mutant cap (1–50) |
 | `MO_SUITE_ADEQUACY_MIN_SCORE` | `0.6` | Kill-rate threshold for ADEQUATE |
 | `MO_SUITE_ADEQUACY_TIMEOUT_S` | `300` | Per-run suite timeout during the audit |
+| `MO_REPLAY_FLAKY_ABSTAIN` | `"1"` | A fail-to-pass overlap a re-run empties is an abstention (`failure_kind: flaky`), not a fail: the publish is withheld and the tree kept. `0` restores the old plain fail |
+| `MO_FLAKE_REGISTRY` | `"shadow"` | Per-repo memory of flaky test ids (`mini_ork/verify/flake_registry.py`): `shadow` records each consult and sets `would_block` but changes no verdict; only `1`/`enforce` turns a known-flaky sole proof of `target` into an abstention; `0`/`off` disables |
+| `MO_FLAKE_REGISTRY_MIN` | `1` | Flaky observations before a test counts as known-flaky (clamped 1–100) |
+| `MO_GENERATED_TEST_RUNS` | `3` | A model-written test must reproduce on base and pass on the candidate this many times per side before it is admitted |
+| `MO_CHANGED_LINES` | `"shadow"` | Changed-line coverage (`mini_ork/verify/changed_lines.py`): `shadow` records whether the proving test executed a changed line; `gate`/`1` lets the `target` level withhold; `0`/`off` disables. Zero measured lines is UNVERIFIED, never 100% |
+| `MO_CHANGED_LINES_PYTHON` | *(the verifier's interpreter)* | Interpreter that owns `coverage` + pytest for the changed-line measurement |
+| `MO_CHANGED_LINES_TIMEOUT_S` | `300` | Changed-line measurement timeout; a non-numeric value falls back to 300 |
+| `MO_SUITE_ADEQUACY_POLYGLOT` | `"shadow"` | Native-engine suite adequacy for JS/TS, Rust and Go (`mini_ork/gates/mutation_engines.py`): `shadow` records the result; `1`/`enforce`; `0`/`off`. An engine not installed is `NOT_APPLICABLE`; one that judged nothing is `UNVERIFIED` |
+| `MO_EDIT_GUARD` | `"shadow"` | Deterministic PreToolUse edit guard (`mini_ork/verify/edit_guard.py`): `shadow` records objections to `<run_dir>/edit-guard.jsonl`; `1`/`enforce` blocks (exit 2); `0`/`off` disables. Fails open on its own errors |
+| `MO_ATTEST` | `"1"` | Sign every finished run's verdict as an in-toto Statement in a DSSE envelope (`mini_ork/certify/attestation.py`), built from the level report; `0`/`off` disables. Never changes the publisher's decision |
+| `MO_ATTEST_SIGNER` | `"local"` | Attestation tier: `local` (Ed25519 key under `$MINI_ORK_HOME/keys/`) or `vault` (key from the vault environment; a missing key is an error, never a fallback) |
+| `MO_ATTEST_KEY_NAME` | *(unset)* | Vault secret-name override for the signing key |
+| `MO_WAIVER_REQUIRE_SIGNATURE` | `"0"` | `0` (simple tier): a waiver record with a typed approver; `1` (secure tier): a waiver counts only with an Ed25519 signature verified against `$MINI_ORK_HOME/config/waiver-approvers.yaml`. An unsigned waiver is ignored (fail closed) |
+| `MO_REVIEWER_NARRATIVE` | `"full"` | Reviewer inputs: `full` hands the implementer summary verbatim; `facts`/`1`/`on`/`true` withholds self-assessment (`rationale`/`notes`/`confidence`) and keeps the engine facts. The mode is recorded in `<run_dir>/reviewer-inputs-mode.json` |
+| `MO_CANDIDATES_RUN_CMD` | *(unset)* | Shell-free argv template for the child run command the candidates driver launches (`{kickoff}` / `{recipe}` / `{worktree}` / `{run_id}` / `{run_dir}` substituted per token) — the test seam |
+| `MO_CODEFIX_CANDIDATE_DIFF` | `"1"` | Record the exact patch a code-fix verifier verified to `<run_dir>/candidate.diff`; `0` opts out (the recheck input) |
 | `MO_LEVEL_VECTOR` | `"1"` | Five-level verdict vector + publisher gate (publish only when every required level is PROVEN) |
 | `MO_ALLOW_UNPROVEN_TARGET` | `"0"` | `1` publishes a run whose `target` level is unproven **because its instrument was deliberately switched off** (e.g. `MO_CODEFIX_REPLAY=0`). The verifier records the switch as `target_waiver`, and the verdict's `levels_reasons.target` says it was waived; without this flag the run still abstains, now with a reason that names the switch and the remedy. Never applies to a failing suite |
 | `MO_PROBE_VALIDITY` | `"0"` | `0` off · `1` enforce · `shadow` evaluate + record only (`probe-validity.json` `would_block`/`reasons`, a `[shadow] would block: …` task_runs note; never blocks, prints nothing; counted by `mini-ork metrics sdd`). I1 pre-publish probe-validity gate (`mini_ork/verify/probe_validity.py`): refuses a run whose verify proved nothing (no verifier node ended `done` with a `verifier_*` evidence file reporting `pass: true`), whose probes are aliased across acceptance criteria, or whose probes already pass on the untouched base tree (`pre-implementer-ref`). `enforce` stops at the first failing rule (one reason); `shadow` records every failing rule in `reasons`, in rule order and without duplicates, so all of them are measured. Reason in `probe-validity.json` + task_runs notes. Default OFF until `docs/operator/probe-validity-ab.json` records an A/B result (n≥30 against the K1 frozen baseline, `kickoffs/sdd-mechanisms/roadmap.md`) for each rule that would block; flipping the default to `enforce` is a separate change that requires that artifact (a unit test fails if the code default changes while the artifact is absent). `shadow` runs every rule, so it costs at least what `enforce` costs (120 s per probe, `DEFAULT_PROBE_TIMEOUT_S`) — it buys non-blocking, not cheap |
@@ -93,6 +109,20 @@ feature decides and the evidence it writes.
 | `MO_HIDDEN_TRIALS` | `2` | Hidden trials per judgement; a malformed value raises |
 | `MO_HIDDEN_CHECK_SECRET` | *(unset)* | Key material for hidden-check variants. Unset → the layer fails closed: it records `unconfigured` and runs no trial |
 | `MO_HIDDEN_ALLOW_UNSECRETED` | *(unset)* | Simple-tier opt-in (`1`/`true`/`yes`/`on`) to key variants on the run id, then the patch digest — predictable to the implementer, so prefer the secret |
+
+### Candidate selection (`mini-ork candidates`)
+
+`mini-ork candidates` is the intended operator surface; the driver ships today
+as a module entry point, `python3 -m mini_ork.cli.candidates <kickoff.md>
+--target <repo> [--lanes …] [--n N] [--apply]`, which fans the implementer out
+over N isolated code-fix runs and ranks the finished runs by execution evidence
+(`mini_ork/verify/select.py`, `mini_ork/verify/candidate_matrix.py`). It is not
+a registered subcommand yet.
+
+`MO_CANDIDATES_RUN_CMD` is the test seam. Unset, each child runs the engine's
+own `mini-ork run --placement local <recipe> --workspace in-place <kickoff>`;
+set, it is a shell-free argv template split with `shlex` and substituted per
+token (`{kickoff}`, `{recipe}`, `{worktree}`, `{run_id}`, `{run_dir}`).
 
 ### Verifier scoping (code-fix)
 

@@ -357,6 +357,11 @@ ask "is the code correct?", they ask **"was the check capable of failing?"**.
 | Reward↔evidence pairing | does a run's reward agree with its verifier results? | GRPO writeback |
 | Metamorphic relations / differential | does a patched behaviour hold under relations, and differ from base only where intended? | `mini-ork certify`; shadow in code-fix |
 | Authorship separation | is the probe author a different model family from the implementer? | off by default; `shadow` records, `1` refuses |
+| Flake registry | has this test flaked on this repo before, so it cannot be the sole proof? | code-fix test verifier, shadow (`MO_FLAKE_REGISTRY`) |
+| Changed-line coverage | did the proving test execute the patch's changed lines? zero measured lines is UNVERIFIED, never 100% | code-fix test verifier, feeding `target`, shadow (`MO_CHANGED_LINES`) |
+| Polyglot adequacy | can a JS/TS, Rust or Go suite kill its own mutants, via the native mutation engine? | code-fix on a non-Python change, shadow (`MO_SUITE_ADEQUACY_POLYGLOT`) |
+| Generated-test stability | did a model-written test reproduce on base and pass on the candidate k/k times before it counted? | code-fix certify terms + suite strengthening (`MO_GENERATED_TEST_RUNS`) |
+| False-rejection audit | were correct fixes rejected, then published on the same spec later? | read-only over `state.db`, on request |
 
 Three things about this table that are easy to miss:
 
@@ -375,7 +380,9 @@ Three things about this table that are easy to miss:
 Newcomers assume everything in `mini_ork/verify/` is on the critical path. Most
 of it is not, and the difference is tracked deliberately.
 
-- **Live on every code-fix run**: suite adequacy and the level vector.
+- **Live on every code-fix run**: suite adequacy, the level vector, and the
+  flaky-overlap abstention (`MO_REPLAY_FLAKY_ABSTAIN`, on): a re-run that empties
+  a fail-to-pass overlap withholds the publish rather than proving the fix.
 - **Live at the promotion gate**: oracle integrity (audits the judge, then
   records and scores that record) and judge validity (in shadow, its default).
 - **`mini-ork certify` only**: discrimination (only when candidates are passed)
@@ -390,6 +397,29 @@ of it is not, and the difference is tracked deliberately.
   verifier-mutation --observable <observable.json> [--card <card.json>]`). Both
   read a record nothing writes automatically, so their "no finding" means "no
   record", not "no problem".
+- **Live at publish**: signed verdicts (`MO_ATTEST`) — the publisher attests
+  every finished run from its level report, after the decision and without
+  changing it — and the waiver register, which the publisher consults on every
+  level-vector abstain with no flag (only its signature tier,
+  `MO_WAIVER_REQUIRE_SIGNATURE=1`, is opt-in).
+- **Shadow by default**: the flake registry, changed-line coverage, polyglot
+  adequacy, generated-test stability and the edit-time guard all measure and
+  record (`would_block`) while leaving the decision unchanged. The flake
+  registry, changed-line coverage, polyglot adequacy and the edit-time guard
+  each turn off with their own `0`; generated-test stability (`k` in
+  `MO_GENERATED_TEST_RUNS`) is shadow only because its two hosts, ⑮ and ⑯,
+  are, and is turned off by their masters (`MO_CODEFIX_CERTIFY`,
+  `MO_SUITE_STRENGTHEN`).
+- **Opt-in**: reviewer facts-only inputs (`MO_REVIEWER_NARRATIVE=facts`), off by
+  default (`full`), an A/B arm that withholds the implementer's narrative;
+  ledger input digests (`MO_EVIDENCE_LEDGER=1` enforces, `shadow` records — `0`
+  is the default); and the formal-proof checker, which runs only where a recipe
+  opts in.
+- **Manual / read-only**: recheck (`mini_ork/verify/recheck.py`), the AC graph
+  (`mini_ork/verify/ac_graph.py`), candidate selection (the
+  `mini_ork/cli/candidates.py` driver) and the false-rejection audit
+  (`mini_ork/verify/false_reject_audit.py`) run only when a caller invokes them,
+  reproduce or report what a finished run recorded, and change no gate.
 - **Off by default**: probe validity behind an A/B (`MO_PROBE_VALIDITY=1`);
   authorship separation, whose `shadow` mode records and `1` refuses the run.
 

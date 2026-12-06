@@ -483,3 +483,51 @@ Each item is a defect observed in the surveyed projects:
 Every item that can block a publish follows the existing rule: shadow first,
 record `would_block`, and flip only after shadow shows no veto on a fix that was
 confirmed correct, with n ≥ 30 (n = 6 is noise).
+
+## Implementation status (2026-12-05)
+
+Status of each ranked item as merged into `main`. "Default" is what a plain
+`mini-ork run code-fix` does with no environment set: **live** (already decides),
+**shadow** (measures and records `would_block`, never changes a verdict),
+**opt-in** (off until enabled), or **manual** (a CLI entry point, not wired into
+a run). Commits cite `git log --oneline`.
+
+| Item | What shipped | Module | Default | Still open |
+|---|---|---|---|---|
+| R1 | Execution-first selection: N isolated code-fix runs on different implementer lanes, ranked by a cross-candidate test matrix (`898ec704`, `614c1fed`, `1e5675de`, `1f8a7f1c`, `b5e7b456`, `f8e9fd83`) | `mini_ork/verify/select.py`, `mini_ork/verify/candidate_matrix.py`, `mini_ork/cli/candidates.py` | manual: `mini-ork candidates <kickoff> --target <repo> --lanes …` (not an in-run node). Live smoke 2026-12-06: two real code-fix children (minimax, deepseek_flash) both 4/4 PROVEN → decision `publish` | the relative-regression key is always empty (code-fix children write no `regressions.json`); no production n for the ranking |
+| R2 | A flaky-only fail-to-pass overlap abstains (`unverified: true, flaky_only: true`), generated tests must agree across k runs, and a per-repo flake registry remembers flaky ids (`cfdfaa3e`, `5222c329`, `e578e4a5`) | `mini_ork/certify/oracle.py`, `mini_ork/certify/codefix_terms.py`, `mini_ork/gates/suite_strengthen.py`, `mini_ork/verify/flake_registry.py` | live abstention (`MO_REPLAY_FLAKY_ABSTAIN` on); k=3 (`MO_GENERATED_TEST_RUNS`); registry shadow (`MO_FLAKE_REGISTRY=shadow`) | no window/decay tuning; the registry blocks only the sole-proof case, and only under `enforce` |
+| R3 | Changed-line coverage with the vacuity guard — zero measured lines is UNVERIFIED, never 100% (`0dca566c`, `5d8984db`) | `mini_ork/verify/changed_lines.py` | shadow (`MO_CHANGED_LINES=shadow`) | the gate flip awaits n ≥ 30 shadow with no veto on a fix confirmed correct |
+| R4 | Polyglot suite adequacy via Stryker / cargo-mutants / gremlins (`63efbb9d`) | `mini_ork/gates/mutation_engines.py` | shadow (`MO_SUITE_ADEQUACY_POLYGLOT=shadow`) | not yet passed a base ref by the code-fix verifier, so it judges only the candidate tree; phase-2 semantic mutants undone |
+| R5 | Signed, portable verdicts: an in-toto Statement in a DSSE envelope built from the level report, signed at publish (`7235892d`, `e185ef7d`) | `mini_ork/certify/attestation.py` | live (`MO_ATTEST=1`) with local Ed25519; vault tier opt-in (`MO_ATTEST_SIGNER=vault`) | key rotation and revocation are not implemented |
+| R6 | Evidence-ledger rows bind input digests; `recheck` re-runs a finished run on its exact tree; every code-fix run records `candidate.diff` (`f9d197f1`, `5b88d64c`, `d4a662c1`, `b95a7608`) | `mini_ork/verify/evidence_ledger.py`, `mini_ork/verify/recheck.py`, `recipes/code-fix/verifiers/test.py` | ledger off by default, inputs bound only under `MO_EVIDENCE_LEDGER=1` (the literal `enforce` is not parsed); `mini-ork recheck` manual. Live 2026-12-06: recheck of a real published code-fix run from its `candidate.diff` → REPRODUCED | inputs are not bound at the default mode; the image tier is untested here |
+| R7 | Waivers as recorded data, kept apart from the verdict, with paper and signed tiers (`b4b81b69`) | `mini_ork/verify/waivers.py` | live records, paper tier (`MO_WAIVER_REQUIRE_SIGNATURE=0`); signature opt-in | the signed tier needs an approver-key set stood up per install |
+| R8 | Acceptance criteria as a dependency graph with priorities and plan coverage, reading both framework-edit and code-fix plan shapes (`bc866cf4`, `6412c9d7`) | `mini_ork/verify/ac_graph.py` | manual (`mini-ork ac-graph`) | not wired into a run; AC priority does not yet gate anything; the code-fix planner does not cite AC ids, so coverage on its plans reads false |
+| R9 | Edit-time guard as a PreToolUse hook, fail-open on its own errors (`01cf5f41`) | `mini_ork/verify/edit_guard.py` | shadow (`MO_EDIT_GUARD=shadow`) | blocks only under `MO_EDIT_GUARD=1`; host-hook coverage varies by host |
+| R10 | Facts-only reviewer inputs, and a false-rejection audit (`b2e8410f`, `d4a662c1`, `4d1159b1`) | `mini_ork/review/narrative.py`, `mini_ork/verify/false_reject_audit.py` | facts-only opt-in (`MO_REVIEWER_NARRATIVE=facts`; default `full`); `mini-ork false-rejects` manual (727 rejected / 19 paired, 2.6% on the primary DB) | the A/B arm has no measured n yet; the audit is not scheduled |
+| R11 | A formal-proof checker where the checker decides and the model cannot cheat (`b0f1f56e`, `b242e411`) | `mini_ork/verify/formal_check.py` | opt-in (recipe lane) | **z3-only live path**: the Lean, Dafny and Verus toolchains are not installed here, so those lanes report UNVERIFIED |
+
+**Fixes the programme's own runs forced** (each found by a real run, not a fixture):
+
+| Fix | Commit | What it closes |
+|---|---|---|
+| Numbered verification commands are commands | `b576b0f1` | `1.`-numbered items were dropped and the profile was readied anyway — seven runs started with an empty test gate |
+| A spec test that breaks inside its own harness abstains | `e5e0a367` | blind spec-test fixture bugs (wrong-arity helper call, `mkdir` without parents, module-level `NameError`) rolled back correct implementations |
+| Abstention propagates to a fixpoint | `844beece` | an abstained verifier's grandchildren fell into "unresolved workflow parents", counted as failures, and rolled back the tree |
+| Real-run shapes (attest from the level report, tolerant `verifier_test.json`, engine-written facts) | `d4a662c1` | three bugs the instruments' fixtures hid, found by one real code-fix run |
+| Byte-identity pins isolated from shadow keys | `6e10630e` | two default-on shadow payload keys turned two unrelated pin tests red on `main` |
+| `mini-ork` subcommands for every instrument | `2e8fc1fc` | `attest`, `recheck`, `select`, `candidate-matrix`, `candidates`, `waivers`, `flakes`, `changed-lines`, `formal-check`, `false-rejects`, `ac-graph` |
+
+**Open items.**
+
+- **The formal checker is z3-only here.** The trust rules are toolchain-neutral,
+  but only the `z3` SMT-LIB probe is installed, so the checker's live path is
+  z3; the Lean / Dafny / Verus lanes abstain (UNVERIFIED) until their toolchains
+  exist.
+- **Input digests bind only under `MO_EVIDENCE_LEDGER=enforce`** — the enforcing
+  mode, which the parser spells `1`. In the default (`off`) and `shadow` modes
+  the ledger records, but a run's inputs are not bound; enforce is what makes
+  the ledger checkable from outside. The literal string `enforce` is not parsed
+  today (only `1` and `shadow` are), so set `1` to enforce.
+- **Polyglot adequacy is not passed a base ref.** The code-fix verifier hands it
+  the candidate tree only, so it cannot yet prove a mutant was killed *because*
+  of the patch (the Python path's baseline does); it stays shadow.

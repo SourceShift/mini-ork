@@ -214,6 +214,25 @@ both halves.
 | ⑫ | Discrimination evidence | `mini-ork run code-fix` when the kickoff supplies an independent check (single-pair form, shadow) | code-fix when the kickoff supplies an independent check (shadow); no certify caller |
 | ⑬ | Behavioral recomputation | the behavioral verifier, declared recipes | opt-in per recipe (none declares recompute) |
 | ⑭ | Hidden regenerable checks | `mini-ork run code-fix` when the kickoff supplies an independent check (shadow) | code-fix when the kickoff supplies an independent check (shadow); no certify caller |
+| ⑰ | Flaky-only overlap abstains | `mini_ork/certify/oracle.py` (`replay_check`) | live — a re-run that empties the overlap withholds the publish (`MO_REPLAY_FLAKY_ABSTAIN`, on) |
+| ⑱ | Flake registry | code-fix test verifier (`recipes/code-fix/verifiers/test.py`) | shadow (`MO_FLAKE_REGISTRY`; `1`/enforce keeps a known-flaky test from being the sole proof) |
+| ⑲ | Generated-test stability | code-fix certify terms (`mini_ork/certify/codefix_terms.py`), suite strengthening (`mini_ork/gates/suite_strengthen.py`) | shadow (`MO_GENERATED_TEST_RUNS=3`; both hosts are shadow by default — ⑮ and ⑯) |
+| ⑳ | Changed-line coverage | code-fix test verifier; feeds the level vector (`mini_ork/verify/levels.py`) | shadow (`MO_CHANGED_LINES`) |
+| ㉑ | Polyglot suite adequacy | `mini_ork/gates/mutation_engines.py` behind `mini_ork/gates/suite_adequacy.py` | shadow (`MO_SUITE_ADEQUACY_POLYGLOT`) |
+| ㉒ | Edit-time guard | claude-CLI node sessions (`mini_ork/verify/edit_guard.py`, `config/agent-claude-settings.json`) | shadow (`MO_EDIT_GUARD`) |
+| ㉓ | Signed verdicts (attestation) | the publisher (`mini_ork/cli/publisher.py` → `mini_ork/certify/attestation.py`) | live (`MO_ATTEST`, local signer; `vault` is the secure tier) |
+| ㉔ | Ledger input digests | `mini_ork/verify/evidence_ledger.py` | opt-in (`MO_EVIDENCE_LEDGER=1` enforces; `0` off — the default, `shadow` records; the literal `enforce` is not parsed) |
+| ㉕ | Recheck | `mini_ork/verify/recheck.py` (manual / secure tier) | manual / opt-in |
+| ㉖ | Waiver register | the publisher (`mini_ork/verify/waivers.py`) | live (consulted on every level-vector abstain, no flag); `MO_WAIVER_REQUIRE_SIGNATURE=1` opts into the signed secure tier |
+| ㉗ | AC graph | `mini_ork/verify/ac_graph.py` | manual (plan ↔ AC coverage; derives status from ledger rows) |
+| ㉘ | Reviewer facts-only inputs | reviewer nodes (`mini_ork/review/narrative.py`, `mini_ork/cli/execute.py`) | opt-in (`MO_REVIEWER_NARRATIVE=facts`; default `full`) |
+| ㉙ | False-rejection audit | `mini_ork/verify/false_reject_audit.py` | manual (read-only over `state.db`) |
+| ㉚ | Formal-proof checker | `mini_ork/verify/formal_check.py` | opt-in per recipe (z3-only live path here) |
+| ㉛ | Candidate selection | `mini_ork/verify/select.py` + `mini_ork/verify/candidate_matrix.py` via `mini_ork/cli/candidates.py` | manual driver (`MO_CANDIDATES_RUN_CMD` test seam; publish bar unchanged) |
+| ㉜ | Spec-test harness faults abstain | `recipes/framework-edit/verifiers/spec-tests.py` | live (a fault in the spec's own source abstains, never refutes) |
+| ㉝ | Numbered verification commands | `mini_ork/cli/main.py` + `mini_ork/gates/profile_gate.py` | live (a kickoff needs numbered Done-When criteria) |
+| ㉞ | Code-fix candidate.diff | code-fix test verifier (`recipes/code-fix/verifiers/test.py`) | live (`MO_CODEFIX_CANDIDATE_DIFF=1`; the exact patch recheck re-runs) |
+| ㉟ | Abstention propagates to a fixpoint | `mini_ork/cli/execute.py` | live (an abstained parent is not an unresolved-parent failure) |
 
 ## ① Metamorphic relations (G10-T01): `mini_ork/certify/relations.py`
 
@@ -715,18 +734,6 @@ copy run per targeted survivor per candidate-passing test. With the defaults
 that is at most 21 probes; the mutant runs happen in one throwaway copy, and
 neither the candidate nor the base tree is ever written.
 
-## Fixes the live runs found
-
-The real-run smokes caught defects that unit tests had hidden. All are fixed:
-
-| Commit | Defect |
-|---|---|
-| d69cbafd | The hackability proposer dispatched from the mini-ork checkout, so the cwd guard refused every call. It now uses a scratch `MO_TARGET_CWD`. |
-| f5aa21ed | `mini-ork verify` evidence logs were named per second, so two verifications in one second shared a file. Names are now unique. Diff paths now name the exact key. |
-| fc9a210a | Recipe verifiers imported whichever `mini_ork` the interpreter found, so new verifier code silently abstained. The executor now puts its own engine first on the verifier's `PYTHONPATH`. |
-| ad37d26f | `framework-edit`'s verifier nodes required the `verdict.json` they were about to write, which failed 6/6 builds before review. The pre-run guard now exempts verifier outputs, and the full guard re-runs after the verifier. |
-| b53b6c0d | Certifying oracle gates read absent evidence as a pass (hackability 0.8). They now defer. |
-
 ## Turning a feature off
 
 Set its master knob to `0`, for one run or in `config/secrets.local.sh`:
@@ -736,6 +743,9 @@ MO_ASSAY_RELATIONS=0 MO_ASSAY_DIFFERENTIAL=0 mini-ork certify ...      # oracle 
 MO_SUITE_ADEQUACY=0 MO_LEVEL_VECTOR=0 mini-ork run code-fix kickoff.md # code-fix gates
 MO_PROMOTION_GATE_HACKABILITY=0 mini-ork promote --candidate <id>     # promotion consumer
 MO_ORACLE_INTEGRITY=0 MO_JUDGE_VALIDITY=0 MO_REWARD_EVIDENCE_PAIRING=0 MO_VERIFIER_MUTATION=0 MO_ASSAY_DISCRIMINATION=0 MO_ASSAY_HIDDEN=0 mini-ork certify ...  # 2026-10 review opt-outs
+MO_FLAKE_REGISTRY=0 MO_CHANGED_LINES=0 MO_SUITE_ADEQUACY_POLYGLOT=0 MO_EDIT_GUARD=0 mini-ork run code-fix kickoff.md  # 2026-12 shadow instruments
+MO_ATTEST=0 mini-ork run code-fix kickoff.md                      # signed verdicts off
+MO_REVIEWER_NARRATIVE=full mini-ork run code-fix kickoff.md       # reviewer keeps the full narrative (facts is opt-in)
 ```
 
 With a knob at `0`, verdicts are byte-identical to the pre-feature behaviour.
@@ -783,3 +793,243 @@ Each feature's real-run smoke recipe is in `kickoffs/auto/vt<N>-*.smoke.md`, nex
 | 6 | level vector | `vt6-level-vector` |
 
 Point `MINI_ORK_HOME` at the live home (which holds the secrets), and launch from outside the checkout.
+
+## ⑰ Flaky-only overlap abstains (R2): `mini_ork/certify/oracle.py`
+
+**What it checks.** Whether the fail-to-pass overlap that proved a fix was real or merely flaky. When the first replay found an overlap and the re-run (both sides) emptied it, nothing stable survived.
+
+**How it decides.** `replay_check` returns `unverified: True` with `failure_kind: flaky`, and the test verifier emits an abstention: the publisher withholds the commit and keeps the tree. A re-run that cannot produce outcomes abstains the same way. Neither is ever a pass, and neither rolls the edit back.
+
+**Knobs.** `MO_REPLAY_FLAKY_ABSTAIN` (on): `0`/`off`/`false`/`no` restores the old plain fail.
+
+**Evidence.** `verifier_test.json` (`failure_kind: flaky` and the replay detail) and the replay's `flaky` list.
+
+**Source.** R2.
+
+## ⑱ Flake registry (R2): `mini_ork/verify/flake_registry.py`
+
+**What it checks.** Whether a test has a history of flaking on this repo, so it cannot be the *sole* evidence for `target`.
+
+**How it decides.** The code-fix verifier records every replay's `flaky` and observed ids, keyed by repo; `known_flaky` returns the ids with at least `MO_FLAKE_REGISTRY_MIN` observations, and a known-flaky test is never the only proof. In `shadow` it records; `enforce` lets that exclusion bite. A missing or unwritable registry is recorded, never raised into the verifier.
+
+**Knobs.** `MO_FLAKE_REGISTRY` (shadow; `1`/`enforce`; `0`/`off`) and `MO_FLAKE_REGISTRY_MIN` (1, clamped 1–100).
+
+**Evidence.** `$MINI_ORK_HOME/flake-registry/<repo-key>.json`; the verifier payload carries the consult result.
+
+**Source.** R2.
+
+## ⑲ Generated-test stability (R2): `mini_ork/certify/codefix_terms.py`, `mini_ork/gates/suite_strengthen.py`
+
+**What it checks.** Whether a model-written test is stable enough to be admitted: it must reproduce on the base and pass on the candidate for k/k runs, not once.
+
+**How it decides.** The certify terms and suite strengthening run each generated test `MO_GENERATED_TEST_RUNS` times per side before it counts. Fewer stable runs is not a pass: the test records as inadmissible or abstained and cannot add evidence. Both hosts are shadow by default (⑮ and ⑯): the record is written, the verifier's verdict is unchanged.
+
+**Knobs.** `MO_GENERATED_TEST_RUNS` (3).
+
+**Evidence.** The `runs` field in `certify_terms.json`, and the `tests`/`admitted` record in `strengthen.json`.
+
+**Source.** R2.
+
+## ⑳ Changed-line coverage (R3): `mini_ork/verify/changed_lines.py`
+
+**What it checks.** Whether the proving test actually executed the lines the patch changed, so a base failure for an unrelated reason cannot stand in as evidence.
+
+**How it decides.** `MEASURED` when coverage of at least one executable changed line is established; zero measured lines is `UNVERIFIED` (never diff-cover's vacuous 100%); a change holding no executable statement is `NOT_APPLICABLE`. The record feeds `target` in `mini_ork/verify/levels.py`: `shadow` records it, `gate` can withhold.
+
+**Knobs.** `MO_CHANGED_LINES` (shadow; `gate`; `0`/`off` disables), `MO_CHANGED_LINES_PYTHON` (the interpreter owning coverage+pytest), `MO_CHANGED_LINES_TIMEOUT_S` (300).
+
+**Evidence.** `verifier_test.json` key `changed_lines`, plus the module's own JSON record.
+
+**Source.** R3.
+
+## ㉑ Polyglot suite adequacy (R4): `mini_ork/gates/mutation_engines.py`
+
+**What it checks.** Whether a JS/TS, Rust or Go change's green rests on a suite that can kill its own mutants, by delegating to the native engine (Stryker, cargo-mutants, gremlins) behind `mini_ork/gates/suite_adequacy.py`.
+
+**How it decides.** The engine's report is normalised and mini-ork's accounting kept: timeouts and spawn errors map to `invalid`, never killed; an engine that judged nothing is `UNVERIFIED`; an engine that is not installed is `NOT_APPLICABLE` with the reason recorded. It never manufactures a pass it could not measure.
+
+**Knobs.** `MO_SUITE_ADEQUACY_POLYGLOT` (shadow by default; `1`/`enforce`; `0`/`off`).
+
+**Evidence.** The normalised engine report inside `suite_adequacy.json`.
+
+**Source.** R4.
+
+## ㉒ Edit-time guard (R9): `mini_ork/verify/edit_guard.py`
+
+**What it checks.** Whether an implementer edit is about to write a sealed path, add a syntax error, or weaken a test — before the turn is spent, rather than after the implementer finishes.
+
+**How it decides.** A deterministic PreToolUse hook (configured in `config/agent-claude-settings.json`) exits 2 to block under `enforce`; `shadow` records the objection and lets the edit land. It fails open on its own errors, because the post-hoc verifiers stay authoritative.
+
+**Knobs.** `MO_EDIT_GUARD` (shadow; `1`/`enforce`; `0`/`off`).
+
+**Evidence.** `<run_dir>/edit-guard.jsonl`, one row per objection.
+
+**Source.** R9.
+
+## ㉓ Signed verdicts (R5): `mini_ork/certify/attestation.py`, `mini_ork/cli/publisher.py`
+
+**What it checks.** Whether a finished run's verdict can be checked by someone who does not trust the runtime.
+
+**How it decides.** After the publisher's decision, the run's level report is wrapped in an in-toto Statement inside a DSSE envelope and signed. `UNVERIFIED` and `n/a` survive verbatim; a SLSA VSA is emitted only for a `publish` decision, because the VSA has no "inconclusive". Attestation never changes the decision: a signing failure writes `attest-error.json` and one warning.
+
+**Knobs.** `MO_ATTEST` (on; `0`/`off` disables), `MO_ATTEST_SIGNER` (`local` by default, `vault` for the secure tier), `MO_ATTEST_KEY_NAME` (vault secret-name override).
+
+**Evidence.** `<run_dir>/verdict.intoto.jsonl` (the DSSE envelope); `attest-error.json` on failure. The two tiers are chosen by `config/attestation.example.yaml`.
+
+**Source.** R5.
+
+## ㉔ Ledger input digests (R6): `mini_ork/verify/evidence_ledger.py`
+
+**What it checks.** Whether the evidence backing a publish was produced under the same inputs — image, toolchain, lockfile, test files — as the tree being published.
+
+**How it decides.** Under `enforce` (`MO_EVIDENCE_LEDGER=1`) every `evidence-ledger.jsonl` row carries `inputs` and `inputs_digest`, and `valid_rows` voids a row whose digest differs; a run with no valid passing row is refused. Under `shadow` the row keeps the legacy seven-key shape (shadow does not bind inputs) and the gate records `would_block`; under `0` (the default) behaviour is byte-identical to before. The literal string `enforce` is not parsed: `1` is the enforcing value.
+
+**Knobs.** `MO_EVIDENCE_LEDGER` (`0` off — the default; `shadow` records; `1` enforces).
+
+**Evidence.** `<run_dir>/evidence-ledger.jsonl` (`inputs`, `inputs_digest` under `enforce` only) and `evidence-ledger-gate.json`.
+
+**Source.** R6.
+
+## ㉕ Recheck (R6): `mini_ork/verify/recheck.py`
+
+**What it checks.** Whether a finished run's verification result reproduces on a second, independent tree.
+
+**How it decides.** It rebuilds the exact tree the run verified (its base plus the recorded patch) in a throwaway worktree — or, in the secure tier, an image pinned by digest with no network — re-runs the run's own verification commands, and reports `REPRODUCED`, `DIVERGED` or `UNVERIFIED`. A divergence is an abstention plus a hermeticity finding; a recheck that cannot run is `UNVERIFIED`, exit 3.
+
+**Knobs.** None: the tier is chosen by the invocation (local worktree by default, image for the secure tier).
+
+**Evidence.** `<run_dir>/recheck.json` (`mini-ork.recheck/v1`); the report is also printed.
+
+**Source.** R6.
+
+## ㉖ Waiver register (R7): `mini_ork/verify/waivers.py`
+
+**What it checks.** Whether an abstained publish is covered by a recorded, scoped, expiring exception rather than a global environment variable.
+
+**How it decides.** The publisher consults the register on every level-vector abstain, with no flag: a waiver is a separate record with a named approver, rationale, expiry and remediation date. It never rewrites the computed verdict — it only lets an `abstain` publish, recorded as `publish_with_waiver`. Refuted, security and toolchain levels cannot be waived. Only the signature tier is opt-in: with `MO_WAIVER_REQUIRE_SIGNATURE=1` an unsigned or badly signed waiver is ignored and the run stays withheld (fail closed).
+
+**Knobs.** `MO_WAIVER_REQUIRE_SIGNATURE` (off — simple tier; `1` requires an Ed25519 signature verified against `waiver-approvers.yaml`).
+
+**Evidence.** `$MINI_ORK_HOME/waivers/*.json`; the `publish_with_waiver` status on the published run.
+
+**Source.** R7.
+
+## ㉗ AC graph (R8): `mini_ork/verify/ac_graph.py`
+
+**What it checks.** Whether acceptance criteria are more than a flat list: each AC's effective status requires its own probe **and** every prerequisite's, and every AC maps to a plan step and a probe.
+
+**How it decides.** It parses AC ids and `(after …)` / `(depends on …)` prerequisites from the kickoff, derives each AC's `own` status from `evidence-ledger.jsonl` rows (`REFUTED` outranks `PROVEN` outranks `UNVERIFIED`), and reports plan↔AC coverage gaps as `debt`. Uncovered or unresolved criteria are recorded, never silently passed. Read-only over the run's evidence.
+
+**Knobs.** None.
+
+**Evidence.** The AC-graph JSON report (statuses, priorities, coverage, debt) built from `<run_dir>/evidence-ledger.jsonl`.
+
+**Source.** R8.
+
+## ㉘ Reviewer facts-only inputs (R10): `mini_ork/review/narrative.py`, `mini_ork/cli/execute.py`
+
+**What it checks.** How much the implementer's own free-text self-assessment biases a reviewer: whether judging facts alone changes the verdict.
+
+**How it decides.** `full` (the default) hands the reviewer the summary verbatim; `facts` redacts `rationale`/`notes`/`confidence` and keeps only the engine-written facts. The mode each review ran under is recorded so the two arms can be compared; an unreadable summary falls back to the verbatim section rather than blanking inputs.
+
+**Knobs.** `MO_REVIEWER_NARRATIVE` (`full` by default; `facts`/`1`/`on`/`true` selects facts-only).
+
+**Evidence.** `<run_dir>/reviewer-inputs-mode.json` (`mode`, `redacted`).
+
+**Source.** R10.
+
+## ㉙ False-rejection audit (R10): `mini_ork/verify/false_reject_audit.py`
+
+**What it checks.** Whether mini-ork is also rejecting *correct* fixes: runs whose spec was rejected and later published on the same kickoff.
+
+**How it decides.** A deterministic, read-only audit over `state.db` pairs a rejected run with a later published run carrying the same `kickoff_sha256`. A row with no spec identity is counted as rejected but never paired, so it cannot manufacture a false rejection. It changes no gate; it only records candidates.
+
+**Knobs.** None.
+
+**Evidence.** `<db dir>/false-reject-audit/latest.json` (`mini-ork.false-reject-audit/v1`), written only on request.
+
+**Source.** R10.
+
+## ㉚ Formal-proof checker (R11): `mini_ork/verify/formal_check.py`
+
+**What it checks.** Whether a model-proposed proof is accepted by a mechanical checker, not by the model.
+
+**How it decides.** Before any toolchain runs, escape-token bans (`sorry`, `assume(`, `{:axiom}` …), a spec-freeze check and an annotation allow-list guard the trust base; a violation of those rules is `REFUTED`. A proof the checker cannot establish — a rejected proof, a missing toolchain (`failure_kind: toolchain`) or a solver answering `unknown` — is `UNVERIFIED`, never a refutation. **Here the live path is z3-only**: no Lean, Dafny or Verus toolchain is installed, so those candidates abstain.
+
+**Knobs.** None (the adapter is chosen by the artifact's language).
+
+**Evidence.** The JSON report (`mini-ork.formal-check/v1`), written with `--out`.
+
+**Source.** R11.
+
+## ㉛ Candidate selection (R1): `mini_ork/verify/select.py`, `mini_ork/verify/candidate_matrix.py`, `mini_ork/cli/candidates.py`
+
+**What it checks.** Which of several candidate patches to publish, using execution evidence first rather than a model's preference.
+
+**How it decides.** `select.rank` drops any candidate with a REFUTED level, then orders survivors by PROVEN-level count, the independent discrimination check, relative regressions, discrimination votes over a pass/fail matrix, and only then a model score, patch size and id as tie-breaks. The winner is `publish` only when every required level is PROVEN — selection never lowers the publisher bar. `candidate_matrix` runs each candidate's tests on the base and every candidate tree; untrusted ids are `invalid` and statuses come only from JUnit XML.
+
+**Knobs.** `MO_CANDIDATES_RUN_CMD` (unset; a shell-free argv template — the test seam for the child run command).
+
+**Evidence.** `<out>/selection.json` and the matrix JSON from `candidate_matrix`.
+
+**Source.** R1.
+
+## ㉜ Spec-test harness faults abstain (R10): `recipes/framework-edit/verifiers/spec-tests.py`
+
+**What it checks.** Whether a failing blind spec test refuted the implementation, or the harness itself broke.
+
+**How it decides.** A pytest usage error, a fixture misuse, or a self-inflicted fault in the spec's own source (classified by `harness_defects`, the AST walk and the self-inflicted-fault classifier) is an abstention, not a refutation: the suite measured nothing. A genuine assertion failure stays a refutation. A spec file that mutates `sys.modules`/`sys.path` at import runs in its own process so it cannot poison the joint suite.
+
+**Knobs.** None.
+
+**Evidence.** The verifier's JSON envelope and the per-file fault attribution it records.
+
+**Source.** R10.
+
+## ㉝ Numbered verification commands (R8): `mini_ork/cli/main.py`, `mini_ork/gates/profile_gate.py`
+
+**What it checks.** Whether a kickoff declares runnable verification commands, so the run has a proof of success before it starts.
+
+**How it decides.** `mini_ork/gates/profile_gate.py` keeps the profile blocked when the kickoff declares a verification section that yields no runnable command, naming the `## Verification commands` heading and the bullet/fence form it needs. In `mini_ork/cli/main.py`, `_numbered_only` accepts numbered list items — and every line inside a fenced block — as commands in that section, while only bullets are read in the success/scope sections, where a numbered item is prose.
+
+**Knobs.** None.
+
+**Evidence.** `run_profile.json` and the gate's refusal message.
+
+**Source.** R8.
+
+## ㉞ Code-fix candidate.diff (R6): `recipes/code-fix/verifiers/test.py`
+
+**What it checks.** Whether the exact patch a run verified is recorded, so a later recheck can rebuild the same tree rather than guessing it from a commit.
+
+**How it decides.** After a verifier pass the recorder writes the diff from `pre-implementer-ref` to the candidate tree as `<run_dir>/candidate.diff`; `MO_CODEFIX_CANDIDATE_DIFF=0` opts out and leaves the payload byte-identical. A failure to write records a `candidate_diff_error` note; it never changes the verdict.
+
+**Knobs.** `MO_CODEFIX_CANDIDATE_DIFF` (on; `0` disables).
+
+**Evidence.** `<run_dir>/candidate.diff`; a `candidate_diff` note in the evidence log.
+
+**Source.** R6.
+
+## ㉟ Abstention propagates to a fixpoint (R2): `mini_ork/cli/execute.py`
+
+**What it checks.** Whether a node that abstained is confused with a node whose parents failed, when one abstention leaves other nodes without a settled input.
+
+**How it decides.** The executor propagates abstention to a fixpoint before any downstream decision: an abstained parent is not counted as an unresolved-parent failure, so a run is not failed for evidence it never had. The distinction is the same UNVERIFIED-versus-REFUTED rule the level vector applies.
+
+**Knobs.** None.
+
+**Evidence.** The run's node outcomes and events; the abstention reason on the affected nodes.
+
+**Source.** R2.
+
+## Fixes the live runs found
+
+The real-run smokes caught defects that unit tests had hidden. All are fixed:
+
+| Commit | Defect |
+|---|---|
+| d69cbafd | The hackability proposer dispatched from the mini-ork checkout, so the cwd guard refused every call. It now uses a scratch `MO_TARGET_CWD`. |
+| f5aa21ed | `mini-ork verify` evidence logs were named per second, so two verifications in one second shared a file. Names are now unique. Diff paths now name the exact key. |
+| fc9a210a | Recipe verifiers imported whichever `mini_ork` the interpreter found, so new verifier code silently abstained. The executor now puts its own engine first on the verifier's `PYTHONPATH`. |
+| ad37d26f | `framework-edit`'s verifier nodes required the `verdict.json` they were about to write, which failed 6/6 builds before review. The pre-run guard now exempts verifier outputs, and the full guard re-runs after the verifier. |
+| b53b6c0d | Certifying oracle gates read absent evidence as a pass (hackability 0.8). They now defer. |

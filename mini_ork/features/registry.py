@@ -495,6 +495,78 @@ def _load_builtins() -> None:
             cost_per_unit=0.03,
             unit="executions",
         ),
+        # ── verification instruments added by the 2026-12 programme ──────────
+        # Shadow instruments are reported at their real engine default ("shadow"
+        # — measure and record, never block); the `knobs` value is what enabling
+        # the feature writes, so a wizard toggle starts it measuring, not
+        # gating. Off is the module's own off token, "0".
+        Feature(
+            id="flake_registry",
+            label="Flake registry",
+            description=(
+                "Remember which tests were flaky on this repo across runs; a test "
+                "with a flake history can never be the sole proof of target. "
+                "Records only (shadow) by default."),
+            knobs={"MO_FLAKE_REGISTRY": "shadow"},
+            default="shadow",
+            cost_multiplier=1.0,
+        ),
+        Feature(
+            id="changed_lines",
+            label="Changed-line coverage",
+            description=(
+                "Measure whether the proving test executed the patch's changed "
+                "lines; zero measured lines is UNVERIFIED, never 100%. Adds one "
+                "coverage test pass. Shadow by default."),
+            knobs={"MO_CHANGED_LINES": "shadow"},
+            default="shadow",
+            cost_model=COST_FIXED,
+            cost_multiplier=1.2,
+        ),
+        Feature(
+            id="polyglot_adequacy",
+            label="Polyglot suite adequacy",
+            description=(
+                "Native mutation engines (Stryker, cargo-mutants, gremlins) widen "
+                "suite adequacy to JS/TS, Rust and Go, whose greens stand "
+                "unaudited today. Shadow by default."),
+            knobs={"MO_SUITE_ADEQUACY_POLYGLOT": "shadow"},
+            default="shadow",
+            cost_model=COST_FIXED,
+            cost_multiplier=1.2,
+        ),
+        Feature(
+            id="edit_guard",
+            label="Edit-time guard",
+            description=(
+                "Deterministic PreToolUse hook refuses sealed-path writes, "
+                "syntax regressions and test-weakening edits before they land; "
+                "the post-hoc guards stay authoritative. Shadow by default."),
+            knobs={"MO_EDIT_GUARD": "shadow"},
+            default="shadow",
+            cost_multiplier=1.0,
+        ),
+        Feature(
+            id="attest_verdicts",
+            label="Signed verdicts",
+            description=(
+                "The publisher attests each finished run's verdict as an in-toto "
+                "Statement in a DSSE envelope, built from its level report. Adds "
+                "no model calls."),
+            knobs={"MO_ATTEST": "1"},
+            default="1",
+            cost_multiplier=1.0,
+        ),
+        Feature(
+            id="reviewer_facts_only",
+            label="Reviewer facts-only inputs",
+            description=(
+                "Withhold the implementer's self-narrative from a reviewer and "
+                "hand it facts only. Off by default (full narrative); an A/B arm."),
+            knobs={"MO_REVIEWER_NARRATIVE": "facts"},
+            default="0",
+            cost_multiplier=1.0,
+        ),
         # ── premium (>1.5×) ──────────────────────────────────────────────────
         Feature(
             id="review_panel",

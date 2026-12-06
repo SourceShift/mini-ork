@@ -104,11 +104,17 @@ a tweak, go back to step 2 — the previous selection is the new starting point.
 |---|---|---|---|---|---|
 | Differential assay | `assay_differential` | `MO_ASSAY_DIFFERENTIAL`<br>`MO_ASSAY_DIFFERENTIAL_N` | ×1.18 (1+0.03×executions) | 6 | all recipes |
 | Metamorphic relations | `assay_relations` | `MO_ASSAY_RELATIONS`<br>`MO_ASSAY_RELATIONS_K` | ×1.21 (1+0.07×relations) | 3 | all recipes |
+| Signed verdicts | `attest_verdicts` | `MO_ATTEST` | ×1 | 1 | all recipes |
+| Changed-line coverage | `changed_lines` | `MO_CHANGED_LINES` | ×1.2 | shadow | all recipes |
+| Edit-time guard | `edit_guard` | `MO_EDIT_GUARD` | ×1 | shadow | all recipes |
+| Flake registry | `flake_registry` | `MO_FLAKE_REGISTRY` | ×1 | shadow | all recipes |
 | GRPO learning writeback | `learning_writeback` | `MO_LEARNING_WRITEBACK` | ×1 | 1 | all recipes |
 | Oracle gates (auto) | `oracle_gates` | `MO_ORACLE_GATES_AUTO` | ×1.2 | 1 | all recipes |
 | Plan Q&A gate | `plan_qa_gate` | `MINI_ORK_EXECUTE_GATE` | ×1 | 1 | all recipes |
+| Polyglot suite adequacy | `polyglot_adequacy` | `MO_SUITE_ADEQUACY_POLYGLOT` | ×1.2 | shadow | all recipes |
 | PRM scoring | `prm_score` | `MO_PRM_SCORE` | ×1.05 | 1 | all recipes |
 | Promotion certificate | `promotion_certificate` | `MO_APPLY_CERTIFICATE` | ×1 | 0 | all recipes |
+| Reviewer facts-only inputs | `reviewer_facts_only` | `MO_REVIEWER_NARRATIVE` | ×1 | 0 | all recipes |
 | Reward stamp | `reward_stamp` | `MO_REWARD_STAMP` | ×1 | 1 | all recipes |
 
 **Premium — opt-in (>1.5×)**
