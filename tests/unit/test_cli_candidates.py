@@ -355,3 +355,143 @@ def test_worktrees_removed_except_winner(tmp_path, monkeypatch):
         if _real(path).startswith(_real(env.out)) and _real(path) != _real(wt / winner)
     ]
     assert not stale
+
+
+# ---------------------------------------------------------------------------
+# VF-K17c3: absolute homes, a clean applied patch, safe templates
+# ---------------------------------------------------------------------------
+
+
+def test_unset_home_shared_absolute_and_evidence_found(tmp_path, monkeypatch):
+    """With MINI_ORK_HOME unset and the driver on a different cwd than the
+    target, every child gets the driver's one absolute home and the driver reads
+    the evidence the children wrote there."""
+    env = Env(tmp_path, monkeypatch)
+    monkeypatch.delenv("MINI_ORK_HOME", raising=False)
+    driver_cwd = tmp_path / "driver cwd"
+    driver_cwd.mkdir()
+    monkeypatch.chdir(driver_cwd)
+    env.plan_set(
+        {
+            "c0": {"evidence": {"run-verdict.json": PROVEN}},
+            "c1": {},
+        }
+    )
+    assert env.run("--lanes", "l1,l2") == 0
+
+    sel = env.selection()
+    assert sel["selection"]["decision"] == "publish"
+    assert sel["selection"]["winner"] == "c0"
+    expected_home = _real(driver_cwd / ".mini-ork")
+    for idx in ("c0", "c1"):
+        child_home = env.record(idx)["env"]["MINI_ORK_HOME"]
+        assert os.path.isabs(child_home), child_home
+        assert _real(child_home) == expected_home, child_home
+
+
+def test_out_dir_inside_target_refused_creates_nothing(tmp_path, monkeypatch):
+    env = Env(tmp_path, monkeypatch)
+    inside = env.target / "inside out"
+    rc = candidates_mod.main(
+        [
+            str(env.kickoff),
+            "--target",
+            str(env.target),
+            "--out-dir",
+            str(inside),
+            "--lanes",
+            "l1,l2",
+        ]
+    )
+    assert rc == 2
+    assert not inside.exists(), "the refused out-dir must not be created"
+    assert _git(env.target, "status", "--porcelain") == "", "the target must stay clean"
+    assert not env.out.exists()
+
+
+def test_apply_lands_only_real_changes_and_leaves_real_index_untouched(tmp_path, monkeypatch):
+    env = Env(tmp_path, monkeypatch)
+    (env.target / ".gitignore").write_text("ignored.log\n", encoding="utf-8")
+    _git(env.target, "add", ".gitignore")
+    _git(env.target, "commit", "-q", "-m", "ignore")
+    fixed_calc = "def median(xs):\n    return sorted(xs)[(len(xs) - 1) // 2]\n"
+    env.plan_set(
+        {
+            "c0": {
+                "evidence": {"run-verdict.json": PROVEN},
+                "files": {
+                    "calc.py": fixed_calc,
+                    ".mini-ork/state": '{"run": "state"}\n',
+                    "__pycache__/x.pyc": "BYTECODE\n",
+                    "ignored.log": "ignored\n",
+                    "new_source.py": "NEW = 1\n",
+                },
+            },
+            "c1": {},
+        }
+    )
+    assert env.run("--lanes", "l1,l2", "--apply") == 0
+
+    sel = env.selection()
+    assert sel["applied"] is True
+    applied = set(sel["applied_files"])
+    assert applied == {"calc.py", "new_source.py"}, applied
+
+    # only the real change and the real new source file landed
+    assert (env.target / "calc.py").read_text(encoding="utf-8") == fixed_calc
+    assert (env.target / "new_source.py").is_file()
+    assert not (env.target / ".mini-ork" / "state").exists()
+    assert not (env.target / "__pycache__" / "x.pyc").exists()
+    assert not (env.target / "ignored.log").exists()
+
+    # the winner worktree's real index was never marked intent-to-add
+    winner_wt = env.out / "wt" / sel["selection"]["winner"]
+    listed = sorted(_git(winner_wt, "ls-files").split())
+    assert listed == [".gitignore", "calc.py"], listed
+
+
+def test_template_placeholder_with_space_stays_one_argv_element(tmp_path, monkeypatch):
+    env = Env(tmp_path, monkeypatch)
+    env.plan_set({})
+    spaced_out = tmp_path / "out dir"
+    rc = candidates_mod.main(
+        [
+            str(env.kickoff),
+            "--target",
+            str(env.target),
+            "--out-dir",
+            str(spaced_out),
+            "--lanes",
+            "l1,l2",
+        ]
+    )
+    assert rc in (0, 1, 3)
+    sel = json.loads((spaced_out / "selection.json").read_text(encoding="utf-8"))
+    tail = env.record("c0")["tail"]
+
+    def value(flag: str) -> str:
+        return tail[tail.index(flag) + 1]
+
+    assert value("--wt") == str(spaced_out / "wt" / "c0"), tail
+    assert value("--rd") == str(spaced_out / "runs" / f"{sel['driver_id']}-c0"), tail
+
+
+def test_default_child_command_passes_workspace_in_place(tmp_path, monkeypatch):
+    monkeypatch.delenv("MO_CANDIDATES_RUN_CMD", raising=False)
+    monkeypatch.setenv("MINI_ORK_ENGINE_ROOT", str(tmp_path / "engine"))
+    kickoff = tmp_path / "k.md"
+    kickoff.write_text("# k\n", encoding="utf-8")
+    argv = candidates_mod.child_command(str(kickoff), "code-fix", dict(os.environ))
+    assert argv[:5] == [
+        str(tmp_path / "engine" / "bin" / "mini-ork"),
+        "run",
+        "--placement",
+        "local",
+        "code-fix",
+    ]
+    assert argv[-3:-1] == ["--workspace", "in-place"], argv
+    assert argv[-1] == os.path.abspath(kickoff)
+
+    child_env = candidates_mod._child_env("/wt", "rid-c0", "/agents.yaml", "/abs/home")
+    assert child_env["MINI_ORK_HOME"] == "/abs/home"
+    assert child_env["MO_WORKSPACE_MODE"] == "in-place"

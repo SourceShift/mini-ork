@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -66,10 +67,27 @@ def _repo_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def _mini_ork_home() -> str:
-    """``$MINI_ORK_HOME`` with the RunContext default (``.mini-ork``)."""
+def _resolve_home() -> str:
+    """Resolve the one absolute ``MINI_ORK_HOME`` shared by driver and children.
 
-    return os.environ.get("MINI_ORK_HOME") or ".mini-ork"
+    ``MINI_ORK_HOME`` when set is made absolute against the driver's cwd.
+    Otherwise the home is ``<git toplevel of the driver's cwd, else the driver's
+    cwd>/.mini-ork``: anchoring at the toplevel keeps a driver started from a
+    subdirectory on the same home every child run resolves, and the absolute
+    value stops a child running with ``cwd=<worktree>`` from re-deriving a home
+    the driver never reads.
+    """
+
+    configured = os.environ.get("MINI_ORK_HOME")
+    if configured:
+        return os.path.abspath(configured)
+    cwd = os.getcwd()
+    proc = _git(["rev-parse", "--show-toplevel"], cwd)
+    if proc.returncode == 0:
+        toplevel = proc.stdout.strip()
+        if toplevel:
+            return os.path.join(toplevel, ".mini-ork")
+    return os.path.join(os.path.abspath(cwd), ".mini-ork")
 
 
 def _new_driver_id() -> str:
@@ -79,12 +97,17 @@ def _new_driver_id() -> str:
     return f"cand-{stamp}-{secrets.token_hex(2)}"
 
 
-def _git(args: list[str], cwd: str) -> subprocess.CompletedProcess:
+def _git(
+    args: list[str],
+    cwd: str,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", cwd, *args],
         capture_output=True,
         text=True,
         errors="replace",
+        env=env,
     )
 
 
@@ -117,6 +140,17 @@ def _head(path: str) -> str | None:
 def _is_dirty(path: str) -> bool:
     proc = _git(["status", "--porcelain"], path)
     return bool(proc.stdout.strip())
+
+
+def _inside_target(path: str, target: str) -> bool:
+    """Whether ``path`` lies inside ``target``'s working tree (or is it)."""
+
+    target_real = os.path.realpath(target)
+    path_real = os.path.realpath(path)
+    try:
+        return os.path.commonpath([target_real, path_real]) == target_real
+    except ValueError:  # mixed absolute/relative, or different drives
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -202,20 +236,26 @@ def _write_agents(path: str, lane: str) -> None:
         handle.write(f"lanes:\n  implementer: {lane}\n")
 
 
-def _child_env(worktree: str, run_id: str, agents_path: str) -> dict[str, str]:
+def _child_env(worktree: str, run_id: str, agents_path: str, home: str) -> dict[str, str]:
     """The environment a candidate child run sees.
 
     Contribution variables are removed outright: a candidate must never be able
     to push or open a pull request, no matter what the operator's shell exports.
+    ``MINI_ORK_HOME`` is the driver's one absolute home, so a child running in
+    its worktree writes, and the driver later reads, the same run dir.
+    ``MO_WORKSPACE_MODE=in-place`` beats an ambient worktree mode that would
+    otherwise re-isolate the child and keep its edits out of this worktree.
     """
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("MO_CONTRIBUTE")}
+    env["MINI_ORK_HOME"] = home
     env["MO_TARGET_CWD"] = worktree
     env["MINI_ORK_RUN_ID"] = run_id
     env["MO_ROUTING_POLICY"] = "workflow_default"
     env["MINI_ORK_NONINTERACTIVE"] = "1"
     env["MINI_ORK_PROFILE_GATE"] = "0"
     env["MINI_ORK_AGENTS"] = agents_path
+    env["MO_WORKSPACE_MODE"] = "in-place"
     return env
 
 
@@ -243,12 +283,14 @@ def child_command(
 ) -> list[str]:
     """Build the argv that launches one candidate child run.
 
-    ``MO_CANDIDATES_RUN_CMD`` (when set) is a shell-free argv template split
-    with :func:`shlex.split` after ``{kickoff}``, ``{recipe}``, ``{worktree}``,
-    ``{run_id}`` and ``{run_dir}`` are substituted. Otherwise the default is
-    ``<engine>/bin/mini-ork run --placement local <recipe> <kickoff>`` where the
-    engine root is ``MINI_ORK_ENGINE_ROOT``, else ``MINI_ORK_ROOT``, else the
-    repository containing this module.
+    ``MO_CANDIDATES_RUN_CMD`` (when set) is a shell-free argv template that is
+    split with :func:`shlex.split` FIRST, then ``{kickoff}``, ``{recipe}``,
+    ``{worktree}``, ``{run_id}`` and ``{run_dir}`` are substituted in each
+    token, so a substituted value is always exactly one argv element even when
+    it contains a space. Otherwise the default is
+    ``<engine>/bin/mini-ork run --placement local <recipe> --workspace in-place
+    <kickoff>`` where the engine root is ``MINI_ORK_ENGINE_ROOT``, else
+    ``MINI_ORK_ROOT``, else the repository containing this module.
     """
 
     template = env.get("MO_CANDIDATES_RUN_CMD") or ""
@@ -260,7 +302,7 @@ def child_command(
             "run_id": run_id if run_id is not None else env.get("MINI_ORK_RUN_ID", ""),
             "run_dir": run_dir if run_dir is not None else "",
         }
-        return shlex.split(_substitute(template, values))
+        return [_substitute(token, values) for token in shlex.split(template)]
 
     engine = env.get("MINI_ORK_ENGINE_ROOT") or env.get("MINI_ORK_ROOT") or _repo_root()
     return [
@@ -269,6 +311,8 @@ def child_command(
         "--placement",
         "local",
         recipe,
+        "--workspace",
+        "in-place",
         os.path.abspath(kickoff),
     ]
 
@@ -322,29 +366,96 @@ def _run_children(specs: list[dict], max_parallel: int) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 
-def _winner_patch(target: str, base: str, winner_wt: str) -> str:
-    """The winner's full diff against ``base``, untracked files included.
+def _excluded_from_apply(path: str) -> bool:
+    """Whether an untracked path must stay out of the winner's applied patch.
 
-    ``git add -N`` records intent-to-add so files the candidate created appear
-    in ``git diff <base>``; without it a new test file would silently be
-    dropped from the applied change.
+    Child-run state (``.mini-ork/**``), bytecode (``__pycache__/**``, ``*.pyc``)
+    are never source; a gitignored file is already dropped by
+    ``--exclude-standard`` and is not in this list.
     """
 
-    proc = _git(["add", "-N", "."], winner_wt)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git add -N failed: {proc.stderr.strip()}")
-    diff = _git(["diff", base], winner_wt)
-    if diff.returncode != 0:
-        raise RuntimeError(f"git diff failed: {diff.stderr.strip()}")
-    return diff.stdout
+    parts = path.split("/")
+    if any(part == "__pycache__" for part in parts):
+        return True
+    if path.endswith(".pyc"):
+        return True
+    if path == ".mini-ork" or path.startswith(".mini-ork/"):
+        return True
+    return False
 
 
-def _apply_winner(target: str, base: str, winner_wt: str) -> None:
-    """Apply the winner's change to ``target`` (working tree only, no commit)."""
+def _winner_patch(base: str, winner_wt: str) -> tuple[str, list[str]]:
+    """The winner's tracked changes plus its real untracked source files.
 
-    patch = _winner_patch(target, base, winner_wt)
+    ``git add -N`` records intent-to-add so files the candidate created appear
+    in ``git diff <base>``. It runs against a throwaway index seeded from
+    ``base`` and pointed at by ``GIT_INDEX_FILE`` in a temp dir, never the
+    winner worktree's real index: marking intent-to-add on the real index would
+    mutate the candidate being inspected. Run state, bytecode and gitignored
+    files are filtered from the untracked list only -- tracked paths keep
+    whatever the candidate legitimately changed.
+    """
+
+    scratch = tempfile.mkdtemp(prefix="mini-ork-candidates-index-")
+    try:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        seeded = _git(["read-tree", base], winner_wt, env=env)
+        if seeded.returncode != 0:
+            raise RuntimeError(f"git read-tree failed: {seeded.stderr.strip()}")
+
+        listing = _git(
+            ["ls-files", "--others", "--exclude-standard", "-z"], winner_wt, env=env
+        )
+        if listing.returncode != 0:
+            raise RuntimeError(f"git ls-files failed: {listing.stderr.strip()}")
+        untracked = [
+            path
+            for path in listing.stdout.split("\0")
+            if path and not _excluded_from_apply(path)
+        ]
+        if untracked:
+            added = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    winner_wt,
+                    "add",
+                    "-N",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                input="\0".join(untracked) + "\0",
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=env,
+            )
+            if added.returncode != 0:
+                raise RuntimeError(
+                    f"git add -N failed: {added.stderr.strip() or added.stdout.strip()}"
+                )
+
+        diff = _git(["diff", "--binary", base], winner_wt, env=env)
+        if diff.returncode != 0:
+            raise RuntimeError(f"git diff failed: {diff.stderr.strip()}")
+        names = _git(["diff", "--name-only", base], winner_wt, env=env)
+        if names.returncode != 0:
+            raise RuntimeError(f"git diff --name-only failed: {names.stderr.strip()}")
+        applied = [line for line in names.stdout.splitlines() if line.strip()]
+        return diff.stdout, applied
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _apply_winner(target: str, base: str, winner_wt: str) -> list[str]:
+    """Apply the winner's change to ``target`` (working tree only, no commit).
+
+    Returns the list of files the patch carried.
+    """
+
+    patch, applied = _winner_patch(base, winner_wt)
     if not patch.strip():
-        return
+        return applied
     proc = subprocess.run(
         ["git", "-C", target, "apply", "--3way"],
         input=patch,
@@ -354,6 +465,7 @@ def _apply_winner(target: str, base: str, winner_wt: str) -> None:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"git apply --3way failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return applied
 
 
 # ---------------------------------------------------------------------------
@@ -477,15 +589,22 @@ def main(argv: list[str] | None = None) -> int:
     if base is None:
         return _refuse(f"--target has no HEAD commit: {args.target}")
 
+    home = _resolve_home()
     driver_id = _new_driver_id()
     out_dir = (
         os.path.abspath(args.out_dir)
         if args.out_dir
-        else os.path.join(_mini_ork_home(), "candidates", driver_id)
+        else os.path.join(home, "candidates", driver_id)
     )
+    # An out-dir inside the target would put the driver's own worktrees in the
+    # target's working tree: it dirties the repo, blocks `--apply`, and can
+    # leave run state behind. Refuse before any filesystem effect at all.
+    if _inside_target(out_dir, target):
+        return _refuse(
+            f"--out-dir {args.out_dir or out_dir} would lie inside the target repo {target}"
+        )
 
     use_template = bool((os.environ.get("MO_CANDIDATES_RUN_CMD") or "").strip())
-    home = _mini_ork_home()
     lanes_by_idx = {f"c{i}": lanes[i % len(lanes)] for i in range(count)}
 
     os.makedirs(out_dir, exist_ok=True)
@@ -508,7 +627,7 @@ def main(argv: list[str] | None = None) -> int:
                 if use_template
                 else os.path.join(home, "runs", run_id)
             )
-            env = _child_env(worktree, run_id, agents_path)
+            env = _child_env(worktree, run_id, agents_path, home)
             argv = child_command(
                 kickoff,
                 args.recipe,
@@ -565,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
         "matrix_error": matrix_error,
         "selection": selection,
         "applied": False,
+        "applied_files": [],
     }
     _write_selection(out_dir, document)
 
@@ -587,7 +707,9 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = _EXIT_USAGE
         else:
             try:
-                _apply_winner(target, base, children[winner]["worktree"])
+                document["applied_files"] = _apply_winner(
+                    target, base, children[winner]["worktree"]
+                )
                 document["applied"] = True
             except RuntimeError as exc:
                 document["apply_error"] = str(exc)
