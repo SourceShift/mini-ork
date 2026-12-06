@@ -235,6 +235,19 @@ Lifecycle:
                                    Score the framework-edit reviewer on incidents + clean changes.
   version
 
+Verification instruments:
+  attest                         Sign a run verdict as an in-toto Statement (DSSE)
+  recheck                        Re-run a stored verdict's checks against a target repo
+  select                         Select one candidate from a candidate matrix
+  candidate-matrix               Compare candidate trees with a base test matrix
+  candidates                     Generate, apply and score candidate patches
+  waivers                        Record, list and revoke level-vector waivers
+  flakes                         Print the per-repo flake registry record
+  changed-lines                  Run the test that exercises a change's lines
+  formal-check                   Refute or confirm a formal-language rewrite
+  false-rejects                  Audit verifier false rejects over recent runs
+  ac-graph                       Map acceptance criteria to code and tests
+
 Coordination:
   concord <sub>                  Cross-agent coordination client (run/ps/stop/send/inbox/ack)
   mcp-context                    Read-only stdio MCP server exposing runs, learnings,
@@ -2760,6 +2773,23 @@ def _build_default_registry() -> dict:
     registry["db-mirror"] = _native_module_handler("mini_ork.cli.db_mirror_cmd")
     # "db-parity" — same dash-not-importable case; proves the mirror matches SQLite.
     registry["db-parity"] = _native_module_handler("mini_ork.cli.db_parity_cmd")
+    # Verification instruments (VF-K10b): eleven tools that previously existed
+    # only as `python -m <module>`. Registered here — not in `_NATIVE_MODULE_SUBS`
+    # (pinned by tests/unit/test_native_dispatch_py.py) nor `_NATIVE_SUBS`
+    # (which maps names to `mini_ork.cli.<name>`) — through the same
+    # `_native_module_handler` mechanism as `recipe-eval` and `db-parity`, which
+    # also handles the dash-not-importable subcommand names.
+    registry["attest"] = _native_module_handler("mini_ork.certify.attestation")
+    registry["recheck"] = _native_module_handler("mini_ork.verify.recheck")
+    registry["select"] = _native_module_handler("mini_ork.verify.select")
+    registry["candidate-matrix"] = _native_module_handler("mini_ork.verify.candidate_matrix")
+    registry["candidates"] = _native_module_handler("mini_ork.cli.candidates")
+    registry["waivers"] = _native_module_handler("mini_ork.verify.waivers")
+    registry["flakes"] = _native_module_handler("mini_ork.verify.flake_registry")
+    registry["changed-lines"] = _native_module_handler("mini_ork.verify.changed_lines")
+    registry["formal-check"] = _native_module_handler("mini_ork.verify.formal_check")
+    registry["false-rejects"] = _native_module_handler("mini_ork.verify.false_reject_audit")
+    registry["ac-graph"] = _native_module_handler("mini_ork.verify.ac_graph")
     registry["execute"] = _execute_inprocess
     for sub, module in _NATIVE_MODULE_SUBS.items():
         registry[sub] = _native_module_handler(module)
