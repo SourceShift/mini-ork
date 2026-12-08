@@ -4,6 +4,12 @@ This command is deliberately metadata-only: users can determine exactly which
 credentials a recipe needs without loading or printing their values. Values
 arrive through hidden terminal input or standard input, then enter the strict
 owner-only local store used by the native dispatcher.
+
+Two verbs answer "which lane does which role, and how do I change it":
+``roles`` prints the effective role → lane map and ``use`` retargets roles in
+the per-user overlay. Both read the SAME files the dispatcher reads (the team
+template merged with the per-user overlay) through ``agents_config``, so the
+map this command prints is the map the next dispatch will run.
 """
 
 from __future__ import annotations
@@ -12,12 +18,19 @@ import getpass
 import json
 import os
 import sys
+import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import yaml
 
-from mini_ork.dispatch.providers import LaneHealth, lane_health, required_secret_envs
+from mini_ork.dispatch import agents_config
+from mini_ork.dispatch.providers import (
+    LaneHealth,
+    lane_health,
+    required_secret_envs,
+    resolve_provider,
+)
 from mini_ork.dispatch.secrets import (
     SecretStoreError,
     read_secret_exports,
@@ -30,12 +43,16 @@ _USAGE = """Usage:
   mini-ork providers status [--workflow <workflow.yaml>] [<lane> ...]
   mini-ork providers configure [--workflow <workflow.yaml>] [--replace] [--from-stdin] [<lane> ...]
   mini-ork providers conform [--json] [--timeout <seconds>] <lane> ...
+  mini-ork providers roles [--json] [--home <dir>]
+  mini-ork providers use <lane> [--role <role> ...] [--json] [--home <dir>]
 
 `status` reports only credential presence and source. `configure` reads values
 from a hidden terminal prompt, or NAME=value lines on standard input.
 `conform` runs one real dispatch per lane through its harness and checks the
 dispatch contract (cwd, tools, JSON reply, usage, read-only); it costs a small
 call per lane. Exit 0 when every lane conforms, 1 otherwise.
+`roles` prints the effective role → lane map (team template merged with the
+per-user overlay); `use <lane>` points roles at a lane in that overlay.
 """
 
 
@@ -307,6 +324,245 @@ def _conform_main(argv: list[str], root: Path) -> int:
     return 0 if all(v["ok"] for v in verdicts) else 1
 
 
+# ---------------------------------------------------------------------------
+# roles / use — which lane performs which role
+# ---------------------------------------------------------------------------
+
+# The roles a caller gets when it names none: the two that write the code.
+_ROLE_DEFAULTS: tuple[str, ...] = ("implementer", "worker")
+
+
+def _home_dir(home: str | None) -> Path:
+    """``--home`` wins; else ``$MINI_ORK_HOME``; else ``.mini-ork``.
+
+    The same precedence ``agents_config`` uses, so the CLI and the loader can
+    never disagree about which home they mean.
+    """
+    if home is not None:
+        return Path(home)
+    return Path(os.environ.get("MINI_ORK_HOME") or ".mini-ork")
+
+
+def _parse_roles_args(argv: list[str]) -> tuple[bool, str | None]:
+    """``roles [--json] [--home DIR]`` → ``(as_json, home)``."""
+    as_json = False
+    home: str | None = None
+    while argv:
+        item = argv.pop(0)
+        if item == "--json":
+            as_json = True
+        elif item == "--home":
+            if not argv:
+                raise ValueError("--home requires <dir>")
+            home = argv.pop(0)
+        elif item.startswith("--home="):
+            home = item.split("=", 1)[1]
+        else:
+            raise ValueError(f"unknown roles option: {item}")
+    return as_json, home
+
+
+def _parse_use_args(argv: list[str]) -> tuple[str, list[str], bool, str | None]:
+    """``use LANE [--role ROLE ...] [--json] [--home DIR]``.
+
+    ``--role`` may repeat; with no ``--role`` the two code-writing roles are
+    the ones that move.
+    """
+    if not argv:
+        raise ValueError("use needs a lane")
+    lane = argv.pop(0)
+    roles: list[str] = []
+    as_json = False
+    home: str | None = None
+    while argv:
+        item = argv.pop(0)
+        if item == "--role":
+            if not argv:
+                raise ValueError("--role requires <role>")
+            roles.append(argv.pop(0))
+        elif item.startswith("--role="):
+            roles.append(item.split("=", 1)[1])
+        elif item == "--json":
+            as_json = True
+        elif item == "--home":
+            if not argv:
+                raise ValueError("--home requires <dir>")
+            home = argv.pop(0)
+        elif item.startswith("--home="):
+            home = item.split("=", 1)[1]
+        else:
+            raise ValueError(f"unknown use option: {item}")
+    if not roles:
+        roles = list(_ROLE_DEFAULTS)
+    return lane, roles, as_json, home
+
+
+def _effective_lanes(
+    home: str | None, root: str | Path
+) -> tuple[dict[str, str], str | None]:
+    """The effective role → lane map, and the overlay path behind it.
+
+    The map is the team template merged with the per-user overlay — the SAME
+    merge ``agents_config`` performs for every dispatch, so ``roles`` cannot
+    disagree with what a node will actually run. A malformed overlay raises
+    the loader's own error (exit 2), never a silent empty map.
+    """
+    overlay = agents_config.personal_path(home=home)
+    template = agents_config.template_path(home=home, root=str(root))
+    base = (
+        agents_config._load_yaml(template, "agents.yaml template")
+        if Path(template).is_file()
+        else {}
+    )
+    over = agents_config._load_yaml(overlay) if overlay else {}
+    merged = agents_config.merge(base, over)
+    lanes = merged.get("lanes") or {}
+    if not isinstance(lanes, Mapping):
+        raise ValueError(f"invalid agents configuration {template}: 'lanes' must be a mapping")
+    return (
+        {str(role): str(lane) for role, lane in lanes.items() if isinstance(lane, str) and lane},
+        overlay,
+    )
+
+
+def _use_target(home: str | None) -> Path:
+    """Where ``use`` writes: ``$MINI_ORK_AGENTS`` when set, else the home's
+    per-user overlay (``<home>/config/agents.local.yaml``).
+
+    The env var must already exist — the rule ``agents_config.personal_path``
+    enforces, so a typo can never silently retarget the write at the team
+    template. The home overlay is created (with its parent directory) when it
+    is missing.
+    """
+    env_path = os.environ.get("MINI_ORK_AGENTS")
+    if env_path:
+        agents_config.personal_path(home=home)  # raises when the file is missing
+        return Path(env_path)
+    return _home_dir(home) / "config" / "agents.local.yaml"
+
+
+def _load_overlay(path: Path) -> dict:
+    """The overlay document, or ``{}`` when there is no overlay yet."""
+    if not path.is_file():
+        return {}
+    return agents_config._load_yaml(str(path))
+
+
+def _write_overlay(path: Path, document: Mapping) -> None:
+    """Write the overlay back: a temp file in the same directory, then
+    ``os.replace`` — a reader never sees a half-written map.
+
+    A new file is mode 0644; an existing file keeps the mode it had. Every
+    unrelated key in the document is preserved by the caller.
+    """
+    body = yaml.safe_dump(dict(document), sort_keys=False)
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    handle, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(directory))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(body)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _require_lane(lane: str, root: Path) -> None:
+    """Fail closed on a lane the provider registry does not know.
+
+    The lookup is ``resolve_provider`` — the same one ``status`` relies on —
+    so a lane this command accepts is a lane a dispatch can run.
+    """
+    try:
+        resolve_provider(lane, root)
+    except ValueError as exc:
+        if "unknown lane" in str(exc):
+            raise ValueError(f"unknown lane '{lane}'") from exc
+        raise
+
+
+def _reviewer_family(
+    home: str | None, root: Path, roles: Iterable[str]
+) -> tuple[bool, str, str]:
+    """``(same_family, reviewer_lane, family)`` for the effective reviewer.
+
+    Read AFTER the write, from the merged template + overlay, so the note
+    describes what the next dispatch will really run. ``same_family`` is
+    False whenever the map names no reviewer (nothing to compare against).
+    """
+    lanes, _overlay = _effective_lanes(home, root)
+    families = agents_config.lane_families({"lanes": lanes})
+    reviewer = families.get("reviewer")
+    if not reviewer:
+        return False, "", ""
+    chosen = next((families[role] for role in roles if role in families), None)
+    if not chosen:
+        return False, "", ""
+    family = str(reviewer.get("family") or "")
+    same = bool(family) and family == str(chosen.get("family") or "")
+    return same, str(reviewer.get("lane") or ""), family
+
+
+def _roles_main(argv: list[str], root: Path) -> int:
+    """``mini-ork providers roles`` — print the effective role → lane map."""
+    as_json, home = _parse_roles_args(argv)
+    lanes, overlay = _effective_lanes(home, root)
+    if as_json:
+        print(json.dumps({"ok": True, "lanes": lanes, "overlay": overlay}, indent=2, sort_keys=True))
+        return 0
+    for role in sorted(lanes):
+        print(f"{role}  {lanes[role]}")
+    return 0
+
+
+def _use_main(argv: list[str], root: Path) -> int:
+    """``mini-ork providers use LANE`` — point roles at a lane."""
+    lane, roles, as_json, home = _parse_use_args(argv)
+    _require_lane(lane, root)
+    target = _use_target(home)
+    overlay = _load_overlay(target)
+    current = overlay.get("lanes")
+    if current is None:
+        current = {}
+    if not isinstance(current, Mapping):
+        raise ValueError(f"invalid agents overlay {target}: 'lanes' must be a mapping")
+    lanes = dict(current)
+    for role in roles:
+        lanes[role] = lane
+    document = dict(overlay)
+    document["lanes"] = lanes
+    _write_overlay(target, document)
+
+    same_family, reviewer, family = _reviewer_family(home, root, roles)
+    if same_family:
+        sys.stderr.write(
+            f"note: reviewer {reviewer} is in the same model family ({family}) as {lane}\n"
+        )
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "lane": lane,
+                    "roles": list(roles),
+                    "path": str(target),
+                    "same_family_reviewer": same_family,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+    print(f"{', '.join(roles)} → {lane} ({target})")
+    return 0
+
+
 def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> int:
     """Run ``mini-ork providers`` without exposing credential material."""
     root_path = Path(root or os.environ.get("MINI_ORK_ROOT") or Path(__file__).resolve().parents[2])
@@ -314,6 +570,10 @@ def main(argv: list[str] | None = None, *, root: str | Path | None = None) -> in
         raw = list(sys.argv[1:] if argv is None else argv)
         if raw[:1] == ["conform"]:
             return _conform_main(raw[1:], root_path)
+        if raw[:1] == ["roles"]:
+            return _roles_main(raw[1:], root_path)
+        if raw[:1] == ["use"]:
+            return _use_main(raw[1:], root_path)
         action, workflow, replace, from_stdin, lanes = _parse_args(raw)
         if action == "help":
             sys.stdout.write(_USAGE)
