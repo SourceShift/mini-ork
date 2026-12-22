@@ -53,6 +53,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Panel seat → the lane it used when it was written. The lane that answers is
+# whatever `lens_lanes` finds in the agents config; these are the last resort.
 LANES = (
     ("codex_lens", "codex"),
     ("kimi_lens", "kimi"),
@@ -97,6 +99,23 @@ def load_secrets() -> None:
         raise
     for name, value in exports.items():
         os.environ.setdefault(name, value)
+
+
+def lens_lanes() -> tuple[tuple[str, str], ...]:
+    """Each seat with the lane the agents config currently gives it.
+
+    The seats are aliases there (`kimi_lens: opus`), repointed whenever a
+    provider dies. Naming providers here instead left the panel calling a
+    `kimi` lane that no longer existed, and a push blocked on a panel in which
+    nobody could answer.
+    """
+    from mini_ork.dispatch.llm_dispatch import resolve_lane_family
+
+    resolved = []
+    for lens, default in LANES:
+        lane = resolve_lane_family(lens, root=str(ROOT))
+        resolved.append((lens, default if lane == lens else lane))
+    return tuple(resolved)
 
 
 def dispatch(lane: str, prompt: str, timeout_s: float):
@@ -284,7 +303,7 @@ def doctor() -> int:
         }
 
     with ThreadPoolExecutor(max_workers=len(LANES)) as pool:
-        probed = dict(pool.map(probe, LANES))
+        probed = dict(pool.map(probe, lens_lanes()))
 
     responsive_count = sum(1 for row in probed.values() if row["responsive"])
     viable = responsive_count >= threshold
@@ -428,7 +447,7 @@ def panel() -> int:
         return lens_name, parsed
 
     with ThreadPoolExecutor(max_workers=len(LANES)) as pool:
-        lens_results = dict(pool.map(run_lens, LANES))
+        lens_results = dict(pool.map(run_lens, lens_lanes()))
     parallel_wall = int(round(time.monotonic() - started))
 
     # A lens counts as responsive when it produced a real verdict — not a

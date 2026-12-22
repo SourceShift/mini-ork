@@ -50,6 +50,7 @@ def dr(monkeypatch, tmp_path):
     module = _load()
     monkeypatch.setattr(module, "load_secrets", lambda: None)
     monkeypatch.setattr(module, "git", lambda *args: "")
+    monkeypatch.setattr(module, "lens_lanes", lambda: module.LANES)
     readme = tmp_path / "README.md"
     readme.write_text("# mini-ork\n\nA task OS.\n", encoding="utf-8")
     monkeypatch.setenv("MO_README", str(readme))
@@ -305,3 +306,35 @@ def test_the_lens_timeout_is_configurable(monkeypatch, value, seconds):
     if value is not None:
         monkeypatch.setenv("MO_DRIFT_LENS_TIMEOUT_SEC", value)
     assert _load().LENS_TIMEOUT_S == seconds
+
+
+# ── which lane answers for a seat ────────────────────────────────────────────
+
+
+def test_seats_follow_the_agents_config_not_a_hardcoded_provider(monkeypatch, tmp_path):
+    """`kimi` was removed from the providers; the home had long since given its
+    seat to another lane, and the panel kept calling the dead one."""
+    module = _load()
+    home = tmp_path / "home"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "agents.yaml").write_text("lanes:\n  glm_lens: glm\n")
+    (home / "config" / "agents.local.yaml").write_text(
+        "lanes:\n  kimi_lens: opus\n  codex_lens: deepseek_flash\n")
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    for name in ("MINI_ORK_RUN_DIR", "MINI_ORK_AGENTS", "MO_LANE_OVERRIDES"):
+        monkeypatch.delenv(name, raising=False)
+    assert dict(module.lens_lanes()) == {
+        "codex_lens": "deepseek_flash", "kimi_lens": "opus", "glm_lens": "glm",
+        "minimax_lens": "minimax"}  # not configured: the built-in lane
+
+
+def test_every_seat_resolves_to_a_provider_that_exists(monkeypatch, tmp_path):
+    import yaml
+
+    module = _load()
+    monkeypatch.setenv("MINI_ORK_HOME", str(tmp_path))  # no overlay: a fresh clone
+    for name in ("MINI_ORK_RUN_DIR", "MINI_ORK_AGENTS", "MO_LANE_OVERRIDES"):
+        monkeypatch.delenv(name, raising=False)
+    known = yaml.safe_load((REPO / "config" / "providers.yaml").read_text())["providers"]
+    lanes = {lane for _seat, lane in module.lens_lanes()}
+    assert lanes <= set(known), sorted(lanes - set(known))
