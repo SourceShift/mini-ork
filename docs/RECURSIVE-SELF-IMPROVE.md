@@ -9,14 +9,20 @@ arXiv research lane, asks Opus to synthesize a ranked patch plan, and has
 the implementer lane apply the top patch inside a git worktree gated by three
 deterministic Python verifiers and an Opus patch critic.
 
-## Status (2026-10-22)
+## Status (2026-12-22)
 
-The loop is built but has not run since 2026-08-06. The live `self_improve_runs`
-table holds 64 iterations: 1 `success`, 39 `failed`, 13 `rejected`, 9 `aborted`,
-1 `timed_out`, 1 `pending`. Before relaunching, probe the lanes the recipe names
-(`codex_lens`, `kimi_lens`): as of 2026-10 the codex account is out of quota and
-the kimi key is rejected, so both must be repointed in the lane overlay or every
-iteration dies at its first lens.
+The loop works but runs rarely, and most iterations do not end in a merge. The
+maintainers' `self_improve_runs` table holds 64 iterations up to 2026-08-06:
+1 `success`, 39 `failed`, 13 `rejected`, 9 `aborted`, 1 `timed_out`, 1 `pending`.
+
+One later iteration is not in that table. On 2026-10-23
+`self-improve-iter-1-20261023054815` found that the bottleneck scan ran on a lane
+that rejects prose, moved it to another lane and passed all four gates. A person
+reviewed the change and merged it as `c1632634`.
+
+Before relaunching, probe the lanes the recipe names. A lane whose account is out
+of quota or whose key is rejected ends the iteration at its first lens, so repoint
+it in the lane overlay. `kimi_lens` already points at DeepSeek for that reason.
 
 ## Quickstart
 

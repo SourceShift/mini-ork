@@ -267,7 +267,8 @@ In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-f
 tamper guard, the verification command, a base replay (when that command runs tests, one
 of them must fail on the old code) and a mutation-adequacy check. In both recipes a
 separate model lane writes blind tests from the kickoff before the implementer starts, and
-the implementer cannot edit them.
+the implementer cannot edit them. In `framework-edit` those tests have to pass. In
+`code-fix` their result is only recorded by default and does not decide the pass.
 
 Each other recipe brings its own checks, and they differ in strength. Some run the changed
 code: `recursive-self-improve` runs mini-ork's own test suite on it, and
@@ -311,12 +312,14 @@ implement, gates; started by the `mini-ork self-improve` command), `rsi-techniqu
 blind-rerun control arm, and every promoted version keeps a rollback pointer. A
 hackability audit and a verifier audit also run on each candidate; by default they only
 record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
-promotion. The apply loop that rewrites prompts unattended ships
-**off by default** (see the warning at the end of this section). `framework-edit` is the most-run recipe. On
-2026-10-23 `self-improve` found, implemented and validated a fix to its own loop, and a
-person reviewed it before it was merged. Details:
-[docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md),
-[docs/SAFETY.md](docs/SAFETY.md), [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+promotion. The apply loop that rewrites prompts unattended ships **off by default** (see
+the warning at the end of this section).
+
+`framework-edit` is the most-run recipe. `self-improve` runs rarely: on 2026-10-23 one
+iteration found, implemented and validated a fix to its own loop, and a person reviewed it
+before it was merged; most earlier iterations failed or were rejected
+([docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md) has the counts). See also
+[docs/SAFETY.md](docs/SAFETY.md) and [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
 > [!WARNING]
 > mini-ork contains an apply loop that can rewrite its own prompts and workflows and
