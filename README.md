@@ -22,10 +22,10 @@
 
 <p align="center">
   <a href="https://miniork.dev/media/mini-ork-demo.mp4">
-    <img src="assets/mini-ork-demo.gif" alt="A code-fix run in the mini-ork IDE: classify, plan, implement, verify, three review lenses, publish, then Keep or Reject for each changed file" width="900">
+    <img src="assets/mini-ork-demo.gif" alt="A sample run in the mini-ork IDE: classify, plan, implement, verify, three review lenses, publish, then Keep or Reject for each changed file" width="900">
   </a>
 </p>
-<p align="center"><sub>A <code>code-fix</code> run in the mini-ork IDE: classify → plan → implement → verify → three review lenses on three model families → publish, then each changed file waits for Keep or Reject. Sample run from the <a href="https://miniork.dev/">walkthrough</a> · <a href="https://miniork.dev/media/mini-ork-demo.mp4">full-quality video</a>.</sub></p>
+<p align="center"><sub>A sample run in the mini-ork IDE: classify → plan → implement → verify → three review lenses on three model families → publish, then each changed file waits for Keep or Reject. The shipped <code>code-fix</code> recipe uses one reviewer. From the <a href="https://miniork.dev/">walkthrough</a> · <a href="https://miniork.dev/media/mini-ork-demo.mp4">full-quality video</a>.</sub></p>
 
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
 models: **classify → plan → execute → verify → reflect → improve**. Every verdict comes
@@ -229,7 +229,10 @@ Try `bash examples/certify-demo/demo.sh`.
 </p>
 <p align="center"><sub>Four loops around one engine, from the <a href="https://miniork.dev/">walkthrough</a> (sample data) · <a href="https://miniork.dev/media/mini-ork-loops.mp4">full-quality video</a>.</sub></p>
 
-The GIF at the top of this page is the run loop. Three more layers sit around it.
+The GIF at the top of this page is the run loop. Learning, repair and self-improvement
+are the three loops around it, and verification is the gate they all depend on. The repair
+loop diagnoses a failed run, then tries another lane, an infrastructure retry, a re-verify
+or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### Verification the agents cannot talk their way past
 
@@ -249,11 +252,13 @@ PROVEN verdicts were correct with 0 false completions; the method and its limits
 After every run the traces become a process reward per node, and a positive reward has to
 be paired with verifier evidence. From there the loop fans out: per-lane advantages the
 router learns from (GRPO), textual gradients the reflection step mines into lessons, and
-a conflict check before any lesson is written. Only verified lessons reach a prompt, every
-prompt carries the learned block, and an injection ledger records exactly what each node
-received, so credit flows back to the lesson that earned it. Today the gradients and
-verified themes do flow into prompts, while learned routing still decides a small minority
-of routes. Lifecycle and status:
+a conflict check before any lesson is written. Only verified lessons reach a prompt by
+default. Planner, researcher, implementer and reviewer prompts carry them, except where a
+random holdout hides some, which is how mini-ork measures whether a lesson helps. An
+injection ledger records exactly what each node received, so credit flows back to the
+lesson that earned it. Today verified themes and approved patterns do flow into prompts,
+raw gradients stay out unless you opt in, and learned routing still decides a small
+minority of routes. Lifecycle and status:
 [docs/LEARNING-LOOP-LIFECYCLE.md](docs/LEARNING-LOOP-LIFECYCLE.md).
 
 ### Self-improvement, gated
@@ -264,8 +269,9 @@ gates), `rsi-technique-review` (reads the literature and proposes techniques to 
 `goal-loop`. A learned change must pass a hackability audit and a verifier audit, then a
 non-regression gate on frozen probes against a blind-rerun control arm, and every promoted
 version keeps a rollback pointer. The apply loop that rewrites prompts unattended ships
-**off by default** (see the warning below). `framework-edit` is the most-run recipe, and
-`self-improve` found and merged its own fix on 2026-10-23. Details:
+**off by default** (see the warning below). `framework-edit` is the most-run recipe. On
+2026-10-23 `self-improve` found, implemented and validated a fix to its own loop, and a
+person reviewed it before it was merged. Details:
 [docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md),
 [docs/SAFETY.md](docs/SAFETY.md), [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
@@ -313,7 +319,7 @@ Your source checkouts and git history are never touched.
 | | |
 |---|---|
 | OS | macOS, Linux, WSL. Native Windows: install Python 3.11, Git, jq, yq, and SQLite with `winget`, then run `py -3 .\scripts\full_install.py` |
-| Python | 3.11 or 3.12 |
+| Python | 3.11 or newer (CI tests 3.11 and 3.12) |
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
 | Rust 1.80+ | only for ContextNest and the IDE crate |
@@ -329,7 +335,8 @@ Your source checkouts and git history are never touched.
 | [docs/operator](docs/operator) | Running mini-ork: env vars, troubleshooting |
 | [docs/PYTHON-SDK.md](docs/PYTHON-SDK.md) | Embed mini-ork in your own app |
 | [docs/RESULTS.md](docs/RESULTS.md) | Methods and sample sizes behind the numbers |
-| [ROADMAP.md](ROADMAP.md) | Where the project is going |
+| [CHANGELOG.md](CHANGELOG.md) | What has shipped, release by release |
+| [ROADMAP.md](ROADMAP.md) | Early direction; its release plan stops at v0.4 |
 
 ## Podcast
 
