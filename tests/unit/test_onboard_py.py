@@ -135,13 +135,31 @@ def test_contextnest_config_is_seeded_in_the_simple_tier(tmp_path, monkeypatch):
     assert "base_url: http://127.0.0.1:28080" in dest.read_text(encoding="utf-8")
 
 
-def test_contextnest_config_is_not_written_in_the_secure_tier(tmp_path, monkeypatch):
+def test_the_secure_flag_leaves_the_client_in_the_secure_tier(tmp_path, monkeypatch):
+    """Without a file the client uses the simple tier and sends no token."""
+    from mini_ork import cn_client
+    from mini_ork.dispatch.secrets import SecretStoreError
+
     home = tmp_path / ".mini-ork"
     monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    for name in ("CN_TIER", "CN_TOKEN", "CN_TOKEN_KEY", "MINI_ORK_SECRETS"):
+        monkeypatch.delenv(name, raising=False)
     plan = onboard.resolve_plan(["--with", "contextnest", "--secure", "--yes"], cwd=tmp_path)
     note = onboard._write_contextnest_config(plan)
-    assert not (home / "config" / "contextnest.yaml").exists()
     assert "CN_TOKEN" in note
+    assert cn_client._tier() == "secure"
+    with pytest.raises(SecretStoreError, match="CN_TOKEN"):
+        cn_client._auth_headers()
+
+
+def test_the_secure_flag_does_not_overwrite_a_config_but_says_so(tmp_path, monkeypatch):
+    home = tmp_path / ".mini-ork"
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "contextnest.yaml").write_text("tier: simple\n")
+    plan = onboard.resolve_plan(["--with", "contextnest", "--secure", "--yes"], cwd=tmp_path)
+    assert "tier: secure" in onboard._write_contextnest_config(plan)
+    assert (home / "config" / "contextnest.yaml").read_text() == "tier: simple\n"
 
 
 def test_zed_is_skipped_with_the_exact_next_command(monkeypatch, tmp_path):

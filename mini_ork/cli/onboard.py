@@ -338,17 +338,22 @@ def _write_contextnest_config(plan: Plan) -> str:
     home = _mini_ork_home(plan.workspace)
     dest = home / "config" / "contextnest.yaml"
     if dest.exists():
-        return ""
+        return f"; kept {dest}: check that it says `tier: secure`" if plan.secure else ""
     example = _mini_ork_root() / "config" / "contextnest.example.yaml"
     if not example.is_file():
         return ""
+    text = example.read_text(encoding="utf-8")
+    note = f"; config seeded at {dest}"
     if plan.secure:
-        # Fail closed: the secure tier needs a real token source. Writing the
-        # simple-tier default here would silently downgrade the operator.
-        return " (secure tier: set CN_TOKEN before starting it)"
+        # The client falls back to the simple tier when no file names one, so
+        # writing nothing here would leave the operator without authentication.
+        if "\ntier: simple\n" not in text:
+            raise ValueError(f"{example} has no `tier: simple` line to change")
+        text = text.replace("\ntier: simple\n", "\ntier: secure\n")
+        note += " (secure tier: put CN_TOKEN in the secret store before using it)"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
-    return f"; config seeded at {dest}"
+    dest.write_text(text, encoding="utf-8")
+    return note
 
 
 def setup_zed(plan: Plan, hooks: Hooks) -> StepResult:
