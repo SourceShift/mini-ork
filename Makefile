@@ -13,7 +13,7 @@
 .PHONY: install install-system-deps install-hooks uninstall-hooks readme-claim-check readme-drift-panel help test \
         web-serve web-test \
         lint lint-advisory secrets \
-        worktree worktree-merge worktree-clean worktree-list
+        worktree worktree-merge worktree-clean worktree-list worktree-conflicts
 
 PORT ?= 7090
 VENV ?= .venv
@@ -110,6 +110,11 @@ worktree-clean:
 
 worktree-list:
 	@$(PYTHON) scripts/mini_ork_worktree.py list
+
+# Trial-merge every live worktree branch with main and with each other.
+# TEST_CMD="..." also runs that command on pairs that touch the same folders.
+worktree-conflicts:
+	@$(PYTHON) scripts/mini_ork_worktree.py conflicts $(if $(TEST_CMD),--test-cmd "$(TEST_CMD)",)
 
 readme-claim-check:
 	@$(PYTHON) scripts/readme_claim_check.py

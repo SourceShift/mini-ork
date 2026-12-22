@@ -37,6 +37,10 @@ main checkout. Branch through a worktree rather than `git checkout -b`:
    `MINI_ORK_TEST_CMD`), then pushes to `main`.
 6. `make worktree-clean SLUG=short-description` — removes the worktree.
 
+`make worktree-conflicts` trial-merges every live branch with `main` and with
+each other, without touching any checkout. Claims (`OWNS=`) only catch two
+branches that name the same file; this also catches renames and moved code.
+
 Contributors without the hooks installed (a fork, a scratch clone) can open a
 pull request against `main` as usual; CI runs the same checks and the
 `ci result` job is the one required status.

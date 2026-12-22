@@ -18,6 +18,8 @@ Usage:
   scripts/mini_ork_worktree.py owners [--json]        # list active file claims
   scripts/mini_ork_worktree.py release <slug>         # drop a slug's claims
   scripts/mini_ork_worktree.py list                   # git worktree list
+  scripts/mini_ork_worktree.py conflicts [--json] [--test-cmd CMD]
+                                                      # trial-merge every live branch
 
 Dev loop:
   create → work + commit in the worktree → merge (green-gated push to main) → clean
@@ -29,11 +31,13 @@ or when the worktree dir disappears.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -906,6 +910,8 @@ def merge_worktree(args: list[str]) -> None:
     with _merge_lock(_merge_lock_path()):
         for attempt in range(1, attempts + 1):
             git("-C", wt, "fetch", "origin", "main")
+            main_before = git("-C", wt, "rev-parse", "origin/main",
+                              capture=True).stdout.strip()
             git("-C", wt, "rebase", "origin/main", env=rebase_env)
             # An approval is bound to the patch. A rebase that changed the
             # branch's own patch (a conflict resolution, a replayed commit)
@@ -932,6 +938,7 @@ def merge_worktree(args: list[str]) -> None:
         wt, f"superseded: merged to main as {short_sha}")
     if closed:
         print(f"[mo-worktree] closed retry gate(s): {', '.join(closed)}")
+    _warn_new_conflicts(wt, slug, main_before)
     print(f"[mo-worktree] merged {branch} -> origin/main. "
           f"Tear down with: scripts/mini_ork_worktree.py clean {slug}")
 
@@ -1017,6 +1024,8 @@ _USAGE = """Usage:
   scripts/mini_ork_worktree.py owners [--json]        # list active file claims
   scripts/mini_ork_worktree.py release <slug>         # drop a slug's claims
   scripts/mini_ork_worktree.py list                   # git worktree list
+  scripts/mini_ork_worktree.py conflicts [--json] [--test-cmd CMD]
+                                                      # trial-merge every live branch
 
 Dev loop:
   create → work + commit in the worktree → merge (green-gated push to main) → clean
@@ -1024,6 +1033,157 @@ Dev loop:
 --owns <path> (repeatable) CLAIMS those paths; creation is refused if a claim
 overlaps a live worktree's claim (path-prefix aware). Released on `clean`/`release`
 or when the worktree dir disappears."""
+
+
+# ── trial merges ───────────────────────────────────────────────────────────
+# A path claim only sees two branches that name the same file. A rename, a moved
+# function or two edits that each work alone are invisible to it, so ask git.
+
+def _live_branches(max_age_days: int = 0) -> dict[str, str]:
+    """``{slug: commit}`` for each worktree holding commits main does not have.
+
+    ``max_age_days`` leaves out branches whose last commit is older than that.
+    """
+    listing = git("worktree", "list", "--porcelain", capture=True).stdout
+    live: dict[str, str] = {}
+    for block in listing.split("\n\n"):
+        info = dict(line.partition(" ")[::2] for line in block.splitlines())
+        path, head = info.get("worktree", ""), info.get("HEAD", "")
+        if not head or os.path.realpath(path) == os.path.realpath(ROOT):
+            continue
+        ahead = git("rev-list", "--count", f"origin/main..{head}",
+                    check=False, capture=True).stdout.strip()
+        if ahead in ("", "0"):
+            continue
+        if max_age_days:
+            stamp = git("log", "-1", "--format=%ct", head, capture=True).stdout
+            if time.time() - int(stamp) > max_age_days * 86400:
+                continue
+        live[os.path.basename(path)] = head
+    return live
+
+
+def _trial_merge(ours: str, theirs: str) -> tuple[str, list[str] | None]:
+    """``(merged tree, conflicted files)`` without touching a checkout or a ref.
+
+    The file list is ``None`` when git could not attempt the merge at all, which
+    is not the same as a clean merge and is never reported as one.
+    """
+    done = git("merge-tree", "--write-tree", "--name-only", "--no-messages",
+               ours, theirs, check=False, capture=True)
+    lines = done.stdout.splitlines()
+    if done.returncode not in (0, 1) or not lines:
+        return "", None
+    return lines[0], sorted({ln for ln in lines[1:] if ln})
+
+
+def _changed_dirs(commit: str) -> set[str]:
+    names = git("diff", "--name-only", f"origin/main...{commit}",
+                check=False, capture=True).stdout.splitlines()
+    return {os.path.dirname(n) for n in names}
+
+
+def _test_merged_tree(tree: str, cmd: str) -> int:
+    """Run ``cmd`` in a throwaway checkout of ``tree``; its exit code."""
+    with tempfile.TemporaryDirectory(prefix="mo-trial-merge-") as tmp:
+        tar = os.path.join(tmp, "tree.tar")
+        git("archive", "-o", tar, tree)
+        out = os.path.join(tmp, "tree")
+        os.mkdir(out)
+        subprocess.run(["tar", "-xf", tar, "-C", out], check=True)
+        return subprocess.run(cmd, cwd=out, shell=True, check=False).returncode
+
+
+def trial_merges(test_cmd: str = "") -> dict:
+    """Merge every live branch with main, then with each other. Writes nothing.
+
+    A branch that already conflicts with main is left out of the pairs: it would
+    repeat the same conflict against every branch that is up to date. With
+    ``test_cmd``, two branches that merge cleanly but changed the same folder
+    are also tested together, because a clean text merge can still be broken.
+    """
+    live = _live_branches()
+    report: dict = {"branches": len(live), "main": [], "pairs": [],
+                    "unchecked": [], "tested": []}
+    current = []
+    for slug, head in sorted(live.items()):
+        _tree, files = _trial_merge("origin/main", head)
+        if files is None:
+            report["unchecked"].append([slug])
+        elif files:
+            report["main"].append({"branch": slug, "files": files})
+        else:
+            current.append(slug)
+    dirs = {slug: _changed_dirs(live[slug]) for slug in current} if test_cmd else {}
+    for a, b in itertools.combinations(current, 2):
+        tree, files = _trial_merge(live[a], live[b])
+        if files is None:
+            report["unchecked"].append([a, b])
+        elif files:
+            report["pairs"].append({"branches": [a, b], "files": files})
+        elif test_cmd and dirs[a] & dirs[b]:
+            report["tested"].append(
+                {"branches": [a, b], "rc": _test_merged_tree(tree, test_cmd)})
+    return report
+
+
+def conflicts_command(args: list[str]) -> int:
+    """``conflicts``: 1 when any trial merge or joint test failed, else 0."""
+    as_json, test_cmd = False, ""
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--json":
+            as_json = True
+        elif arg == "--test-cmd" and rest:
+            test_cmd = rest.pop(0)
+        else:
+            die("usage: conflicts [--json] [--test-cmd CMD]")
+    report = trial_merges(test_cmd)
+    broken = [t for t in report["tested"] if t["rc"] != 0]
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"[mo-worktree] {report['branches']} live branch(es) with unmerged "
+              "commits (uncommitted work is not checked)")
+        for row in report["main"]:
+            print(f"  main <-> {row['branch']}: {_name_files(row['files'])}")
+        for row in report["pairs"]:
+            print(f"  {row['branches'][0]} <-> {row['branches'][1]}: "
+                  f"{_name_files(row['files'])}")
+        for row in report["tested"]:
+            print(f"  {row['branches'][0]} + {row['branches'][1]}: merges cleanly, "
+                  f"tests {'pass' if row['rc'] == 0 else 'FAIL'}")
+        for names in report["unchecked"]:
+            print(f"  {' <-> '.join(names)}: could not be trial-merged")
+        if not (report["main"] or report["pairs"] or report["unchecked"]):
+            print("  no text conflicts")
+    return 1 if report["main"] or report["pairs"] or broken else 0
+
+
+def _name_files(files: list[str], limit: int = 4) -> str:
+    more = f" (+{len(files) - limit} more)" if len(files) > limit else ""
+    return ", ".join(files[:limit]) + more
+
+
+def _warn_new_conflicts(wt: str, slug: str, before: str) -> None:
+    """After a landing, name the live branches that merged before it and do not now.
+
+    Advice for whoever owns them, while the change is fresh. The push has already
+    happened, so this never fails the merge. A branch nobody has committed to for
+    two weeks is left to the full ``conflicts`` report.
+    """
+    try:
+        after = git("-C", wt, "rev-parse", "HEAD", capture=True).stdout.strip()
+        for other, head in sorted(_live_branches(max_age_days=14).items()):
+            if other == slug:
+                continue
+            files = _trial_merge(after, head)[1]
+            if files and not _trial_merge(before, head)[1]:
+                print(f"[mo-worktree] heads-up: {other} now conflicts with main in "
+                      f"{_name_files(files)}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[mo-worktree] trial-merge check skipped: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str]) -> int:
@@ -1050,6 +1210,8 @@ def main(argv: list[str]) -> int:
         print(f"[mo-worktree] released claims for {rest[0]}")
     elif cmd == "list":
         git("worktree", "list")
+    elif cmd == "conflicts":
+        return conflicts_command(rest)
     elif cmd in ("-h", "--help", "help"):
         usage()
     else:
