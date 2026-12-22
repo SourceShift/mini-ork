@@ -57,9 +57,15 @@ REF=${MINI_ORK_REF:-main}
 if [ -e "$TARGET/scripts/full_install.py" ]; then
     # Existing checkout — try to fast-forward. Warn and continue on failure so an
     # in-place upgrade over a dirty local checkout still gets a usable install.
+    # No --depth here: a commit fetched on its own has no parent that links it to
+    # this checkout, so git could never fast-forward to it.
     FETCH_OK=1
-    if ! git -C "$TARGET" fetch --depth 1 origin "$REF"; then
+    if ! git -C "$TARGET" fetch origin "$REF"; then
         FETCH_OK=0
+    elif ! git -C "$TARGET" merge-base HEAD FETCH_HEAD >/dev/null; then
+        # Earlier installers did fetch that way and left a gap in the history.
+        echo "mini-ork: fetching the missing history of $TARGET (once)" >&2
+        git -C "$TARGET" fetch --unshallow origin "$REF" || FETCH_OK=0
     fi
     MERGE_OK=1
     if [ "$FETCH_OK" = "1" ] && ! git -C "$TARGET" merge --ff-only FETCH_HEAD; then

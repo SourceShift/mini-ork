@@ -229,6 +229,86 @@ def test_remote_merge_ff_only_failure_falls_through(remote: dict) -> None:
     assert any("scripts/full_install.py" in line for line in py_argv_lines)
 
 
+@pytest.fixture()
+def upgrade(tmp_path: Path) -> dict:
+    """A shallow checkout made the way install.sh makes it, one release behind.
+
+    Uses the real git: the shim above answers any fetch and merge, so it cannot
+    show that the two work together on a shallow clone.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", HOME=str(tmp_path),
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], env=env, check=True, timeout=60,
+                              capture_output=True, text=True).stdout.strip()
+
+    upstream, target = tmp_path / "upstream", tmp_path / "install-target"
+    git("init", "-q", "-b", "main", str(upstream))
+    (upstream / "scripts").mkdir()
+    _write(upstream / "scripts" / "full_install.py", "#!/bin/sh\nexit 0\n")
+
+    def release(name: str) -> None:
+        (upstream / "VERSION").write_text(name)
+        git("-C", str(upstream), "add", "VERSION", "scripts/full_install.py")
+        git("-C", str(upstream), "commit", "-q", "-m", name)
+
+    release("0")
+    release("1")
+    # file:// because git ignores --depth for a plain path.
+    git("clone", "-q", "--depth", "1", "--branch", "main", f"file://{upstream}", str(target))
+    release("2")
+    release("3")
+
+    bin_dir = tmp_path / "fake-bin"
+    for name in ("python3.13", "python3.12", "python3.11"):
+        _make_fake_python(bin_dir, name, version_ok=True)
+    env.update(PATH=f"{bin_dir}{os.pathsep}{_system_path()}",
+               MINI_ORK_INSTALL_DIR=str(target), INSTALL_SYSTEM_DEPS="0")
+    script = _copy_install_sh(tmp_path / "install-dir")
+
+    def install() -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(script)], env=env, timeout=60,
+                              capture_output=True, text=True)
+
+    return {"git": git, "target": target, "release": release, "install": install}
+
+
+def _version(up: dict) -> str:
+    return (up["target"] / "VERSION").read_text()
+
+
+def test_rerun_upgrades_a_checkout_it_cloned(upgrade: dict) -> None:
+    result = upgrade["install"]()
+    assert result.returncode == 0, result.stderr
+    assert "could not fast-forward" not in result.stderr
+    assert _version(upgrade) == "3"
+    upgrade["release"]("4")
+    assert upgrade["install"]().returncode == 0
+    assert _version(upgrade) == "4"
+
+
+def test_rerun_repairs_a_checkout_with_a_gap_in_its_history(upgrade: dict) -> None:
+    """What ``fetch --depth 1`` of an earlier install.sh left behind."""
+    target = str(upgrade["target"])
+    upgrade["git"]("-C", target, "fetch", "-q", "--depth", "1", "origin", "main")
+    result = upgrade["install"]()
+    assert result.returncode == 0, result.stderr
+    assert _version(upgrade) == "3"
+
+
+def test_rerun_keeps_local_commits_and_says_so(upgrade: dict) -> None:
+    target = str(upgrade["target"])
+    (upgrade["target"] / "VERSION").write_text("mine")
+    upgrade["git"]("-C", target, "commit", "-q", "-a", "-m", "local change")
+    result = upgrade["install"]()
+    assert result.returncode == 0, result.stderr
+    assert "could not fast-forward" in result.stderr
+    assert _version(upgrade) == "mine"
+
+
 def test_remote_target_exists_with_unrelated_file_refuses(remote: dict) -> None:
     remote["target"].mkdir(parents=True, exist_ok=True)
     unrelated = remote["target"] / "README.md"
