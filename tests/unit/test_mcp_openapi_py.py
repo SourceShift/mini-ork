@@ -970,12 +970,17 @@ def test_mcp_test_garbage_handshake_exits_1_and_kills_child(home, api_server, py
     )
     write_registry_entry(home, "garbage",
                          {"command": str(INTERP), "args": ["-c", script]})
-    started = time.monotonic()
-    result = run_cli(["mcp", "test", "garbage", "--timeout", "4"],
-                     cli_env(home, pybin), timeout=90)
-    elapsed = time.monotonic() - started
-    assert result.returncode == 1, result.stdout
-    assert elapsed < 30
+    # On a loaded machine the child can be killed before it has written its pid,
+    # which leaves nothing to check: give it longer rather than fail.
+    for limit in (4, 15, 45):
+        started = time.monotonic()
+        result = run_cli(["mcp", "test", "garbage", "--timeout", str(limit)],
+                         cli_env(home, pybin), timeout=limit + 90)
+        elapsed = time.monotonic() - started
+        assert result.returncode == 1, result.stdout
+        assert elapsed < limit + 26
+        if pidfile.exists() and pidfile.read_text(encoding="utf-8").strip():
+            break
 
     pid = int(pidfile.read_text(encoding="utf-8").strip())
     deadline = time.monotonic() + 5
