@@ -306,6 +306,7 @@ machinery from durable state.
 |---|---|
 | `MO_SPEC_PREFLIGHT` | `1` (default) runs a `framework-edit` run's blind spec tests on the unchanged tree before the implementer starts, and sends their author back once when a test is broken in its own code. `0` skips the check. |
 | `MO_SPEC_PREFLIGHT_TIMEOUT_S` | Seconds each preflight pytest run may take (default `120`). A timeout is recorded and never blocks. |
+| `MO_SPEC_JUDGES` | Unset (default) asks no model. `lane_a,lane_b` asks those lanes, from at least two model families, which blind spec tests no correct change could pass; a test that two of them name goes back to its author. One paid call per lane, at most once per run. On 43 recorded suites it cost about $0.18 each and sent back 9 of 22 that had a defect report and 4 of 21 whose run passed. Not asked on a remote node. |
 | `MO_REVISE_RESUME` | `1` (default) resumes the previous attempt on a revise round. `0` cold-starts every round. |
 
 The resume is fail-soft in one specific way that matters: it is only attempted
