@@ -172,6 +172,11 @@ mini-ork improves itself through two loops that are easy to conflate, yet their 
 radii are nothing alike. The warning just above is about the second one. Know which one
 you are starting.
 
+A third command, `mini-ork rsi-cycle`, fixes one gap at a time through `framework-edit`.
+It runs only when you start it, and never merges unless its config sets
+`decide.auto_merge: true`, which the example config does. See
+[operator/rsi-cycle.md](operator/rsi-cycle.md).
+
 ### 🔬 The self-improvement loop — bounded, branch-isolated, dry-runnable
 
 `mini-ork self-improve` is a wall-clock-budgeted outer loop that runs the
@@ -257,14 +262,18 @@ mini-ork rollback agent <name>
 
 ### ✍️ The manual loop that surrounds both
 
-Between the two, the same primitives are drivable by hand — propose, score, decide:
+Between the two, the same steps can be run by hand:
 
 ```bash
-mini-ork improve --dry-run                     # show what it would propose, spend nothing
-mini-ork improve --task-class code-fix --limit 3
-mini-ork eval    --candidate <id>              # run the benchmark suite against a candidate
-mini-ork promote --candidate <id> --dry-run    # compute the gate decision, write nothing
+mini-ork reflect --dry-run                     # count the traces it would read, no model call
+mini-ork reflect --task-class code-fix         # extract gradients and patterns from them
+mini-ork apply --task-class code-fix \
+  --target recipes/code-fix/prompts/implementer.md --dry-run
 ```
+
+`apply` scores the strongest proposed change and decides; it writes only with
+`MO_APPLY_ENABLED=1` or `--enable`. The older `improve`, `eval` and `promote` commands are
+gone: they never promoted anything.
 
 ### 🗄️ Where the state lives
 

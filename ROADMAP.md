@@ -176,8 +176,8 @@ All four calibration-list items shipped 2026-06-13. The list is closed.
 
 ### Evolution + promotion layer (deferred from v0.2)
 
-- `mini_ork/learning/group_evolver.py` proposes workflow candidates based on
-  accumulated trace + gradient data; `mini-ork improve` materialises them
+- ~~`mini_ork/learning/group_evolver.py` and `mini-ork improve`~~ removed: they never
+  promoted anything. `mini-ork apply` turns a learned change into a candidate
 - `mini_ork/gates/promotion_gate.py` enforces utility-delta + benchmark-pass +
   safety checks before promoting a candidate to the active workflow
 - `mini_ork/registries/version_registry.py` exposes rollback as a first-class

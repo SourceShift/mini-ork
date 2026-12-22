@@ -44,16 +44,16 @@ dispatch), so this section is not "vs" — it's "what does mini-ork add."
 |---|---|---|
 | **Agent diversity** | Sub-agents are Anthropic models by default. Another family needs a gateway, and nothing asks for a second one. | `config/agents.yaml` maps lanes to GLM / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
 | **State persistence** | Session transcripts and free-form memory notes. No structured record of runs, verdicts or lessons. | `state.db` (SQLite) persists `task_runs`, `execution_traces`, `gradient_records`, `pattern_records`, `workflow_candidates`, `benchmark_results`, `version_registry`, `promotion_records` across sessions. |
-| **Trajectory measurement** | Transcripts and usage telemetry. No comparison across runs of the same recipe. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, trace density, gradient yield. |
+| **Trajectory measurement** | Transcripts and usage telemetry. Comparing runs of the same workflow is left to you. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, trace density, gradient yield. |
 | **Executable specification** | The model decides what counts as "good", unless you write hooks that enforce a check. | Recipes ship `verifiers/*.py` deterministic gates. `artifact_contract.yaml` declares `success_verifiers` + `outputs[]`. The verifier IS the executable spec. |
 | **Self-publishing** | Output stays in the session log. | Publisher node copies `synthesis.md` to canonical repo path + `git commit` under a `mini-ork@local` identity. The framework ships its own findings to durable storage. |
-| **Cross-cycle improvement** | Only what a person or the model writes into memory files. | Reflect → improve → eval → promote chain reads `execution_traces` history, extracts gradients via LLM, proposes `workflow_candidates`, benchmarks them, and promotes via `version_registry`. |
+| **Cross-cycle improvement** | Memory files and skills that a person or the model writes. | `mini-ork reflect` extracts gradients and patterns from `execution_traces`. `mini-ork apply` turns one into a `workflow_candidates` row, scores it on frozen probes, and promotes or quarantines it; `version_registry` keeps the rollback pointer. Promoting is off by default. |
 | **Process model** | Single-process orchestration via tool-use protocol. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
 | **Reproducibility** | Sessions are kept and can be resumed, but two runs of the same prompt are not linked or compared. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
 
-The compose model is correct: Claude Code is the engine. mini-ork is the
-operating system that schedules engines from multiple families, persists
-their work, measures trajectory, and proves improvement.
+The two compose: Claude Code is one of the engines. mini-ork is the operating
+system that schedules engines from several families, persists their work,
+compares runs, and gates changes to itself.
 
 ## The five claims you can verify
 
@@ -133,7 +133,7 @@ first and the last run in the window.
 
 ## Self-evolution is class-restricted (don't oversell)
 
-mini-ork's `promote` chain (reflect → improve → eval → promote via
+mini-ork's learning chain (`reflect`, then `apply`, recorded in
 `version_registry`) is a real durable substrate for cross-cycle learning.
 But the *self-improving* claim has a class-restricted truth — and pretending
 otherwise is the failure mode this section exists to prevent.
@@ -141,9 +141,9 @@ otherwise is the failure mode this section exists to prevent.
 The framework supports two task-class families with **fundamentally
 different promotion contracts**:
 
-| Task class | Oracle | Auto-promote via `mini-ork promote`? |
+| Task class | Oracle | Can `mini-ork apply` promote a change? |
 |---|---|---|
-| Deterministic | External ground truth (typecheck, test suite, schema validator, migration replay). The verifier returns rc=0/1; the oracle is not the framework. | **Yes.** `code_fix`, `db_migration` — auto-promote on green verifier. |
+| Deterministic | External ground truth (typecheck, test suite, schema validator, migration replay). The verifier returns rc=0/1; the oracle is not the framework. | **Yes, and off by default.** The write needs `MO_APPLY_ENABLED=1`, a score on frozen probes and a per-task non-regression gate; a green verifier alone promotes nothing. It works only for recipes that ship probes: `code-fix`, `framework-edit` and `obs-smoke` today, not `db-migration`. |
 | LLM-judged only | No external oracle. The promotion gate is the same family distribution that produced the candidate. | **No — operator review required.** `research_synthesis`, `refactor_audit`, `blog-post`, `ui-audit`, `ops-runbook` are **manual-promote-only**: the operator reads the synthesis and decides. |
 
 The reason for the split is mathematical, not stylistic:

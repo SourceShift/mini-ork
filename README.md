@@ -30,9 +30,10 @@
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
 models: **classify → plan → execute → verify → reflect**. In `code-fix`, the main recipe for
 code changes, a pass has to rest on evidence rather than on a model's opinion of its own
-output: the test suite, a replay of those tests against the old code, and static checks. A
-separate reviewer model can veto a result but can never create a pass. What a run teaches can feed later runs; improving
-mini-ork itself is a separate loop, described under
+output: the verification command you name, static checks and, when that command runs tests,
+a replay of those tests against the old code. A separate reviewer model can veto a result
+but can never create a pass. What a run teaches can feed later runs; improving mini-ork
+itself is a separate loop, described under
 [Self-improvement, gated](#self-improvement-gated).
 
 This page is the install guide. For the argument behind the project, see
@@ -259,11 +260,13 @@ Try `bash examples/certify-demo/demo.sh`.
 <p align="center"><sub>Four loops around one engine, from the <a href="https://miniork.dev/">walkthrough</a> (sample data) · <a href="https://miniork.dev/media/mini-ork-loops.mp4">full-quality video</a>.</sub></p>
 
 The GIF at the top of this page is the run loop. Learning, repair and self-improvement
-are the three loops around it, and verification is the gate they all depend on. The repair
-loop diagnoses a failed run, then tries another lane, an infrastructure retry, a re-verify
-or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
+are the three loops around it, and each uses verification differently. A repaired run has to
+pass its recipe's checks again. A learned change has to pass a measured gate before it is
+promoted. The learning loop only drops rewards that the verifier results contradict. The
+repair loop diagnoses a failed run, then tries another lane, an infrastructure retry, a
+re-verify or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
-### Verification the agents cannot talk their way past
+### What a pass rests on
 
 In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs a
 tamper guard, the verification command, a base replay (when that command runs tests, one
@@ -309,13 +312,15 @@ routing still decides a small minority of routes. Lifecycle and status:
 
 ### Self-improvement, gated
 
-mini-ork edits mini-ork through the same recipe graph, with two recipes: `framework-edit`
-(verified self-edits with blind spec tests) and `recursive-self-improve` (scan, lenses,
-synthesis, implement, gates; started by the `mini-ork self-improve` command). Two more
-support that work: `rsi-technique-review` reads the literature and proposes techniques to
-build, and `goal-loop` runs waves of fixes toward a goal in whichever repository you point
-it at, including this one. A learned change must pass a non-regression gate on frozen probes against a
-blind-rerun control arm, and every promoted version keeps a rollback pointer. A
+mini-ork edits mini-ork through the same recipe graph. `framework-edit` makes verified
+self-edits with blind spec tests. Two commands drive larger work: `mini-ork self-improve`
+runs the `recursive-self-improve` recipe (scan, lenses, synthesis, implement, gates), and
+`mini-ork rsi-cycle` finds one gap, has a `framework-edit` run fix it, and merges or
+quarantines the result ([docs/operator/rsi-cycle.md](docs/operator/rsi-cycle.md)). Two more
+recipes support that work: `rsi-technique-review` reads the literature and proposes
+techniques to build, and `goal-loop` runs waves of fixes toward a goal in whichever
+repository you point it at, including this one. A learned change must pass a non-regression
+gate on frozen probes against a blind-rerun control arm, and every promoted version keeps a rollback pointer. A
 hackability audit and a verifier audit also run on each candidate; by default they only
 record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
 promotion. The apply loop that rewrites prompts unattended ships **off by default** (see
@@ -328,10 +333,17 @@ before it was merged; most earlier iterations failed or were rejected
 [docs/SAFETY.md](docs/SAFETY.md) and [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
 > [!WARNING]
-> mini-ork contains an apply loop that can rewrite its own prompts and workflows and
-> promote the change without human review. It is **off by default** (both
-> `MO_APPLY_ENABLED` and `MO_AUTO_APPLY` must be `1`), and its blast radius, caps, and
-> rollbacks are documented in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
+> mini-ork can change itself without human review in three ways, all **off by default**:
+>
+> - The apply loop rewrites its own prompts and workflows and promotes the change. Unattended
+>   it needs both `MO_APPLY_ENABLED=1` and `MO_AUTO_APPLY=1`. Its blast radius, caps and
+>   rollbacks are in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
+> - `mini-ork rsi-cycle` runs only when you start it. Without a config file it never merges,
+>   but the example config sets `decide.auto_merge: true`: with that, a change that passes
+>   every gate and both critics is pushed to `main`. High-risk paths still need a recorded
+>   approval. Set it to `false` to review each change first.
+> - `mini-ork self-improve --auto-merge` merges each successful iteration into the branch you
+>   have checked out.
 
 ## Everyday commands
 
