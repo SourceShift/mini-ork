@@ -68,6 +68,8 @@ def _calls(db: str | None, run_id: str) -> list[dict]:
 
 
 def _nodes(run_dir: str) -> list[dict]:
+    from mini_ork.verify.panel_heterogeneity import model_family
+
     nodes = []
     for path in sorted(Path(run_dir).glob(".lane-*.json")):
         node = path.name[len(".lane-"):-len(".json")]
@@ -81,10 +83,14 @@ def _nodes(run_dir: str) -> list[dict]:
             continue
         requested = str(record.get("requested") or record["served"])
         served = str(record["served"])
+        foreign = [str(m) for m in record.get("foreign_models") or []]
         nodes.append({
             "node": node, "requested": requested, "served": served,
             "fallback": served != requested,
-            "requested_family": _family(requested), "served_family": _family(served),
+            "requested_family": _family(requested),
+            # The provider's receipt outranks the lane's configured family.
+            "served_family": model_family(foreign[0]) if foreign else _family(served),
+            "foreign_models": foreign,
         })
     return nodes
 
@@ -128,6 +134,10 @@ def build(run_dir: str, run_id: str, *, db: str | None) -> dict:
     nodes = _nodes(run_dir)
     warnings: list[str] = []
     for node in nodes:
+        if node["foreign_models"]:
+            warnings.append(
+                f"{node['node']}: lane {node['served']} was answered by "
+                f"{', '.join(node['foreign_models'])}, not an Anthropic model")
         if node["fallback"]:
             warnings.append(
                 f"{node['node']}: requested {node['requested']} ({node['requested_family']}), "

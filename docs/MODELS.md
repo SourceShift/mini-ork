@@ -164,7 +164,10 @@ tokens and cost, and that release's conformance status; per node, the lane it
 requested and the lane that served it. A fallback is listed as a warning, and
 so is a *family collapse* — nodes that asked for different model families but
 were all served by one, which turns a heterogeneous panel into same-family
-consensus without failing anything:
+consensus without failing anything. A lane name is configuration, not proof of
+which model answered, so the card also warns when an `anthropic-native` lane's
+own usage report names another vendor's model (`foreign_models` in the node's
+`.lane-<node>.json`; stderr says `MODEL MISMATCH`). The node is not failed:
 
 ```bash
 mini-ork harness-card <run_id>            # markdown

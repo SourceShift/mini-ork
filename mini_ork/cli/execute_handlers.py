@@ -1727,7 +1727,7 @@ def _stamp_served_lane(run_dir: str, node_id: str, out_file: str) -> None:
     unreadable lane record stamps nothing (older dispatches have none).
     """
     try:
-        from mini_ork.verify.panel_heterogeneity import lane_family
+        from mini_ork.verify.panel_heterogeneity import lane_family, model_family
 
         record_path = os.path.join(run_dir, f".lane-{node_id}.json")
         with open(record_path, encoding="utf-8") as handle:
@@ -1742,6 +1742,11 @@ def _stamp_served_lane(run_dir: str, node_id: str, out_file: str) -> None:
             "requested_lane": record.get("requested"),
             "served_family": lane_family(served),
         }
+        if record.get("served_models"):
+            stamp["served_models"] = record["served_models"]
+        foreign = record.get("foreign_models")
+        if foreign:  # the receipt outranks the lane's configured family
+            stamp["served_family"] = model_family(foreign[0])
 
         json_artifact_seen = False
         candidates = [os.path.join(run_dir, f"context-{node_id}.json")]

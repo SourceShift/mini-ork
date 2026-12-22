@@ -26,6 +26,10 @@ class TokenUsage:
     # the absence as 0 would be indistinguishable from "the model did no
     # thinking", so the value stays None end-to-end and lands as SQL NULL.
     thinking_tokens: int | None = None
+    # Model ids the provider says it billed (claude ``modelUsage`` keys). This is
+    # the only receipt of which model answered: a lane name is configuration.
+    # Empty when the provider reports none.
+    served_models: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

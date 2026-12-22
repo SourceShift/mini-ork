@@ -75,6 +75,15 @@ def test_a_silent_fallback_that_collapses_a_panel_is_disclosed(home):
     assert (minimax["calls"], minimax["actors"]) == (2, ["factcheck_lens", "voice_lens"])
 
 
+def test_an_anthropic_lane_answered_by_another_vendor_is_disclosed(home):
+    (home / "runs" / RUN / ".lane-synthesizer.json").write_text(json.dumps({
+        "requested": "opus", "served": "opus", "fallback": False, "at": 1,
+        "served_models": ["deepseek-v4-flash"], "foreign_models": ["deepseek-v4-flash"]}))
+    card = harness_card.build(str(home / "runs" / RUN), RUN, db=str(home / "state.db"))
+    assert card["nodes"][0]["served_family"] == "deepseek"
+    assert any("answered by deepseek-v4-flash" in w for w in card["warnings"])
+
+
 def test_no_warning_when_every_node_got_the_lane_it_asked_for(home):
     _node(home, "steelman_lens", "glm", "glm")
     _call(home, "glm", "steelman_lens")

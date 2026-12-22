@@ -180,6 +180,14 @@ def _claude_thinking_tokens(env: dict) -> int | None:
     return None
 
 
+def _claude_served_models(env: dict) -> tuple[str, ...]:
+    """The ``modelUsage`` model ids of a result envelope, sorted ("" dropped)."""
+    per_model = env.get("modelUsage")
+    if not isinstance(per_model, dict):
+        return ()
+    return tuple(sorted(str(name) for name in per_model if name))
+
+
 def parse_claude_usage(stdout: str) -> TokenUsage:
     env = _claude_envelope(stdout) or {}
     u = env.get("usage") or {}
@@ -189,6 +197,7 @@ def parse_claude_usage(stdout: str) -> TokenUsage:
         cached_input_tokens=int(u.get("cache_read_input_tokens") or 0),
         cache_creation_tokens=int(u.get("cache_creation_input_tokens") or 0),
         thinking_tokens=_claude_thinking_tokens(env),
+        served_models=_claude_served_models(env),
     )
 
 
@@ -1514,6 +1523,21 @@ def _lane_kind(model: str, root: str | os.PathLike[str] | None = None) -> str:
     if isinstance(entry, Mapping):
         return str(entry.get("kind") or "").strip()
     return ""
+
+
+def foreign_models(lane: str, served_models: Sequence[str],
+                   root: str | os.PathLike[str] | None = None) -> list[str]:
+    """The served models an ``anthropic-native`` lane should never have reached.
+
+    Such a lane talks to Anthropic directly, so any other vendor's model in its
+    receipt means a gateway leaked in and the lane name mislabels the output.
+    Other lane kinds serve foreign models by design and always return ``[]``.
+    """
+    if not served_models or _lane_kind(lane, root) != "anthropic-native":
+        return []
+    from ..verify.panel_heterogeneity import model_family
+
+    return [m for m in served_models if model_family(m) != "anthropic"]
 
 
 def _classify_lane_for_placement(lane_kind: str, env: Mapping[str, str]) -> str:

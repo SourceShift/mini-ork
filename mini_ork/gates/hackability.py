@@ -347,7 +347,7 @@ def lane_proposer(lane: str, budget_usd: Optional[float] = None) -> Proposer:
                 text = f.read()
         except OSError:
             text = ""
-        for suffix in ("", ".cost", ".model", ".tokens", ".err.log"):
+        for suffix in ("", ".cost", ".model", ".served", ".tokens", ".err.log"):
             try:
                 os.remove(out + suffix)
             except OSError:

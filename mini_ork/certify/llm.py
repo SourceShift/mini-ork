@@ -104,7 +104,7 @@ def _call(model: str, prompt: str, timeout_s: int, max_turns: int) -> tuple[str,
             return "", 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-        for suffix in ("", ".cost", ".model", ".tokens", ".err.log"):
+        for suffix in ("", ".cost", ".model", ".served", ".tokens", ".err.log"):
             try:
                 os.remove(out_file + suffix)
             except OSError:

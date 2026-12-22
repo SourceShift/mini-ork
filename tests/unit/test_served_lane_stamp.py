@@ -230,3 +230,99 @@ def test_non_object_or_corrupt_artifact_never_raises(tmp_path, stamp, payload):
     stamp(str(run_dir), "opus_judge", str(out_file))
 
     assert context.read_text(encoding="utf-8") == payload
+
+
+# ── mechanism 3: the provider's own receipt of which model answered ─────────
+
+_REGISTRY = """providers:
+  opus: {kind: anthropic-native}
+  glm: {kind: anthropic-compat, base_url: "https://x.invalid", api_key_env: K, model: glm-5}
+"""
+
+
+def _envelope(*models):
+    return json.dumps({"type": "result", "result": "ok", "usage": {},
+                       "modelUsage": {m: {"inputTokens": 1} for m in models}})
+
+
+def test_usage_carries_the_billed_model_ids():
+    from mini_ork.dispatch.providers import parse_claude_usage
+
+    assert parse_claude_usage(_envelope("claude-opus-5-5", "claude-haiku-5-5")).served_models == (
+        "claude-haiku-5-5", "claude-opus-5-5")
+    assert parse_claude_usage('{"type": "result", "usage": {}}').served_models == ()
+
+
+@pytest.mark.parametrize("lane,models,foreign", [
+    ("opus", ["deepseek-v4-flash"], ["deepseek-v4-flash"]),
+    ("opus", ["claude-opus-5-5", "claude-haiku-5-5"], []),
+    ("opus", [], []),                       # unreported is not a mismatch
+    ("glm", ["glm-5"], []),                 # a gateway lane serves it by design
+])
+def test_only_an_anthropic_lane_can_mismatch(tmp_path, monkeypatch, capsys, lane, models, foreign):
+    from mini_ork.dispatch.llm_dispatch import _write_node_lane_record
+
+    _scrub(monkeypatch)
+    registry = tmp_path / "providers.yaml"
+    registry.write_text(_REGISTRY, encoding="utf-8")
+    monkeypatch.setenv("MINI_ORK_PROVIDERS", str(registry))
+    monkeypatch.setenv("MINI_ORK_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("MO_NODE_ID", "synthesizer")
+    _write_node_lane_record(lane, lane, models)
+    record = json.loads((tmp_path / ".lane-synthesizer.json").read_text())
+    assert record["served_models"] == models
+    assert record["foreign_models"] == foreign
+    assert ("MODEL MISMATCH" in capsys.readouterr().err) is bool(foreign)
+
+
+def test_the_dispatch_sidecar_reaches_the_lane_record(tmp_path, monkeypatch):
+    from mini_ork.dispatch.llm_dispatch import llm_dispatch
+
+    _scrub(monkeypatch)
+    registry = tmp_path / "providers.yaml"
+    registry.write_text(_REGISTRY, encoding="utf-8")
+    for key, value in {"MINI_ORK_PROVIDERS": registry, "MINI_ORK_RUN_DIR": tmp_path,
+                       "MINI_ORK_HOME": tmp_path, "MINI_ORK_DB": tmp_path / "absent.db",
+                       "MO_LANE_AFFINITY": "0", "MO_NODE_ID": "synthesizer"}.items():
+        monkeypatch.setenv(key, str(value))
+    out_file = tmp_path / "out.md"
+    inner = _fake_dispatch("opus")
+
+    def dispatch(*args):
+        with open(str(out_file) + ".served", "w", encoding="utf-8") as handle:
+            json.dump(["deepseek-v4-flash"], handle)
+        return inner(*args)
+
+    assert llm_dispatch(["--node-type", "researcher", "--prompt-text", "x", "--out", str(out_file),
+                         "--model", "opus"], dispatch_fn=dispatch) == 0
+    record = json.loads((tmp_path / ".lane-synthesizer.json").read_text())
+    assert record["foreign_models"] == ["deepseek-v4-flash"]
+    assert not os.path.exists(str(out_file) + ".served")
+
+
+def test_stamp_reports_the_family_that_really_answered(tmp_path, stamp):
+    (tmp_path / ".lane-n1.json").write_text(json.dumps({
+        "requested": "opus", "served": "opus", "served_models": ["deepseek-v4-flash"],
+        "foreign_models": ["deepseek-v4-flash"]}), encoding="utf-8")
+    artifact = tmp_path / "context-n1.json"
+    artifact.write_text("{}", encoding="utf-8")
+    stamp(str(tmp_path), "n1", str(tmp_path / "out.md"))
+    got = json.loads(artifact.read_text())
+    assert got["served_family"] == "deepseek"
+    assert got["served_models"] == ["deepseek-v4-flash"]
+
+
+def test_a_certify_call_removes_every_sidecar_it_caused(monkeypatch, tmp_path):
+    from mini_ork.certify import llm
+
+    monkeypatch.setattr(llm.tempfile, "tempdir", str(tmp_path))
+
+    def fake_dispatch(_model, _prompt, out_file, **_kwargs):
+        for suffix in ("", ".cost", ".model", ".served", ".tokens"):
+            with open(out_file + suffix, "w", encoding="utf-8") as handle:
+                handle.write("0")
+        return 0
+
+    monkeypatch.setattr(llm, "mo_llm_dispatch", fake_dispatch)
+    assert llm._call("lane", "prompt", 1, 1) == ("0", 0)
+    assert list(tmp_path.iterdir()) == []

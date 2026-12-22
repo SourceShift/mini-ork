@@ -892,6 +892,12 @@ def mo_llm_dispatch(model, prompt, out_file, timeout_s=1500, max_turns=60, accep
             f"\t{thinking_field}")
     except (OSError, AttributeError):
         pass
+    try:
+        # Always written, so a retry never inherits an earlier attempt's models.
+        with open(out_file + ".served", "w", encoding="utf-8") as handle:
+            json.dump(list(u.served_models), handle)
+    except (OSError, AttributeError) as exc:
+        sys.stderr.write(f"[dispatch] served models not recorded: {exc}\n")
     if not res.ok and res.error:
         try:
             open(out_file + ".err.log", "w", encoding="utf-8").write(res.error.rstrip() + "\n")
@@ -1423,7 +1429,8 @@ def llm_dispatch(argv=None, *, root=None, dispatch_fn=None) -> int:
         # share one run dir and overwrite each other. Written only on success
         # (a fallback chain ending in failure has no serving lane to report)
         # and fail-soft — it must never change a dispatch outcome.
-        _write_node_lane_record(requested_model, selected_model)
+        _write_node_lane_record(requested_model, selected_model,
+                                _read_served_models(out_file + ".served"))
         duration_ms = int(time.time() * 1000) - start_ms
         _write_duration_ms(duration_ms)
         strip_protocol_blocks(out_file)
@@ -1453,7 +1460,7 @@ def llm_dispatch(argv=None, *, root=None, dispatch_fn=None) -> int:
                 os.remove(out_file + ".cost")
             except OSError:
                 pass
-        for side in (out_file + ".tokens", out_file + ".model"):
+        for side in (out_file + ".tokens", out_file + ".model", out_file + ".served"):
             try:
                 os.remove(side)
             except OSError:
@@ -1532,7 +1539,7 @@ def llm_dispatch(argv=None, *, root=None, dispatch_fn=None) -> int:
                         json.dumps(metadata), cached_in, cache_create,
                         error_category=category, retryable=retryable, thinking_tokens=thinking)
     sys.stderr.write(f"[llm_dispatch FAIL model={model} rc={rc}]\n")
-    for side in (out_file + ".tokens", out_file + ".model"):
+    for side in (out_file + ".tokens", out_file + ".model", out_file + ".served"):
         try:
             os.remove(side)
         except OSError:
@@ -1596,7 +1603,21 @@ def _write_lane_sidecar(lane):
 _SAFE_NODE_ID = re.compile(r"[A-Za-z0-9_.-]+")
 
 
-def _write_node_lane_record(requested: str, served: str) -> None:
+def _read_served_models(path: str) -> list[str]:
+    """Model ids the provider reported for this dispatch ([] when unreported)."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            models = json.load(handle)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"[dispatch] served models unreadable: {exc}\n")
+        return []
+    return [str(m) for m in models] if isinstance(models, list) else []
+
+
+def _write_node_lane_record(requested: str, served: str,
+                            served_models: list[str] | None = None) -> None:
     """Persist ``<run_dir>/.lane-<MO_NODE_ID>.json`` for this node.
 
     The panel gate can already read ``llm_calls`` for the serving lane, but the
@@ -1608,7 +1629,18 @@ def _write_node_lane_record(requested: str, served: str) -> None:
     Both ``MINI_ORK_RUN_DIR`` and ``MO_NODE_ID`` must be set, the node id must
     be safe as a file-name component, and every error is swallowed: this is
     evidence for a verifier, never a dispatch outcome.
+
+    ``served_models`` is the provider's own receipt. When an Anthropic lane's
+    receipt names another vendor's model, ``foreign_models`` records it and
+    stderr says so: run-1795524865-46088 labelled 116 DeepSeek turns ``opus``.
     """
+    from mini_ork.dispatch.providers import foreign_models
+
+    foreign = foreign_models(served, served_models or [])
+    if foreign:
+        sys.stderr.write(
+            f"[dispatch] MODEL MISMATCH lane={served} was answered by "
+            f"{', '.join(foreign)}, not an Anthropic model\n")
     run_dir = context_env("MINI_ORK_RUN_DIR")
     node = context_env("MO_NODE_ID")
     if not run_dir or not node or not served:
@@ -1620,6 +1652,8 @@ def _write_node_lane_record(requested: str, served: str) -> None:
             "requested": requested,
             "served": served,
             "fallback": served != requested,
+            "served_models": list(served_models or []),
+            "foreign_models": foreign,
             "at": int(time.time()),
         }
         path = os.path.join(run_dir, f".lane-{node}.json")
