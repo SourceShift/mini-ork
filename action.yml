@@ -44,7 +44,7 @@ runs:
   using: "composite"
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ inputs.python-version }}
 
@@ -122,7 +122,7 @@ runs:
     # fail, otherwise the Security tab stays empty exactly when it matters.
     - name: Upload SARIF
       if: ${{ always() && inputs.upload-sarif == 'true' && steps.sarif.outputs.exists == 'true' }}
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ inputs.sarif-file }}
 
