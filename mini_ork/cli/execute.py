@@ -169,7 +169,10 @@ def finish_reason_for_failure(rc, text: str = "") -> str:
 # finish_reason 'error' and stay learnable. lane-fuse (rc43) currently collapses
 # into 'error' upstream and empty-text rc=0 lanes trace as success — both are a
 # finer detection problem deferred to the layered-reward slice.
-_NON_LEARNABLE_FINISH_REASONS = frozenset({"timeout", "cost_limit"})
+# ``impl_blocked`` is an implementer that stopped at a real wall and said so:
+# scoring it as a loss would teach routing to prefer a lane that pushes on and
+# fakes a result.
+_NON_LEARNABLE_FINISH_REASONS = frozenset({"timeout", "cost_limit", "impl_blocked"})
 
 # Publisher outcomes that return rc 0 (the withheld edit must survive) while
 # nothing was published. A "success" node end carrying one of these is not a

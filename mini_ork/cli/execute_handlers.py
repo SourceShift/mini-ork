@@ -1467,6 +1467,58 @@ class NodeDispatch:
             return False
 
 
+BLOCKED_FILENAME = "blocked.md"
+_BLOCKED_REASON_LIMIT = 300
+
+
+def blocked_exit_enabled() -> bool:
+    return context_env("MO_BLOCKED_EXIT", "1") != "0"
+
+
+def blocked_exit_block(run_dir: str) -> str:
+    """The implementer's way to stop. Without one, the only way to end a task that
+    cannot be done is to run out of budget or to fake a result."""
+    if not run_dir or not blocked_exit_enabled():
+        return ""
+    return (
+        "\n--- If the task cannot be done ---\n"
+        "Stop when you hit a real wall: two requirements contradict each other, a "
+        "file, service or credential you need does not exist, or the only way to "
+        "pass a check is to weaken it. Do not invent a substitute.\n"
+        f"Write {os.path.join(run_dir, BLOCKED_FILENAME)} and end your turn. First "
+        "line: what blocks you. Then the command output or file:line that shows "
+        "it, and what would unblock it.\n"
+        "A hard task, a failing test you can still fix, or a detail you can settle "
+        "by reading the code is not a wall. A report without evidence is ignored.\n"
+        "--- /if the task cannot be done ---\n"
+    )
+
+
+def read_blocked_report(run_dir: str, since: float | None) -> str | None:
+    """The implementer's reason for stopping, or None.
+
+    Only a file written during this dispatch counts, so an earlier attempt's
+    report cannot stop a later one. A bare claim (no text after the first line)
+    is not a report: the node then goes on to be judged like any other.
+    """
+    if not run_dir or since is None or not blocked_exit_enabled():
+        return None
+    path = os.path.join(run_dir, BLOCKED_FILENAME)
+    try:
+        # One second of slack: some filesystems store whole-second timestamps.
+        if os.path.getmtime(path) < since - 1:
+            return None
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read().strip()
+    except OSError:
+        return None
+    reason, _, evidence = text.partition("\n")
+    if not reason.strip() or not evidence.strip():
+        print(f"  [blocked] ignored {path}: it names no evidence", file=sys.stderr)
+        return None
+    return reason.strip().lstrip("# ")[:_BLOCKED_REASON_LIMIT]
+
+
 def scope_guard_block(run_dir: str) -> str:
     """F6a: keep agentic lanes (codex / claude CLI) out of OTHER runs'
     artifacts. Live-DB receipt: .mini-ork/runs held 529 past runs / 3.8 GB
@@ -2116,11 +2168,13 @@ def _handle_implementer(ctx: NodeDispatch):
                   "work.\n\n"
                   f"{feedback}\n\n"
                   "Your previous changes are already in the working tree — run `git diff` "
-                  "to see them, and do not re-explore the repository from scratch.\n\n"
+                  "to see them, and do not re-explore the repository from scratch.\n"
+                  f"{blocked_exit_block(ctx.run_dir_eff or ctx.run_dir)}\n"
                   f"Write your execution summary to: {impl_log}")
     else:
         prompt = (f"{ctx.prepend()}Implement: {ctx.node_desc}{ctx.learned}\n\nPlan:\n"
-                  f"{ctx.plan_content}{ctx.artifact_context}{ctx.scope_guard()}\n\n"
+                  f"{ctx.plan_content}{ctx.artifact_context}{ctx.scope_guard()}"
+                  f"{blocked_exit_block(ctx.run_dir_eff or ctx.run_dir)}\n\n"
                   f"Write your execution summary to: {impl_log}")
         if revise:
             feedback = cap_block(
@@ -2198,6 +2252,16 @@ def _handle_implementer(ctx: NodeDispatch):
         os.remove(marker)
     except OSError:
         pass
+    blocked = read_blocked_report(run_root, dispatch_started)
+    if blocked:
+        # Fail this node here: its descendants are then skipped, so no verifier,
+        # reviewer or revise round is paid for on work that does not exist.
+        with open(impl_log, "w", encoding="utf-8") as handle:
+            handle.write(result or "")
+        print(f"  [blocked] implementer stopped: {blocked}", file=sys.stderr)
+        _append_run_note(ctx.db, ctx.run_id, f"impl_blocked: {blocked}")
+        ctx.trace(ctx.node_id, "failure", "implementer", impl_log, "", "impl_blocked")
+        return 1, "impl_blocked"
     if rc != 0:
         fr = finish_reason_for_failure(rc, result)
         declared = _declared_node_output_paths(ctx) or [

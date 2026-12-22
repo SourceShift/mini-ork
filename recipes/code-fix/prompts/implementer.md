@@ -77,6 +77,16 @@ implementation is acceptable or if `REQUEST_CHANGES` is warranted.
    `AGENTS.md` ("Validation policy"); if you cannot name the file, do not run
    the suite at all.
 
+9. **Check claims against the code.** The brief, the plan and review findings are
+   claims. Open the code each one names before you act on it. If a claim is wrong,
+   do what the code requires and record it in `notes`. When a comment or document
+   disagrees with the code, follow the code and record the mismatch.
+
+10. **Follow your change to its users.** After your last edit, list what you changed
+    that other code relies on: a signature, a return shape, a default, a name, a
+    file path, an ordering. Search for each one's users and update those that no
+    longer hold. If one is outside your scope, record it in `notes`.
+
 ---
 
 ## Output

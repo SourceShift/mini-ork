@@ -14,6 +14,14 @@ Rules:
   node ended, or one the author listed that is gone, fails the spec-tests
   verifier outright) and is not a way to make a failing clause pass — fix the
   implementation instead.
+- The kickoff, the plan and review findings are claims about the code. Before you
+  act on one, open the code it names and check it. If it is wrong, do what the
+  code requires and say so in your summary.
+- When a comment or document disagrees with the code, follow the code, and report
+  the mismatch.
+- After your last edit, list what you changed that other code relies on: a
+  signature, a return shape, a default, a name, a file path, an ordering. Search
+  for each one's users and update those that no longer hold.
 - Produce `${MINI_ORK_RUN_DIR}/framework-edit.diff` as a unified diff ready for
   `git apply`.
 - Do NOT write `${MINI_ORK_RUN_DIR}/verdict.json`. The verifier nodes own that
