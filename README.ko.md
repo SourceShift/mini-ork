@@ -87,7 +87,7 @@ mini-ork onboard
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -101,7 +101,7 @@ mini-ork onboard --help                      # every flag
 ### ContextNest — 로컬 메모리 기반
 
 과거 세션이 무엇을 결정했고, 무엇에 실패했고, 무엇을 검증하고 출시했는지 기억하는
-Rust HTTP 서비스입니다. 마법사는 **simple** 티어로 `config/contextnest.yaml`을
+Rust HTTP 서비스입니다. 마법사는 **simple** 티어로 `.mini-ork/config/contextnest.yaml`을
 생성합니다. `--secure`를 지정하면 아무 파일도 쓰지 않으며, 서비스를 시작하려면 `CN_TOKEN`이 필요합니다.
 
 ~~~bash
@@ -245,6 +245,7 @@ mini-ork는 같은 레시피 그래프로 mini-ork 자신을 수정합니다. `f
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

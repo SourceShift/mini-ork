@@ -28,9 +28,12 @@
 <p align="center"><sub>A sample run in the mini-ork IDE: classify → plan → implement → verify → three review lenses on three model families → publish, then each changed file waits for Keep or Reject. The shipped <code>code-fix</code> recipe uses one reviewer. From the <a href="https://miniork.dev/">walkthrough</a> · <a href="https://miniork.dev/media/mini-ork-demo.mp4">full-quality video</a>.</sub></p>
 
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
-models: **classify → plan → execute → verify → reflect → improve**. For code changes,
-every verdict comes from what the code actually did when it ran — tests, type checks,
-execution in an isolated sandbox — not a model's opinion of its own output.
+models: **classify → plan → execute → verify → reflect**. For code changes, a pass has to
+rest on evidence rather than on a model's opinion of its own output: the test suite, a
+replay against the old code, and static checks. A separate reviewer model can veto a
+result but can never create a pass. What a run teaches can feed later runs; improving
+mini-ork itself is a separate loop, described under
+[Self-improvement, gated](#self-improvement-gated).
 
 This page is the install guide. For the argument behind the project, see
 [Why mini-ork exists](docs/WHY.md).
@@ -95,7 +98,8 @@ reach PyPI.
 ## First run: `mini-ork onboard`
 
 One command takes a fresh machine to a workspace you can run a recipe in. It never
-calls a model and never spends money — every step is a local check or a local build.
+calls a model and never spends money. The core steps are local; the optional components
+may download from GitHub.
 
 ~~~bash
 cd ~/my-project
@@ -109,17 +113,21 @@ mini-ork onboard
 | provider lanes | Reports whether credentials are stored, or names the command that adds them |
 | contextnest | *Optional:* clones, builds, and seeds a config for the local memory service |
 | zed | *Optional:* wires mini-ork's agent + MCP servers into Zed's `settings.json` |
+| claude, codex, gemini | *Optional:* installs the read-only mini-ork plugin into Claude Code, Codex or Gemini CLI |
 
-Optional components are offered only when their toolchain is present (`cargo`, `zed`),
-and each can be chosen explicitly:
+An optional component is on by default when its executable is on `PATH`: `cargo` for
+ContextNest, `zed` for Zed, and `claude`, `codex` or `gemini` for the plugin in that
+harness. Choose with `--with <list>`, or skip one with `--no-<name>`:
 
 ~~~bash
-mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
-mini-ork onboard --dry-run                   # print the plan, change nothing
-mini-ork onboard -y                          # accept defaults (scripts, CI)
-mini-ork onboard --json                      # machine-readable step results
-mini-ork onboard --help                      # every flag
+mini-ork onboard --with contextnest,zed   # force both
+mini-ork onboard --dry-run                # print the plan, change nothing
+mini-ork onboard -y                       # accept defaults (scripts, CI)
+mini-ork onboard --json                   # machine-readable step results
+mini-ork onboard --help                   # every flag
+
+# core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini
 ~~~
 
 Exit codes: `0` done (skipped components are fine), `1` a selected component failed
@@ -129,8 +137,9 @@ every default.
 ### ContextNest — local memory substrate
 
 A Rust HTTP service that remembers what past sessions decided, failed at, verified, and
-shipped. The wizard seeds `config/contextnest.yaml` in the **simple** tier; with
-`--secure` it writes nothing and requires `CN_TOKEN` before the service will start.
+shipped. The wizard seeds `.mini-ork/config/contextnest.yaml` in the **simple** tier
+(under `$MINI_ORK_HOME` instead, if you set it); with `--secure` it writes no config and
+you must set `CN_TOKEN` before starting the service.
 
 ~~~bash
 mini-ork onboard --with contextnest     # clone + cargo build --release + seed config
@@ -160,7 +169,8 @@ See [docs/ZED.md](docs/ZED.md) and [docs/UI.md](docs/UI.md).
 
 The repository root is also a plugin for the agent harnesses, so the harness you
 already use can read mini-ork's runs, learnings and cost, carry the mini-ork
-skill, and (when you opt in) start and certify runs. One line per host:
+skill, and (when you opt in) start and certify runs. Claude Code, Codex and Gemini CLI
+install with one line each, or all together with `mini-ork hosts setup`:
 
 ~~~bash
 claude plugin marketplace add SourceShift/mini-ork && claude plugin install mini-ork@sourceshift
@@ -168,11 +178,14 @@ codex plugin marketplace add SourceShift/mini-ork && codex plugin add mini-ork@s
 gemini extensions install https://github.com/SourceShift/mini-ork
 ~~~
 
+Cursor is manual for now: copy or clone the repository into
+`~/.cursor/plugins/local/mini-ork/`.
+
 The plugin's MCP server is **read-only** by default. Run control (`start_run`,
 `stop_run`, `certify`) is a separate server you enable on purpose:
 
 ~~~bash
-mini-ork hosts setup --control        # wires it into every host found on PATH
+mini-ork hosts setup --control   # Claude Code, Codex and Gemini CLI, when on PATH
 ~~~
 
 `mini-ork` itself must be on `PATH` (the installer above puts it there); the
@@ -184,7 +197,7 @@ plugin ships no engine. Details, the hook list and uninstall:
 ~~~bash
 cd ~/my-project
 mini-ork onboard                      # initialize the project
-mini-ork providers configure <lane>   # hidden prompt; keys never touch argv
+mini-ork providers configure <lane>   # once per provider; hidden prompt, keys never touch argv
 mini-ork doctor                       # preflight with a verdict; ends with one Next: command
 
 # Write kickoff.md for one small bug (see below), then check the wiring:
@@ -195,6 +208,11 @@ mini-ork validate
 # Then run it for real.
 mini-ork run code-fix ./kickoff.md
 ~~~
+
+Before the real run, every role `code-fix` uses needs a working lane. By default those are
+Claude, Codex and MiniMax. With a single provider, point every role in
+`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. A run that needs
+a lane known to be unhealthy, such as one without its key, is refused before it starts.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
@@ -247,9 +265,12 @@ shape. Those show that the artifact is complete, not that code works. The publis
 chain refuses anything that did not pass, and a reviewer model may veto a result but can
 never create a pass.
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
-UNVERIFIED when it cannot prove either way. On an adversarial SWE-bench corpus, 21 of 21
-PROVEN verdicts were correct with 0 false completions; the method and its limits are in
-[docs/RESULTS.md](docs/RESULTS.md), the mechanisms in
+UNVERIFIED when it cannot prove either way. The oracle it was ported from was measured on
+an adversarial SWE-bench corpus: in its second version, 21 of 21 PROVEN verdicts were
+correct with 0 false completions, over the first 86 instances of the re-run. On three
+external repositories `certify` itself got 5 of 6 verdicts right and abstained on the
+sixth, after a first pass of 4 of 6. Both samples are small; the method, the misses and
+the limits are in [docs/RESULTS.md](docs/RESULTS.md), the mechanisms in
 [docs/architecture/verification-stack.md](docs/architecture/verification-stack.md).
 
 ### Learning that keeps only what verified
@@ -258,8 +279,9 @@ After every run the traces become a process reward per node, and a positive rewa
 be paired with verifier evidence. From there the loop fans out: per-lane advantages the
 router learns from (GRPO), textual gradients the reflection step mines into lessons, and
 a conflict check before any lesson is written. Only verified lessons reach a prompt by
-default. Planner, researcher, implementer and reviewer prompts carry them, except where a
-random holdout hides some, which is how mini-ork measures whether a lesson helps. An
+default. Planner, researcher, implementer and reviewer prompts carry them. A random
+holdout can hide some of them from a run, which is how mini-ork measures whether a lesson
+helps. An
 injection ledger records exactly what each node received, so credit flows back to the
 lesson that earned it. Today verified themes and approved patterns do flow into prompts,
 raw gradients stay out unless you opt in, and learned routing still decides a small
@@ -276,11 +298,17 @@ blind-rerun control arm, and every promoted version keeps a rollback pointer. A
 hackability audit and a verifier audit also run on each candidate; by default they only
 record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
 promotion. The apply loop that rewrites prompts unattended ships
-**off by default** (see the warning below). `framework-edit` is the most-run recipe. On
+**off by default** (see the warning at the end of this section). `framework-edit` is the most-run recipe. On
 2026-10-23 `self-improve` found, implemented and validated a fix to its own loop, and a
 person reviewed it before it was merged. Details:
 [docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md),
 [docs/SAFETY.md](docs/SAFETY.md), [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+
+> [!WARNING]
+> mini-ork contains an apply loop that can rewrite its own prompts and workflows and
+> promote the change without human review. It is **off by default** (both
+> `MO_APPLY_ENABLED` and `MO_AUTO_APPLY` must be `1`), and its blast radius, caps, and
+> rollbacks are documented in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
 
 ## Everyday commands
 
@@ -312,11 +340,18 @@ config drift.
 
 ## Uninstall
 
+Undo the integrations first, while the `mini-ork` command still exists:
+
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
+                                           # (add --control if you enabled run control)
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~
+
+If the wizard installed ContextNest, its checkout is in `~/.local/share/contextnest` by
+default; remove it separately.
 
 Project state lives in each project's `.mini-ork/`; delete it where you want it gone.
 Your source checkouts and git history are never touched.
@@ -330,7 +365,7 @@ Your source checkouts and git history are never touched.
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
 | Rust 1.80+ | only for ContextNest and the IDE crate |
-| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `codex_lens`, which writes the blind tests. Two model families keep those tests independent of the implementer |
+| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`, which writes the blind tests. Two model families keep those tests independent of the implementer |
 
 ## Learn more
 
@@ -350,12 +385,6 @@ Your source checkouts and git history are never touched.
 [Verifying AI-generated code: beyond plausibility](https://storage.googleapis.com/libwit-static-asset/podcasts/verifying-ai-generated-code-beyond-plausibility.m4a)
 (45 min, 32 MB, m4a) — on why a patch that looks right is not evidence, and what a
 gate has to prove instead.
-
-> [!WARNING]
-> mini-ork contains an apply loop that can rewrite its own prompts and workflows and
-> promote the change without human review. It is **off by default** (both
-> `MO_APPLY_ENABLED` and `MO_AUTO_APPLY` must be `1`), and its blast radius, caps, and
-> rollbacks are documented in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
 
 ## Contributing and license
 

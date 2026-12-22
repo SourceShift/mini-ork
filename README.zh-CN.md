@@ -78,7 +78,7 @@ mini-ork onboard
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -89,7 +89,7 @@ mini-ork onboard --help                      # every flag
 
 ### ContextNest——本地记忆底座
 
-一个用 Rust 编写的 HTTP 服务，记住以往会话做过的决策、踩过的坑、验证过的结论和交付过的成果。向导默认按**简单**档位生成 `config/contextnest.yaml`；使用 `--secure` 时不写入任何文件，并要求先提供 `CN_TOKEN`，服务才会启动。
+一个用 Rust 编写的 HTTP 服务，记住以往会话做过的决策、踩过的坑、验证过的结论和交付过的成果。向导默认按**简单**档位生成 `.mini-ork/config/contextnest.yaml`；使用 `--secure` 时不写入任何文件，并要求先提供 `CN_TOKEN`，服务才会启动。
 
 ~~~bash
 mini-ork onboard --with contextnest     # clone + cargo build --release + seed config
@@ -191,6 +191,7 @@ mini-ork 通过同一张 recipe 图修改 mini-ork 自身：`framework-edit`（�
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

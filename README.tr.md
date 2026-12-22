@@ -87,7 +87,7 @@ ve her biri açıkça seçilebilir:
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -102,7 +102,7 @@ sorulmaz: `-y` tüm varsayılanları kabul eder.
 
 Geçmiş oturumların neye karar verdiğini, neyde başarısız olduğunu, neyi doğruladığını ve
 neyi teslim ettiğini hatırlayan bir Rust HTTP servisi. Sihirbaz **basit** katmanda
-`config/contextnest.yaml` dosyasını oluşturur; `--secure` ile hiçbir şey yazmaz ve servis
+`.mini-ork/config/contextnest.yaml` dosyasını oluşturur; `--secure` ile hiçbir şey yazmaz ve servis
 başlamadan önce `CN_TOKEN` ister.
 
 ~~~bash
@@ -249,6 +249,7 @@ yapılandırma sapmasını raporlar.
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

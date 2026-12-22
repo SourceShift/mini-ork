@@ -89,7 +89,7 @@ masing-masing bisa dipilih secara eksplisit:
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -103,7 +103,7 @@ prompt: `-y` menerima semua nilai default.
 ### ContextNest — substrat memori lokal
 
 Layanan HTTP berbasis Rust yang mengingat keputusan, kegagalan, hasil verifikasi, dan rilis
-dari sesi-sesi sebelumnya. Wizard menyiapkan `config/contextnest.yaml` pada tier
+dari sesi-sesi sebelumnya. Wizard menyiapkan `.mini-ork/config/contextnest.yaml` pada tier
 **sederhana**; dengan `--secure`, wizard tidak menulis apa pun dan mewajibkan `CN_TOKEN`
 sebelum layanan mau berjalan.
 
@@ -252,6 +252,7 @@ migrasi database yang tertunda dan melaporkan config drift.
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

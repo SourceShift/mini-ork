@@ -89,7 +89,7 @@ Les composants facultatifs ne sont proposés que si leur chaîne d'outils est pr
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -103,7 +103,7 @@ pose aucune question : `-y` accepte toutes les valeurs par défaut.
 ### ContextNest — substrat de mémoire locale
 
 Un service HTTP en Rust qui garde la trace de ce que les sessions précédentes ont décidé, raté,
-vérifié et livré. L'assistant amorce `config/contextnest.yaml` au niveau **simple** ; avec
+vérifié et livré. L'assistant amorce `.mini-ork/config/contextnest.yaml` au niveau **simple** ; avec
 `--secure`, il n'écrit rien et exige `CN_TOKEN` avant que le service ne démarre.
 
 ~~~bash
@@ -252,6 +252,7 @@ de données en attente et signale toute dérive de configuration.
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

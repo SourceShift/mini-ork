@@ -87,7 +87,7 @@ mini-ork onboard
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -101,7 +101,7 @@ Exit codes: `0` पूरा हुआ (skip किए गए components से 
 ### ContextNest — स्थानीय memory substrate
 
 एक Rust HTTP service जो याद रखती है कि पिछले sessions ने क्या तय किया, किसमें fail हुए, क्या verify
-किया और क्या ship किया। Wizard **simple** tier में `config/contextnest.yaml` तैयार करता है; `--secure`
+किया और क्या ship किया। Wizard **simple** tier में `.mini-ork/config/contextnest.yaml` तैयार करता है; `--secure`
 के साथ यह कुछ नहीं लिखता, और service शुरू होने से पहले `CN_TOKEN` ज़रूरी होता है।
 
 ~~~bash
@@ -244,6 +244,7 @@ Installer फिर से चलाएँ, या किसी checkout से 
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

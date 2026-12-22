@@ -87,7 +87,7 @@ y cada uno puede elegirse de forma explícita:
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -101,7 +101,7 @@ todos los valores predeterminados.
 ### ContextNest — sustrato de memoria local
 
 Un servicio HTTP en Rust que recuerda qué decidieron las sesiones anteriores, en qué fallaron, qué verificaron
-y qué entregaron. El asistente genera `config/contextnest.yaml` en el nivel **simple**; con
+y qué entregaron. El asistente genera `.mini-ork/config/contextnest.yaml` en el nivel **simple**; con
 `--secure` no escribe nada y exige `CN_TOKEN` para que el servicio arranque.
 
 ~~~bash
@@ -246,6 +246,7 @@ e informa de la deriva de configuración.
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

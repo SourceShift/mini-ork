@@ -78,7 +78,7 @@ mini-ork onboard
 
 ~~~bash
 mini-ork onboard --with contextnest,zed      # force both
-mini-ork onboard --no-contextnest --no-zed   # core only
+mini-ork onboard --no-contextnest --no-zed --no-claude --no-codex --no-gemini   # core only
 mini-ork onboard --dry-run                   # print the plan, change nothing
 mini-ork onboard -y                          # accept defaults (scripts, CI)
 mini-ork onboard --json                      # machine-readable step results
@@ -89,7 +89,7 @@ mini-ork onboard --help                      # every flag
 
 ### ContextNest — ローカルメモリ基盤
 
-過去のセッションが何を決め、何に失敗し、何を検証し、何をリリースしたかを記憶する Rust 製の HTTP サービスです。ウィザードは **simple** ティアで `config/contextnest.yaml` を生成します。`--secure` を指定すると何も書き込まず、サービスの起動前に `CN_TOKEN` を必須にします。
+過去のセッションが何を決め、何に失敗し、何を検証し、何をリリースしたかを記憶する Rust 製の HTTP サービスです。ウィザードは **simple** ティアで `.mini-ork/config/contextnest.yaml` を生成します。`--secure` を指定すると何も書き込まず、サービスの起動前に `CN_TOKEN` を必須にします。
 
 ~~~bash
 mini-ork onboard --with contextnest     # clone + cargo build --release + seed config
@@ -191,6 +191,7 @@ mini-ork は同じレシピグラフを通じて mini-ork 自身を編集しま�
 
 ~~~bash
 mini-ork zed uninstall                     # remove the Zed entries
+mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~

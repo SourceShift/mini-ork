@@ -20,8 +20,11 @@ live in `recipes/`. Two reference recipes ship: `code-fix` (minimal) and
 Dogfood-converged + self-publishing + positioning-grounded. The framework
 now audits itself, publishes its own synthesis to a canonical path under a
 `mini-ork@local` git identity, and routes lens nodes to **4 distinct model
-families** by configuration (meeting the heterogeneity precondition for
-[Rajan 2025](https://arxiv.org/abs/2511.16708)'s submodularity proof).
+families** by configuration. Family diversity is mini-ork's own proxy for
+low-correlation reviewers. It was first motivated by
+[Rajan 2025](https://arxiv.org/abs/2511.16708v3), whose December 2026 revision
+([v4](https://arxiv.org/abs/2511.16708v4)) no longer supports the argument: its four
+role specialists turned out to be redundant, and it did not test different families.
 
 **Phase A — Dogfood convergence + self-publishing** ✓
 - 3 mini-ork@local auto-commits across DF10/11/12
@@ -66,7 +69,8 @@ extraction prompt-tuning is D-048, deferred)
 - `docs/positioning/why-mini-ork.md` captures 6-paper literature grounding
   ([Nasser 2026](https://arxiv.org/abs/2601.05114) + [Rajan 2025](https://arxiv.org/abs/2511.16708) + [Karanam 2025](https://arxiv.org/abs/2512.21352) + [Zietsman 2026](https://arxiv.org/abs/2603.25773) + [Shehata 2026](https://arxiv.org/abs/2604.27274) + [Song 2026](https://arxiv.org/abs/2603.21454))
 - README top-of-fold positioning section + 7-axis comparison vs
-  single-vendor agent SDKs (Claude Code / OpenAI Agents SDK / LangGraph)
+  single-vendor agent SDKs (Claude Code / OpenAI Agents SDK / LangGraph);
+  both were later removed from the README
 
 **Phase E — Evolution + promotion** ✓ in v0.3-rc1
 - LIVE-validated on 2026-06-07 with `PHASE_E_PROVIDER=codex`:
@@ -165,7 +169,7 @@ Wire-up + remaining oracle-hardening gaps:
 
 All four calibration-list items shipped 2026-06-13. The list is closed.
 
-- ✅ **Krippendorff α calibration gate** ([`mini_ork/gates/krippendorff_alpha_gate.py`](mini_ork/gates/krippendorff_alpha_gate.py), commit `3d1e815`) — α<0.4 across panel lens scores escalates to human review per Nasser 2026.
+- ✅ **Krippendorff α calibration gate** ([`mini_ork/gates/krippendorff_alpha_gate.py`](mini_ork/gates/krippendorff_alpha_gate.py), commit `3d1e815`) — α<0.4 across panel lens scores escalates to human review. The threshold and the rule are mini-ork's own; the motivation is Nasser 2026, which found near-zero agreement between judges (α = 0.042 across 9 judges).
 - ✅ **Adversarial fabricated-bug injection** ([`mini_ork/gates/refute_or_promote_gate.py`](mini_ork/gates/refute_or_promote_gate.py), commit `ad48ef3`) — two leaf primitives (generate N fabrications + check FP-survival) per [Agarwal 2026 *Refute-or-Promote*](https://arxiv.org/abs/2604.19049). FP-survival > 10% triggers REFUTE_FAILED.
 - ✅ **Wireheading check on validators** ([`mini_ork/gates/citation_verifier_mechanical.py`](mini_ork/gates/citation_verifier_mechanical.py), commit `31f7808`) — same gate as Wave 3. Mechanically resolves each citation against repo root; coverage < 80% triggers CITATION_UNDERCOVERED.
 - ✅ **Honest confidence intervals on every claim** ([`mini_ork/gates/honest_ci_gate.py`](mini_ork/gates/honest_ci_gate.py), commit `91eba3d`) — per-finding CI from lens votes via t-dist with df=n-1 per [Dai 2025 *Semantic Triangulation*](https://arxiv.org/abs/2511.12288). wide_ratio > 30% triggers CI_TOO_WIDE.
