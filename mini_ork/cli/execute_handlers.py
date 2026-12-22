@@ -175,8 +175,11 @@ def _node_timeout_seconds(minutes: float | None,
     into the next dispatch (``_pinned_node_timeout`` explains why re-reading
     ``MO_NODE_TIMEOUT_S`` would ratchet).
     """
+    # Pinned for a bounded node too: when it runs first, its own bound is about to
+    # be published over the only place the operator's base is stored.
+    pinned = _pinned_node_timeout()
     declared = float(minutes or 0.0)
-    base = int(declared * 60) if declared > 0 else _pinned_node_timeout()
+    base = int(declared * 60) if declared > 0 else pinned
     return _cap_dispatch_timeout(base, remaining)
 
 

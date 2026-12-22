@@ -60,3 +60,10 @@ def test_a_later_declared_node_does_not_inherit_the_earlier_bound(monkeypatch):
     monkeypatch.setenv("MO_NODE_TIMEOUT_BASE", "5400")
     eh.publish_env({"MO_NODE_TIMEOUT_S": str(eh._node_timeout_seconds(12))})
     assert eh._node_timeout_seconds(0) == 5400
+
+
+def test_a_declared_bound_on_the_first_node_does_not_become_the_base(monkeypatch):
+    """The base must be pinned before the first bounded node publishes over it."""
+    monkeypatch.setenv("MO_NODE_TIMEOUT_S", "5400")
+    eh.publish_env({"MO_NODE_TIMEOUT_S": str(eh._node_timeout_seconds(12))})
+    assert eh._node_timeout_seconds(0) == 5400
