@@ -159,6 +159,7 @@ def _secure_install(tmp_path, monkeypatch, config: str | None) -> tuple[onboard.
     dest = home / "config" / "contextnest.yaml"
     monkeypatch.setenv("MINI_ORK_HOME", str(home))
     monkeypatch.setenv("CONTEXTNEST_INSTALL_DIR", str(tmp_path / "cn"))
+    monkeypatch.delenv("CN_TIER", raising=False)
     if config is not None:
         dest.parent.mkdir(parents=True)
         dest.write_text(config, encoding="utf-8")
@@ -177,6 +178,19 @@ def test_the_secure_flag_reports_a_kept_config_that_is_not_secure(tmp_path, monk
 def test_the_secure_flag_accepts_a_kept_secure_config(tmp_path, monkeypatch):
     result, dest = _secure_install(tmp_path, monkeypatch, 'tier: "secure"  # ours\n')
     assert result.status == "ok" and f"kept {dest}" in result.detail
+
+
+@pytest.mark.parametrize("tier, status", [("simple", "failed"), ("", "failed"), ("secure", "ok")])
+def test_the_secure_flag_reports_an_environment_that_overrides_it(
+        tmp_path, monkeypatch, tier, status):
+    home = tmp_path / ".mini-ork"
+    monkeypatch.setenv("MINI_ORK_HOME", str(home))
+    monkeypatch.setenv("CONTEXTNEST_INSTALL_DIR", str(tmp_path / "cn"))
+    monkeypatch.setenv("CN_TIER", tier)
+    plan = onboard.resolve_plan(["--with", "contextnest", "--secure", "--yes"], cwd=tmp_path)
+    result = onboard.install_contextnest(plan, _hooks())
+    assert result.status == status
+    assert ("CN_TIER" in result.detail) == (status == "failed")
 
 
 @pytest.mark.parametrize("example", [None, "tier:   simple\n"])

@@ -332,6 +332,9 @@ def install_contextnest(plan: Plan, hooks: Hooks) -> StepResult:
 
     try:
         config_note = _write_contextnest_config(plan)
+        tier = os.environ.get("CN_TIER", "secure")
+        if plan.secure and tier != "secure":
+            raise ValueError(f"CN_TIER={tier!r} in the environment overrides the config file; unset it")
     except (OSError, ValueError) as exc:
         return StepResult("contextnest", "failed", f"built in {target}, but {exc}")
     return StepResult("contextnest", "ok", f"built in {target}; start with `make cn-serve`{config_note}")
