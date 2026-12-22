@@ -95,15 +95,16 @@ checkout imports the source tree and proves nothing about the wheel.
 
 ```bash
 uv build
-uv publish --token pypi-…        # prompted; never passed on a shared shell's argv
+read -rs UV_PUBLISH_TOKEN && export UV_PUBLISH_TOKEN   # paste the token; it is not echoed
+uv publish                                             # reads the variable
+unset UV_PUBLISH_TOKEN
 ```
 
 `pyproject.toml` is not involved. Use a token scoped to the project (not an
 account-wide token) and revoke it after the release; `~/.pypirc` and any
 `PYPI_*`/`TWINE_*` variable are credential material — never commit, never log.
 
-Prefer the token prompt over `--token "$(cat …)"`: argv is visible in process
-listings and shell history.
+Do not use `--token`: argv is visible in process listings and shell history.
 
 ## Failure modes
 

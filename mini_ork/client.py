@@ -38,9 +38,9 @@ class MiniOrk:
         # names the two ways to point at a real checkout.
         self.root = Path(
             root or os.environ.get("MINI_ORK_ROOT") or Path(__file__).resolve().parents[1]
-        ).resolve()
-        self.home = Path(home).resolve() if home else None
-        self.db = Path(db).resolve() if db else None
+        ).expanduser().resolve()
+        self.home = Path(home).expanduser().resolve() if home else None
+        self.db = Path(db).expanduser().resolve() if db else None
 
     def _cli_command(self, *args: str) -> list[str]:
         """Launcher invocation prefix, pinned to the embedding interpreter.

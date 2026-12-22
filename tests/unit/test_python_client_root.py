@@ -64,3 +64,15 @@ def test_construction_alone_does_not_require_a_checkout(tmp_path, monkeypatch):
     monkeypatch.delenv("MINI_ORK_ROOT", raising=False)
 
     assert MiniOrk(root=tmp_path).root == tmp_path.resolve()
+
+
+def test_a_tilde_means_the_home_directory(tmp_path, monkeypatch):
+    # docs/PYTHON-SDK.md shows root="~/src/mini-ork"; no shell expands it here.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    launcher = _skeleton(tmp_path / "src" / "mini-ork")
+
+    client = MiniOrk(root="~/src/mini-ork", home="~/proj/.mini-ork", db="~/state.db")
+
+    assert client._cli_command("version") == [sys.executable, str(launcher), "version"]
+    assert client.home == (tmp_path / "proj" / ".mini-ork").resolve()
+    assert client.db == (tmp_path / "state.db").resolve()
