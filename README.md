@@ -259,17 +259,21 @@ or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### Verification the agents cannot talk their way past
 
-In the recipes built for code changes, `code-fix` and `framework-edit`, verdicts rest on
-execution evidence. `code-fix` runs a tamper guard,
-the test suite, a base replay (a test must fail on the old code) and a mutation-adequacy
-check. In `code-fix` and `framework-edit`, a separate model lane writes blind tests from
-the kickoff before the implementer starts, and the implementer cannot edit them. Other
-recipes use fixed checks suited to their output, such as completeness, sources or report
-shape. Those show that the artifact is complete, not that code works. `procedure` can edit
-code too, but its check only grades the agent's step report; its changes stay uncommitted
-for you to review and test. The publisher's gate
-chain refuses anything that did not pass, and a reviewer model may veto a result but can
-never create a pass.
+In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs a
+tamper guard, the test suite, a base replay (a test must fail on the old code) and a
+mutation-adequacy check. In `code-fix` and `framework-edit`, a separate model lane writes blind tests from
+the kickoff before the implementer starts, and the implementer cannot edit them.
+
+Each other recipe brings its own checks, and they differ in strength. Some run the changed
+code: `recursive-self-improve` runs mini-ork's own test suite on it, and
+`recursive-validate-impl` runs compile and scoped unit checks. Audit, research and writing
+recipes check things like completeness, sources or report shape, which show that the
+artifact is complete, not that it is right. `procedure` can edit code too, but its check
+only grades the agent's step report; its changes stay uncommitted for you to review and
+test. Read a recipe's `verifiers/` folder to see what its pass means.
+
+The publisher's gate chain refuses anything that did not pass, and a reviewer model may
+veto a result but can never create a pass.
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
 UNVERIFIED when it cannot prove either way. The oracle it was ported from was measured on
 an adversarial SWE-bench corpus: in its second version, 21 of 21 PROVEN verdicts were
@@ -339,10 +343,18 @@ and the [extension guide](docs/EXTENSION.md); a recipe can run another as a node
 
 ## Upgrade
 
-Re-run the installer, or from a checkout run `make install` — it is safe to re-run: it
-reuses `.venv`, updates the editable package, repairs the managed command, and verifies
-the OS tools. Then `mini-ork update` applies pending database migrations and reports
-config drift.
+If you used the installer, run it again: it fetches the latest `main` into the managed
+checkout and reinstalls.
+
+From your own checkout, fetch the new code first, because `make install` does not:
+
+~~~bash
+git pull --ff-only
+make install            # safe to re-run: reuses .venv and repairs the managed command
+~~~
+
+Then run `mini-ork update` in each project. It applies pending database migrations and
+reports config drift.
 
 ## Uninstall
 

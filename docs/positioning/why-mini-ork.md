@@ -42,12 +42,12 @@ dispatch), so this section is not "vs" — it's "what does mini-ork add."
 
 | Axis | Claude Code dynamic workflow | mini-ork |
 |---|---|---|
-| **Agent diversity** | All sub-agents are Anthropic-family (Sonnet/Opus). Coalition by construction. | `config/agents.yaml` maps lanes to GLM / Kimi / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
-| **State persistence** | Per-session. Ephemeral. The next session has no memory of the last one's findings. | `state.db` (SQLite) persists `task_runs`, `execution_traces`, `gradient_records`, `pattern_records`, `workflow_candidates`, `benchmark_results`, `version_registry`, `promotion_records` across sessions. |
-| **Trajectory measurement** | None. Each session is a black box. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, finding-discovery rate, gradient yield. |
+| **Agent diversity** | All sub-agents are Anthropic-family (Sonnet/Opus). Coalition by construction. | `config/agents.yaml` maps lanes to GLM / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
+| **State persistence** | Session transcripts and free-form memory notes. No structured record of runs, verdicts or lessons. | `state.db` (SQLite) persists `task_runs`, `execution_traces`, `gradient_records`, `pattern_records`, `workflow_candidates`, `benchmark_results`, `version_registry`, `promotion_records` across sessions. |
+| **Trajectory measurement** | Transcripts and usage telemetry. No comparison across runs of the same recipe. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, trace density, gradient yield. |
 | **Executable specification** | The model decides what counts as "good." | Recipes ship `verifiers/*.py` deterministic gates. `artifact_contract.yaml` declares `success_verifiers` + `outputs[]`. The verifier IS the executable spec. |
 | **Self-publishing** | Output stays in the session log. | Publisher node copies `synthesis.md` to canonical repo path + `git commit` under a `mini-ork@local` identity. The framework ships its own findings to durable storage. |
-| **Cross-cycle improvement** | Each session starts from zero. | Reflect → improve → eval → promote chain reads `execution_traces` history, extracts gradients via LLM, proposes `workflow_candidates`, benchmarks them, and promotes via `version_registry`. |
+| **Cross-cycle improvement** | Only what a person or the model writes into memory files. | Reflect → improve → eval → promote chain reads `execution_traces` history, extracts gradients via LLM, proposes `workflow_candidates`, benchmarks them, and promotes via `version_registry`. |
 | **Process model** | Single-process orchestration via tool-use protocol. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
 | **Reproducibility** | One run per prompt. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
 
@@ -67,7 +67,7 @@ lanes:
   decomposer: deepseek         # different family
   # recipe-specific lanes:
   glm_lens: glm                # Zhipu
-  kimi_lens: kimi              # Moonshot
+  kimi_lens: deepseek_flash    # DeepSeek; Moonshot's lane is paused
   codex_lens: codex            # OpenAI Codex
   opus_lens: opus              # Anthropic
   minimax_lens: minimax        # MiniMax
@@ -79,9 +79,8 @@ that avoids a same-family coalition. It does not prove that the lenses'
 errors are uncorrelated; that has to be measured.
 
 Providers are declared in `config/providers.yaml` and dispatched by
-`mini_ork/dispatch/`. A lane can be repointed when its provider is unavailable
-(`kimi_lens` currently runs on DeepSeek), so check `config/agents.yaml` for what each
-lens runs on today.
+`mini_ork/dispatch/`. A lane can be repointed when its provider is unavailable, as
+`kimi_lens` was, so check `config/agents.yaml` for what each lens runs on today.
 
 ### 2. Persistent learning substrate
 
@@ -118,7 +117,8 @@ e96b5cb audit(refactor-audit): publish synthesis from run-1780298691-99474
 cf33521 audit(refactor-audit): publish synthesis from run-1780239183-75632
 ```
 
-Three real auto-commits, real synthesis content at `docs/refactor/synthesis-latest.md`.
+Three real auto-commits, real synthesis content; the latest one is at
+`docs/refactor/synthesis-refactor-audit.md`.
 The framework ships its own findings.
 
 ### 5. Cross-DF metric trajectory
@@ -128,7 +128,8 @@ mini-ork metrics --recipe refactor-audit --format json | jq '.totals'
 # {"cycle_count": 12, "total_cost_usd": 17.10, "trace_count": 6, "gradient_count": N}
 ```
 
-Phase C scaffold. Cross-cycle delta auto-detect coming in v0.3.
+The default Markdown output also shows the change in cost and wall time between the
+first and the last run in the window.
 
 ## Self-evolution is class-restricted (don't oversell)
 

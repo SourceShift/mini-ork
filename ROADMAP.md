@@ -82,7 +82,7 @@ extraction prompt-tuning is D-048, deferred)
   expected promotion-gate behavior; the validated contract is the live
   improve → benchmark → eval → promote chain and its DB writes.
 
-### v0.3.0-rc1 — 2026-06-08 (current release candidate)
+### v0.3.0-rc1 — 2026-06-08 (release candidate)
 
 **Oracle Hardening, Wave 1 + Wave 2 partial.** Shipped as self-contained
 primitives in `mini_ork/` plus a positioning honesty patch. The central
