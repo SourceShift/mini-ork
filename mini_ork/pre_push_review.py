@@ -80,6 +80,7 @@ from typing import Any, Callable, Iterable
 # Re-import the peer port so review_forward_to_bug_reports can call into
 # it without shelling out to bash (parity tests verify the same DB state
 # is reached whether we use bash sourcing or in-process Python helpers).
+from mini_ork.stores.db_open import patient_busy_ms
 from mini_ork.context import run_context_scope, scoped_environ
 from mini_ork.observability import bug_report as _bug_report
 
@@ -235,7 +236,7 @@ def review_run(
         try:
             lcon = sqlite3.connect(db)
             try:
-                lcon.execute("PRAGMA busy_timeout=5000")
+                lcon.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
                 life.ensure_schema(lcon)
                 prior = life.prior_for(lcon, _diff_files(diff_text))
                 lcon.commit()
@@ -246,7 +247,7 @@ def review_run(
 
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         cur = con.execute(
             """INSERT INTO pre_push_reviews
                (reviewed_at, source_sha, target_branch, reviewer_mode,
@@ -285,7 +286,7 @@ def review_run(
     # Persist issues (mirrors bash INSERT at lines 445-454).
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         for d in issues:
             cur = con.execute(
                 """INSERT INTO pre_push_review_issues
@@ -372,7 +373,7 @@ def review_verdict_for(rid: int | None, *, db: str | None = None) -> str:
         db = _resolve_db()
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         row = con.execute(
             "SELECT verdict FROM pre_push_reviews WHERE id=?",
             (int(rid),),
@@ -409,7 +410,7 @@ def review_show(rid: int | None, *, db: str | None = None) -> str:
         db = _resolve_db()
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         row = con.execute(
             "SELECT verdict, files_changed, lines_added, lines_removed, "
             "       issues_open, issues_critical, rationale "
@@ -458,7 +459,7 @@ def review_list(n: int = 10, *, db: str | None = None) -> str:
         db = _resolve_db()
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         rows = con.execute(
             "SELECT printf('%-4d', id), "
             "       datetime(reviewed_at,'unixepoch','localtime'), "
@@ -506,7 +507,7 @@ def review_forward_to_bug_reports(
 
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         rows = con.execute(
             "SELECT id, lens, severity, COALESCE(file_path,''), title, "
             "       COALESCE(description,''), COALESCE(suggested_fix,'') "

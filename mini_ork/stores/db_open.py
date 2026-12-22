@@ -42,6 +42,20 @@ def _busy_ms() -> int:
     return int(raw)
 
 
+# A pre-push review spends minutes on model calls before it writes its result.
+# Other processes hold the shared state DB for 15 s and more, so the 5 s default
+# threw finished reviews away with "database is locked".
+_PATIENT_BUSY_MS = "60000"
+
+
+def patient_busy_ms() -> int:
+    """Lock wait for writes whose loss is expensive (60 s).
+
+    ``MO_SQLITE_BUSY_MS`` still wins when it is set.
+    """
+    return int(os.environ.get("MO_SQLITE_BUSY_MS") or _PATIENT_BUSY_MS)
+
+
 def mo_sqlite(db: str, *sql: str) -> list[tuple]:
     """Mirror bash ``mo_sqlite <db> <sql...>``.
 

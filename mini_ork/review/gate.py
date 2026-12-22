@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from mini_ork.stores.db_open import patient_busy_ms
 from mini_ork.context import scoped_environ
 from mini_ork.gates.review_policy import load_policy
 from mini_ork.pre_push_review import (
@@ -292,7 +293,7 @@ def _db_unavailable_reason(db: Path) -> str:
     try:
         con = sqlite3.connect(str(db))
         try:
-            con.execute("PRAGMA busy_timeout=5000")
+            con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
             row = con.execute(
                 "SELECT 1 FROM sqlite_master "
                 "WHERE type='table' AND name='pre_push_reviews'"
@@ -330,7 +331,7 @@ def _lens_runs(review_id: int, db: Path) -> list[tuple]:
     """The recorded lens outcomes for a review, in panel order."""
     con = sqlite3.connect(str(db))
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         if con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table'"
             " AND name='review_lens_runs'"
@@ -354,7 +355,7 @@ def _lens_table_exists(db: Path) -> bool:
     """
     con = sqlite3.connect(str(db))
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         return con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table'"
             " AND name='review_lens_runs'"
@@ -434,7 +435,7 @@ def _print_block_findings(review_id: int, db: Path) -> None:
     try:
         con = sqlite3.connect(str(db))
         try:
-            con.execute("PRAGMA busy_timeout=5000")
+            con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
             names = {
                 row[0] for row in con.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"

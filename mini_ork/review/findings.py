@@ -27,6 +27,8 @@ import sqlite3
 import sys
 import time
 
+from mini_ork.stores.db_open import patient_busy_ms
+
 STATUSES = ("open", "fixed", "dismissed", "pre_existing")
 
 _SEVERITY_CHECK = (
@@ -229,7 +231,7 @@ def resolve(db: str, fp: str, status: str, reason: str, by: str,
         now = int(time.time())
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         ensure_schema(con)
         if con.execute(
             "SELECT 1 FROM review_findings WHERE fingerprint=?", (fp,)
@@ -251,7 +253,7 @@ def list_findings(db: str, status: str = "open", file: str = "",
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         ensure_schema(con)
         sql = ("SELECT fingerprint, lens_kind, file_path, title, severity,"
                " status, first_review_id, last_review_id, last_issue_id,"

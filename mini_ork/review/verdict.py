@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from mini_ork.stores.db_open import patient_busy_ms
 from mini_ork.review.common import _resolve_db
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -62,7 +63,7 @@ def compute_verdict(rid: int, target_branch: str, *, db: str | None = None) -> t
         db = _resolve_db()
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         excl = _exclusion(con)
         cur = con.execute(
             "SELECT COUNT(*) FROM pre_push_review_issues "
@@ -131,7 +132,7 @@ def _apply_verdict(rid: int, target_branch: str, db: str) -> None:
     verdict, rationale = compute_verdict(rid, target_branch, db=db)
     con = sqlite3.connect(db)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute(f"PRAGMA busy_timeout={patient_busy_ms()}")
         excl = _exclusion(con)
         cur = con.execute(
             "SELECT COUNT(*) FROM pre_push_review_issues "
