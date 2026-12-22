@@ -139,9 +139,10 @@ every default.
 
 A Rust HTTP service that remembers what past sessions decided, failed at, verified, and
 shipped. The wizard seeds `.mini-ork/config/contextnest.yaml` in the **simple** tier
-(under `$MINI_ORK_HOME` instead, if you set it). For the secure tier, set `tier: secure`
-in that file (or `CN_TIER=secure`) and put `CN_TOKEN` in the secret store; a missing token
-is then an error, never a fallback to the simple tier.
+(under `$MINI_ORK_HOME` instead, if you set it). For the secure tier, run it with
+`--secure`, or set `tier: secure` in that file, and put `CN_TOKEN` in the secret store. A
+missing token is then an error, never a fallback to the simple tier, and `--secure` reports
+a failure when an existing config or `CN_TIER` would leave you outside the secure tier.
 
 ~~~bash
 mini-ork onboard --with contextnest     # clone + cargo build --release + seed config
@@ -320,10 +321,10 @@ quarantines the result ([docs/operator/rsi-cycle.md](docs/operator/rsi-cycle.md)
 recipes support that work: `rsi-technique-review` reads the literature and proposes
 techniques to build, and `goal-loop` runs waves of fixes toward a goal in whichever
 repository you point it at, including this one. A learned change must pass a non-regression
-gate on frozen probes against a blind-rerun control arm, and every promoted version keeps a rollback pointer. A
-hackability audit and a verifier audit also run on each candidate; by default they only
-record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
-promotion. The apply loop that rewrites prompts unattended ships **off by default** (see
+gate on frozen probes against a blind-rerun control arm, and every promoted version keeps a
+rollback pointer. When that gate would promote a candidate, a hackability audit and a
+verifier audit also run on it. By default they only record what they would have done;
+`MO_PROMOTION_GUARDS=enforce` lets them block the promotion. The apply loop that rewrites prompts unattended ships **off by default** (see
 the warning at the end of this section).
 
 `framework-edit` is the most-run recipe. `self-improve` runs rarely: on 2026-10-23 one
@@ -333,8 +334,13 @@ before it was merged; most earlier iterations failed or were rejected
 [docs/SAFETY.md](docs/SAFETY.md) and [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
 > [!WARNING]
-> mini-ork can change itself without human review in three ways, all **off by default**:
+> mini-ork can change itself without human review in four ways. None of them runs unless
+> you start it or switch it on:
 >
+> - An editing recipe such as `code-fix`, started by you or by `goal-loop` in a mini-ork
+>   checkout. When its checks and the reviewer model pass, the fix is committed to the
+>   branch checked out there. Run it with `--workspace worktree` to review the change
+>   before it is merged.
 > - The apply loop rewrites its own prompts and workflows and promotes the change. Unattended
 >   it needs both `MO_APPLY_ENABLED=1` and `MO_AUTO_APPLY=1`. Its blast radius, caps and
 >   rollbacks are in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
@@ -426,7 +432,7 @@ Your source checkouts and git history are never touched.
 | [docs/PYTHON-SDK.md](docs/PYTHON-SDK.md) | Embed mini-ork in your own app |
 | [docs/RESULTS.md](docs/RESULTS.md) | Methods and sample sizes behind the numbers |
 | [CHANGELOG.md](CHANGELOG.md) | What has shipped, release by release |
-| [ROADMAP.md](ROADMAP.md) | Early direction; its release plan stops at v0.4 |
+| [ROADMAP.md](ROADMAP.md) | Early direction; the dated plan ends at v0.4, followed by an undated v1.0 list |
 
 ## Podcast
 

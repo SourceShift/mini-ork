@@ -53,16 +53,19 @@ the three layers that decide whether agent work is actually *shippable*.
 
 ### 1. ✅ It verifies correctness — it doesn't just orchestrate
 
-The source of truth for a change is its **execution outcome**, captured in an isolated
-runtime (mini-ork's `Crucible`, over Prime Intellect's MIT-licensed `verifiers`):
+In `code-fix` and `framework-edit`, the source of truth for a change is its **execution
+outcome**. Other recipes bring their own checks, and those differ in strength: some run the
+changed code, others only check that an artifact is complete or sourced. The `code-fix`
+checks run in your checkout; the Docker sandbox belongs to `certify` and `Crucible`.
 
 - **Execution-anchored reward.** A change is scored on what it *did* — did the test run,
   did the assertion pass — not on a reviewer's approval. An LLM judge may only **veto** a
   passing result, never fabricate a passing one (`reward_from_status`,
   `mini_ork/learning/writeback.py`).
 - **A real failure ≠ a broken harness.** The runtime distinguishes a genuine assertion
-  failure (a real reproduction) from a broken test or a broken environment, so a correct
-  patch is never rejected because the *probe* had a typo.
+  failure (a real reproduction) from a broken test or a broken environment, so that a
+  correct patch is less likely to be rejected because the *probe* had a typo. It still
+  happens: see the measured false rejections in [RESULTS.md](RESULTS.md).
 - **Non-regression is certified.** Candidates that would break a previously-solved,
   held-out task are blocked before they ship (per-task no-regression gate,
   `mini_ork/cli/apply.py`).
@@ -84,9 +87,9 @@ You don't pay frontier prices for work a cheaper model can pass:
   an operator must approve, and a wall-clock deadline budget — so an autonomous run can't
   quietly burn your account.
 
-### 3. 🔁 It learns from what actually verified
+### 3. 🔁 It learns from its own runs
 
-Every run leaves a trail of *verified* outcomes, and the system feeds that signal back:
+Every run leaves a trail of recorded outcomes, and the system feeds that signal back:
 
 - **Contextual-bandit routing** adjusts which lane gets each unpinned role next time,
   from recorded advantage — no extra model calls (`mini_ork/lane_router.py`). First
@@ -94,19 +97,23 @@ Every run leaves a trail of *verified* outcomes, and the system feeds that signa
   5 instead of 8, because the run's own verdict it learns from disagreed with the hidden
   tests on 40% of runs. Lower cost at equal correctness is **not** shown yet; see
   [RESULTS.md §5](RESULTS.md).
-- **GRPO group-relative writeback** and **textual-gradient** prompt evolution improve the
-  planner / implementer / reviewer prompts across runs.
-- **Verified-outcome memory** persists *only what passed the gates*, so the learned
-  signal is clean rather than noise. A closed **learn → apply** loop materializes,
-  scores, and non-regression-gates each proposed improvement before it lands.
+- **GRPO group-relative writeback** records which lane beats its peers per task class, and
+  the router reads that on later runs. Learned routing still decides a small minority of
+  routes.
+- **Lessons** are distilled from past runs. By default one reaches a prompt only when
+  several separate runs support it and its text passed the guardrails; raw gradients stay
+  out. Whether lessons help is not shown yet: there is not enough held-out data.
+- The **learn → apply** loop scores a proposed prompt or workflow change on frozen probes
+  and gates it for regressions before it lands. It is off by default.
 
 ## Where it fits
 
 mini-ork isn't a prettier agent graph or a cheaper autonomous coder. Orchestration
 frameworks wire agents together; coding products write and ship; eval tools score after
 the fact. mini-ork is the open-source runtime where **correctness is the primitive**:
-every run yields a verified outcome, that outcome is recorded against the model and
-the prompt that produced it, and the next run can route and prompt from it.
+every run ends in a verdict, or says that it could not reach one. That outcome is recorded
+against the model and the prompt that produced it, and the next run can route and prompt
+from it.
 
 That combination — correctness-conditional, cost-optimizing, compounding, and
 open-source — is what the framework is built around.
