@@ -823,14 +823,17 @@ def _kill_group(proc) -> None:
         pass
 
 
-def _run_pytest(argv: list[str], timeout: int) -> tuple[int | None, bool, str]:
+def _run_pytest(argv: list[str], timeout: int,
+                env: dict | None = None) -> tuple[int | None, bool, str]:
     """``(rc, timed_out, output_text)`` for one pytest invocation.
+
+    ``env`` defaults to ``spec_env()``; the preflight passes its own.
 
     stdout goes to a FILE, never a PIPE: a grandchild that outlives the timeout
     cannot hold a pipe open and hang the reap the way ``communicate()`` would."""
     with tempfile.TemporaryFile() as out:
         try:
-            proc = subprocess.Popen(argv, cwd=spec_cwd(), env=spec_env(),
+            proc = subprocess.Popen(argv, cwd=spec_cwd(), env=env or spec_env(),
                                     stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
         except OSError as exc:
@@ -1321,7 +1324,7 @@ _UNCONDITIONAL_SELF_INFLICTED = frozenset({
 _HELPER_FAULT_TYPES = frozenset({
     "FileNotFoundError", "FileExistsError", "NotADirectoryError", "IsADirectoryError",
     "PermissionError", "KeyError", "IndexError", "AttributeError", "TypeError",
-    "ValueError"})
+    "ValueError", "ProgrammingError"})
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 # A module that raises on import (a module-level NameError) is a collection
 # error: the header names only the file, not a unit. The prefix is stripped so
@@ -1448,6 +1451,18 @@ def _spec_defines(spec_path: str | None, name: str) -> bool:
     return re.search(r"(?m)^\s*def\s+" + re.escape(name) + r"\s*\(", text) is not None
 
 
+def _calls_bare(spec_path: str, line: int, name: str) -> bool:
+    """True unless ``line`` calls ``name`` only as an attribute (``mod.name(``)."""
+    try:
+        with open(spec_path, encoding="utf-8", errors="replace") as fh:
+            source = fh.read().splitlines()[line - 1]
+    except (OSError, IndexError):
+        return False
+    if re.search(r"\bself\." + re.escape(name) + r"\s*\(", source):
+        return True
+    return re.search(r"\.\s*" + re.escape(name) + r"\s*\(", source) is None
+
+
 def _parse_error_reason(spec_path: str) -> str | None:
     """A self-inflicted reason for a spec file that does not parse, or None.
 
@@ -1542,7 +1557,8 @@ def _frame_function(spec_path: str, frame: dict, block: dict) -> str:
 def _self_inflicted_records(output: str, spec_dir_path: str) -> list[dict]:
     """Classified self-inflicted failures, each with the spec file it belongs to.
 
-    A record is ``{"unit", "file", "scope", "reason"}``. ``scope`` is
+    A record is ``{"unit", "file", "scope", "reason"}`` plus the raw ``exc``,
+    ``line``, ``arity`` and ``message`` it was built from. ``scope`` is
     ``"module"`` for a collection error — pytest named only the file, so the
     reason applies to every selected test in it — and ``"unit"`` otherwise.
     Recording the file lets the caller refuse to attach a reason to a
@@ -1578,9 +1594,14 @@ def _self_inflicted_records(output: str, spec_dir_path: str) -> list[dict]:
         spec_path, frame = innermost
         func = _frame_function(spec_path, frame, block)
         inflicted = exc_type in _UNCONDITIONAL_SELF_INFLICTED
+        own_arity = False
         if exc_type == "TypeError" and not inflicted:
             arity = _ARITY_RE.search(message)
-            inflicted = bool(arity and _spec_defines(spec_path, arity.group(1)))
+            # The message names only the function, so a method `sweep` in the spec
+            # file must not excuse a failing call to the real `supervisor.sweep`.
+            own_arity = bool(arity and _spec_defines(spec_path, arity.group(1))
+                             and _calls_bare(spec_path, frame["line"], arity.group(1)))
+            inflicted = own_arity
         if not inflicted:
             inflicted = exc_type in _HELPER_FAULT_TYPES and not func.startswith("test_")
         if not inflicted:
@@ -1592,6 +1613,11 @@ def _self_inflicted_records(output: str, spec_dir_path: str) -> list[dict]:
             "file": os.path.basename(spec_path),
             "scope": "module" if block.get("collecting") else "unit",
             "reason": reason,
+            # Read by spec-tests-preflight.py, which trusts fewer of these.
+            "exc": exc_type,
+            "line": frame["line"],
+            "arity": own_arity,
+            "message": message,
         })
     return records
 

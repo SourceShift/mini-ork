@@ -90,6 +90,29 @@ Rules:
   current behaviour, which is exactly what a blind test must not inherit. Do not
   write into the target tree at all; your files live under the run directory.
 
+## Check the tests before you finish
+
+A test that is broken in its own code costs a whole implementer run: no change
+can make it pass. These are the mistakes past suites shipped, so go through them
+for every file:
+
+- Run the file as described below. Nothing is implemented yet, so failures are
+  expected, but each one must say that the FEATURE is missing. A NameError, a
+  fixture error or a crash in your own helper is your bug: fix it.
+- Code behind a missing import has not run at all. Read it line by line: every
+  name imported, every helper called with the arguments it declares, every SQL
+  statement bound to as many values as it has placeholders.
+- A helper that creates a directory uses `mkdir(parents=True, exist_ok=True)`,
+  because a test may call it twice or before its parent exists.
+- Recompute each expected number from the fixture you wrote, not from the
+  kickoff's example.
+- Two assertions about the same path or value must be able to hold together,
+  with whatever changes it between them.
+- A script you generate as a string must compile: `compile(src, "child", "exec")`.
+
+If you are sent back with a list of defects, fix those tests in place, keep the
+rest of the suite, and end with the full manifest line again.
+
 End your reply with exactly one manifest line naming every file you wrote, or
 `none`:
 

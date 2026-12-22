@@ -304,6 +304,8 @@ machinery from durable state.
 
 | Variable | Purpose |
 |---|---|
+| `MO_SPEC_PREFLIGHT` | `1` (default) runs a `framework-edit` run's blind spec tests on the unchanged tree before the implementer starts, and sends their author back once when a test is broken in its own code. `0` skips the check. |
+| `MO_SPEC_PREFLIGHT_TIMEOUT_S` | Seconds each preflight pytest run may take (default `120`). A timeout is recorded and never blocks. |
 | `MO_REVISE_RESUME` | `1` (default) resumes the previous attempt on a revise round. `0` cold-starts every round. |
 
 The resume is fail-soft in one specific way that matters: it is only attempted

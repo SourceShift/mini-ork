@@ -102,12 +102,13 @@ def _no_meta_node_leakage():
 
 
 _check("no_meta_node_leakage", "derived workflow contains no meta-recipe node names", _no_meta_node_leakage)
-# 10 nodes + the two blind-spec-test nodes (spec_test_author, spec_test_verifier).
+# 10 nodes + the three blind-spec-test nodes (spec_test_author,
+# spec_test_preflight, spec_test_verifier).
 # The count is exact on purpose: a node added to workflow.yaml without this
 # check (and the lane map below) updated fails every framework-edit run's
 # success gate on the tree that ships, not just the run that added it.
-_check("exact_node_count", "workflow has exactly 12 nodes",
-       lambda: len(_workflow().get("nodes") or []) == 12)
+_check("exact_node_count", "workflow has exactly 13 nodes",
+       lambda: len(_workflow().get("nodes") or []) == 13)
 
 
 def _heterogeneity_floor():
@@ -137,6 +138,7 @@ def _lane_bindings_verbatim():
         # the whole point of the blind suite, so the lane binding is asserted
         # here, not merely present.
         "spec_test_author": "glm_lens",
+        "spec_test_preflight": "verifier",
         "implementer": "codex_lens",
         "static_check_verifier": "verifier",
         "test_verifier": "verifier",

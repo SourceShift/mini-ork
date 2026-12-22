@@ -40,8 +40,9 @@ def test_real_framework_edit_workflow_has_no_cycle() -> None:
     dag = load_dag(str(REPO / "recipes" / "framework-edit" / "workflow.yaml"))
     assert "reviewer" not in dag.parents["implementer"]
     # spec_test_author is a real dependency: the blind spec tests are authored
-    # (from the kickoff alone) before the implementer starts, so they are an
+    # (from the kickoff alone) and checked before the implementer starts, an
     # acceptance bar, not a retry/ephemeral edge. Verifiers and rollback still
     # must not be parents.
     assert set(dag.parents["implementer"]) == {
-        "code_impact_lens", "prior_art_lens", "spec_test_author"}
+        "code_impact_lens", "prior_art_lens", "spec_test_preflight"}
+    assert set(dag.parents["spec_test_preflight"]) == {"spec_test_author"}

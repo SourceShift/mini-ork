@@ -190,7 +190,8 @@ def _run(tmp_path, monkeypatch, *, workflow, reviewer_verdicts,
     if recovery_from:
         monkeypatch.setenv("MINI_ORK_RECOVERY_FROM", recovery_from)
 
-    state = {"implementer": 0, "reviewer": 0, "rollback": 0, "impl_prompts": []}
+    state = {"implementer": 0, "reviewer": 0, "rollback": 0, "impl_prompts": [],
+             "other_prompts": []}
 
     def fake_dispatch(task_class, lane, prompt):
         if "Implement:" in prompt:
@@ -205,6 +206,7 @@ def _run(tmp_path, monkeypatch, *, workflow, reviewer_verdicts,
                 return 0, json.dumps({"verdict": "pass", "notes": []})
             return 0, json.dumps(
                 {"verdict": "needs_revision", "notes": ["the fix is incomplete"]})
+        state["other_prompts"].append(prompt)
         return 0, "done"
 
     real_rollback = exh.NODE_HANDLER_REGISTRY["rollback"]
@@ -234,6 +236,42 @@ def test_recovers_reviewer_fails_then_passes(tmp_path, monkeypatch):
     assert "the fix is incomplete" in feedback   # reviewer note text
     assert "Revision round 1" in state["impl_prompts"][1]
     assert "Revision round" not in state["impl_prompts"][0]
+
+
+# ── a round upstream of the implementer stays there ──────────────────────────
+
+def test_an_upstream_round_reaches_its_target_and_not_the_implementer(
+        tmp_path, monkeypatch):
+    """`typecheck` stands in for the spec-test preflight: it runs before the
+    implementer and sends the spec-test author back once."""
+    workflow = _base_workflow()
+    workflow["nodes"].insert(1, {"name": "author", "type": "researcher",
+                                 "model_lane": "lens", "dispatch_mode": "serial"})
+    workflow["edges"] = [
+        {"from": "planner", "to": "author", "edge_type": "depends_on"},
+        {"from": "author", "to": "typecheck", "edge_type": "depends_on"},
+        {"from": "typecheck", "to": "implementer", "edge_type": "depends_on"},
+        {"from": "typecheck", "to": "author", "edge_type": "retries", "max_rounds": 1},
+        {"from": "implementer", "to": "test", "edge_type": "verifies"},
+        {"from": "test", "to": "reviewer", "edge_type": "depends_on"},
+        {"from": "test", "to": "implementer", "edge_type": "retries", "max_rounds": 2},
+        {"from": "reviewer", "to": "rollback", "edge_type": "escalates_to"},
+    ]
+    rc, state, run_dir = _run(
+        tmp_path, monkeypatch, workflow=workflow, reviewer_verdicts=["pass"],
+        typecheck="fail_first", test="fail_first")
+
+    assert rc == 0
+    first, second = state["other_prompts"]
+    assert "Revision round" not in first
+    assert "typecheck: synthetic round-0 failure" in second
+    # The implementer's first attempt is a first attempt, with its plan ...
+    assert "Revision round" not in state["impl_prompts"][0]
+    assert "Plan:" in state["impl_prompts"][0]
+    # ... and its own round 1 carries its own findings only.
+    assert "test: synthetic round-0 failure" in state["impl_prompts"][1]
+    assert "typecheck: synthetic" not in state["impl_prompts"][1]
+    assert (run_dir / "revise" / "author" / "round-1.md").exists()
 
 
 # ── DoD 2: exhausts ───────────────────────────────────────────────────────────
@@ -408,11 +446,14 @@ def test_real_recipes_compile_and_expose_retry_edges():
                       "reviewer"}),
         ("framework-edit", {"static_check_verifier", "test_verifier",
                             "kickoff_contract_verifier", "spec_test_verifier",
-                            "reviewer"}),
+                            "spec_test_preflight", "reviewer"}),
     ):
         cw = compile_workflow(str(REPO / "recipes" / recipe / "workflow.yaml"))
         assert set(cw.retry_edges) == sources
         for source, (target, max_rounds) in cw.retry_edges.items():
+            if source == "spec_test_preflight":
+                assert (target, max_rounds) == ("spec_test_author", 1)
+                continue
             assert target == "implementer"
             assert max_rounds == 2
 

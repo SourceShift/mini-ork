@@ -49,6 +49,8 @@ def attempt_no(run_dir: str) -> int:
         with open(os.path.join(run_dir, "revise", "current.json"),
                   encoding="utf-8") as handle:
             data = json.load(handle)
+        if data.get("private"):
+            return 1  # an upstream node's own round, not a review round
         return int(data.get("round")) + 1
     except (OSError, TypeError, ValueError, AttributeError):
         return 1

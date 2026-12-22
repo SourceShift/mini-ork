@@ -36,6 +36,16 @@ nodes:
     prompt_ref: prompts/spec-test-author.md
     dispatch_mode: serial
 
+  # Runs the author's tests on the UNCHANGED tree and sends the author back once
+  # when a test is broken in its own code, before an implementer run is spent
+  # on a suite nothing can pass. It never judges the change (always vacuous).
+  - name: spec_test_preflight
+    type: verifier
+    model_lane: verifier
+    prompt_ref: null
+    verifier_ref: verifiers/spec-tests-preflight.py
+    dispatch_mode: serial
+
   - name: implementer
     type: implementer
     model_lane: codex_lens
@@ -100,7 +110,9 @@ edges:
   # The author finishes before the implementer starts (depends_on, not a context
   # handoff): the spec tests are the implementer's acceptance bar, not its input.
   - { from: planner,               to: spec_test_author,      edge_type: depends_on }
-  - { from: spec_test_author,      to: implementer,           edge_type: depends_on }
+  - { from: spec_test_author,      to: spec_test_preflight,   edge_type: depends_on }
+  - { from: spec_test_preflight,   to: implementer,           edge_type: depends_on }
+  - { from: spec_test_preflight,   to: spec_test_author,      edge_type: retries, max_rounds: 1 }
   - { from: implementer,           to: static_check_verifier, edge_type: depends_on }
   - { from: implementer,           to: test_verifier,         edge_type: depends_on }
   - { from: implementer,           to: kickoff_contract_verifier, edge_type: depends_on }

@@ -2221,8 +2221,18 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
                             rr_base[target] + round_no,
                             cost_usd=_revise_run_cost())
                     reset_ids = _control_descendants(target)
+                    # A target upstream of an implementer (the spec-test author)
+                    # keeps its round to itself: the same files under a shared
+                    # path would make the implementer's FIRST prompt a revision
+                    # round with someone else's findings and no plan.
+                    _private = (
+                        fields_by_id[target][1] != "implementer"
+                        and any(fields_by_id[n][1] == "implementer"
+                                for n in reset_ids if n in fields_by_id))
+                    _scope = target if _private else ""
                     feedback_path = _write_revise_feedback(
-                        live_run_dir, round_no, _target_max, failed_sources)
+                        live_run_dir, round_no, _target_max, failed_sources,
+                        scope=_scope)
                     # C4 of p1-1-condition-edges: a condition-fired round
                     # with empty feedback is forbidden (issue-#13 bug class).
                     # An implementer re-running with no findings will guess
@@ -2235,9 +2245,10 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
                     _archive_revise_round(
                         live_run_dir, round_no,
                         [fields_by_id[node_id] for node_id in reset_ids
-                         if node_id in fields_by_id])
+                         if node_id in fields_by_id], scope=_scope)
                     _write_revise_current(
-                        live_run_dir, round_no, _target_max, feedback_path)
+                        live_run_dir, round_no, _target_max, feedback_path,
+                        target=target, private=_private)
                     for node_id in reset_ids:
                         if node_id not in fields_by_id:
                             continue
@@ -6254,9 +6265,9 @@ def _revise_failure_section(run_dir: str, field, finish_reason: str) -> str:
 
 
 def _write_revise_feedback(run_dir: str, round_no: int, max_rounds: int,
-                           sources) -> str:
-    """Write ``<run_dir>/revise/round-<n>.md`` and return its path."""
-    revise_dir = os.path.join(run_dir, "revise")
+                           sources, scope: str = "") -> str:
+    """Write ``<run_dir>/revise/[<scope>/]round-<n>.md`` and return its path."""
+    revise_dir = os.path.join(run_dir, "revise", scope)
     os.makedirs(revise_dir, exist_ok=True)
     header = (
         f"Round {round_no} of {max_rounds}: the previous attempt was checked and these "
@@ -6278,12 +6289,16 @@ def _write_revise_feedback(run_dir: str, round_no: int, max_rounds: int,
 
 
 def _write_revise_current(run_dir: str, round_no: int, max_rounds: int,
-                          feedback_path: str) -> None:
+                          feedback_path: str, target: str = "",
+                          private: bool = False) -> None:
+    """Name the round in flight. ``private`` hides it from every node but
+    ``target`` (``execute_handlers._read_revise_feedback``)."""
     revise_dir = os.path.join(run_dir, "revise")
     os.makedirs(revise_dir, exist_ok=True)
     with open(os.path.join(revise_dir, "current.json"), "w", encoding="utf-8") as fh:
         json.dump({"round": round_no, "max_rounds": max_rounds,
-                   "feedback": feedback_path}, fh)
+                   "feedback": feedback_path, "target": target,
+                   "private": private}, fh)
 
 
 def _node_revise_artifacts(run_dir: str, field) -> list[str]:
@@ -6306,14 +6321,22 @@ def _node_revise_artifacts(run_dir: str, field) -> list[str]:
     return []
 
 
-def _archive_revise_round(run_dir: str, round_no: int, reset_fields) -> None:
-    """Move the prior round's outputs out of the run root into ``revise/round-<n>/``.
+def _archive_revise_round(run_dir: str, round_no: int, reset_fields,
+                          scope: str = "") -> None:
+    """Move the prior round's outputs out of the run root into
+    ``revise/[<scope>/]round-<n>/``.
 
     History is kept so the next round's reviewer never reads stale files; the
     reset nodes re-run and write fresh evidence.
     """
-    dest = os.path.join(run_dir, "revise", f"round-{round_no}")
+    dest = os.path.join(run_dir, "revise", scope, f"round-{round_no}")
     os.makedirs(dest, exist_ok=True)
+    if scope:
+        # The target's captured reply. A stale copy beside the next one would
+        # still be read as its manifest (`Spec tests written:`).
+        for name in (f"context-{scope}.json", f"context-{scope}.json.stdout.md"):
+            if os.path.isfile(os.path.join(run_dir, name)):
+                shutil.move(os.path.join(run_dir, name), os.path.join(dest, name))
     for field in reset_fields:
         for source in _node_revise_artifacts(run_dir, field):
             if os.path.isfile(source):

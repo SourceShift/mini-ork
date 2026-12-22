@@ -671,7 +671,14 @@ def test_workflow_compiles_with_the_blind_spec_test_nodes() -> None:
     order = compiled.topological_order
     assert order.index("spec_test_author") < order.index("implementer")
     assert "planner" in compiled.control_parents["spec_test_author"]
-    assert "spec_test_author" in compiled.control_parents["implementer"]
+    # author -> preflight -> implementer: the preflight sits on the only path, so
+    # the implementer still cannot start before the author has finished.
+    assert "spec_test_author" in compiled.control_parents["spec_test_preflight"]
+    assert "spec_test_preflight" in compiled.control_parents["implementer"]
+    assert compiled.nodes["spec_test_preflight"].verifier_ref == (
+        "verifiers/spec-tests-preflight.py")
+    preflight_retry = compiled.retry_edges["spec_test_preflight"]
+    assert (preflight_retry.target, preflight_retry.max_rounds) == ("spec_test_author", 1)
 
     verifier = compiled.nodes["spec_test_verifier"]
     assert verifier.type == "verifier"

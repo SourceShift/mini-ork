@@ -1141,7 +1141,7 @@ def dispatch_node(fields, *, root, run_dir, plan_path, task_class, db, run_id,
     # transcript cannot be resolved, it is a no-op and the node runs normally.
     # A resume the lane cannot honour would fail the node, so "" is the safe
     # answer and is the default.
-    _trigger = _resume_trigger(run_dir_eff or run_dir)
+    _trigger = _resume_trigger(run_dir_eff or run_dir, node_id)
     if _trigger:
         try:
             if _trigger == "recovery":
@@ -1845,6 +1845,12 @@ def _handle_researcher(ctx: NodeDispatch):
     prompt = (f"{ctx.prepend()}Task: {ctx.node_desc}{ctx.learned}\n\nPlan context:\n"
               f"{ctx.plan_content}{ctx.artifact_context}{ctx.scope_guard()}\n\n"
               f"Write your output to: {out_file}")
+    revise = _read_revise_feedback(ctx.run_dir_eff or ctx.run_dir, ctx.node_id)
+    if revise and revise["target"] == ctx.node_id:
+        from mini_ork.context_assembler import cap_block
+        prompt += (f"\n\n## Revision round {revise['round']} of {revise['max_rounds']}\n"
+                   + cap_block(revise["feedback_text"],
+                               label=f"revise/round-{revise['round']}.md"))
     marker = os.path.join(ctx.run_dir, f".dispatch-marker-{ctx.node_id}")
     open(marker, "w").write("")
     rc, result = ctx.dispatch(prompt)
@@ -1891,7 +1897,7 @@ _IMPLEMENTER_COMPLETION_ARTIFACTS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _resume_trigger(run_dir: str) -> str:
+def _resume_trigger(run_dir: str, node_id: str = "") -> str:
     """Which resume path this dispatch takes: ``"recovery"``, ``"revise"``, ``""``.
 
     Recovery wins because it has durable state behind it. A revise round — the
@@ -1909,16 +1915,18 @@ def _resume_trigger(run_dir: str) -> str:
         return "recovery"
     if context_env("MO_REVISE_RESUME", "1") != "1":
         return ""
-    return "revise" if _read_revise_feedback(run_dir) is not None else ""
+    return "revise" if _read_revise_feedback(run_dir, node_id) is not None else ""
 
 
-def _read_revise_feedback(run_dir: str) -> dict | None:
+def _read_revise_feedback(run_dir: str, node_id: str = "") -> dict | None:
     """Read the revise-round state the runtime wrote, if any.
 
     ``<run_dir>/revise/current.json`` is the process-crossing channel: the
     dispatch loop writes it (execute.py's pool children can't see publish_env),
     and the implementer appends the referenced feedback file to its prompt.
-    Returns ``None`` when the file is absent — the no-revise fast path.
+    Returns ``None`` when the file is absent — the no-revise fast path — and
+    when the round is ``private`` to a node other than ``node_id``: the spec-test
+    author's round must not turn the implementer's first attempt into a revision.
     """
     if not run_dir:
         return None
@@ -1932,6 +1940,8 @@ def _read_revise_feedback(run_dir: str) -> dict | None:
         return None
     if not isinstance(data, dict):
         return None
+    if data.get("private") and data.get("target") != node_id:
+        return None
     round_no = data.get("round")
     max_rounds = data.get("max_rounds", 2)
     feedback_path = data.get("feedback") or ""
@@ -1942,7 +1952,8 @@ def _read_revise_feedback(run_dir: str) -> dict | None:
                 feedback_text = fh.read()
         except OSError:
             feedback_text = ""
-    return {"round": round_no, "max_rounds": max_rounds, "feedback_text": feedback_text}
+    return {"round": round_no, "max_rounds": max_rounds, "feedback_text": feedback_text,
+            "target": data.get("target") or ""}
 
 
 def _review_round_arm(run_id: str) -> str:
@@ -2090,7 +2101,7 @@ def _handle_implementer(ctx: NodeDispatch):
     # background: the agent gets the findings and the working tree it must fix on
     # top of. MO_REVISE_FULL_CONTEXT=1 restores the old full-context prompt.
     from mini_ork.context_assembler import cap_block
-    revise = _read_revise_feedback(ctx.run_dir_eff or ctx.run_dir)
+    revise = _read_revise_feedback(ctx.run_dir_eff or ctx.run_dir, ctx.node_id)
     if revise and context_env("MO_REVISE_FULL_CONTEXT", "0") != "1":
         feedback = cap_block(
             revise["feedback_text"],
