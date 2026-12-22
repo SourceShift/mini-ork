@@ -139,12 +139,16 @@ def _spawn_group(term_immune: bool = False, marker: Path | None = None) -> tuple
     assert os.getpgid(leader.pid) == leader.pid
     if marker is None:
         return leader, None
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and not marker.is_file():
+    # The shell creates the file before it writes the pid, so wait for the
+    # finished line, not for the file.
+    deadline = time.monotonic() + 15.0
+    text = ""
+    while time.monotonic() < deadline and not text.endswith("\n"):
         assert leader.poll() is None
         time.sleep(0.02)
-    child_pid = int(marker.read_text(encoding="utf-8").strip())
-    return leader, child_pid
+        if marker.is_file():
+            text = marker.read_text(encoding="utf-8")
+    return leader, int(text.strip())
 
 
 def _notes(home: Path, run_id: str) -> str:
