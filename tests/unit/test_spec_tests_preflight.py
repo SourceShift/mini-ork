@@ -183,6 +183,54 @@ def test_it():
 }
 
 
+OTHER_PLATFORM = {
+    "a module this platform lacks": '''\
+import sys
+
+import {module}
+from pkg import old
+
+
+def test_it():
+    """Kickoff: 'x'."""
+    assert {module}.anything and old.sweep(1) == 1
+'''.format(module="winreg" if sys.platform != "win32" else "fcntl"),
+    "an attribute behind a platform check": '''\
+import os
+import sys
+
+from pkg import old
+
+
+def test_it():
+    """Kickoff: 'x'."""
+    if sys.platform == "plan9":
+        os.only_on_plan9()
+    assert old.sweep(1) == 1
+''',
+}
+
+
+@pytest.mark.parametrize("case", OTHER_PLATFORM)
+def test_what_another_platform_has_is_no_fault(tmp_path, case):
+    rc, envelope, _target_dir = _run(tmp_path, OTHER_PLATFORM[case])
+    assert (rc, envelope["defects"]) == (0, [])
+    assert "could not run" not in envelope["note"]
+
+
+def test_a_suite_that_was_cut_off_is_reported_as_not_checked(tmp_path):
+    rc, envelope, _target_dir = _run(tmp_path, '''\
+import time
+
+
+def test_it():
+    """Kickoff: 'x'."""
+    time.sleep(60)
+''', MO_SPEC_PREFLIGHT_TIMEOUT_S="3")
+    assert (rc, envelope["defects"]) == (0, [])
+    assert "test_spec_x.py" in envelope["note"] and "3 s" in envelope["note"]
+
+
 @pytest.mark.parametrize("case", WAITING_FOR_THE_FEATURE)
 def test_a_failure_that_waits_for_the_feature_is_left_alone(tmp_path, case):
     rc, envelope, _target_dir = _run(tmp_path, WAITING_FOR_THE_FEATURE[case])
@@ -248,11 +296,13 @@ def judged(tmp_path, monkeypatch, capsys):
     from mini_ork.dispatch import providers
     from mini_ork.dispatch.models import DispatchResult
 
-    def run(replies: dict, *, lanes: str = "one,two", spent: bool = False):
+    def run(replies: dict, *, lanes: str = "one,two", spent: bool = False,
+            files: dict | None = None, **env: str):
         target = _target(tmp_path)
         run_dir = tmp_path / "run"
         (run_dir / "spec-tests").mkdir(parents=True)
-        (run_dir / "spec-tests" / "test_spec_x.py").write_text(IMPOSSIBLE)
+        for name, source in (files or {"test_spec_x.py": IMPOSSIBLE}).items():
+            (run_dir / "spec-tests" / name).write_text(source)
         (tmp_path / "kickoff.md").write_text("# The kickoff text\n")
         (run_dir / "run_profile.json").write_text(
             json.dumps({"kickoff_path": str(tmp_path / "kickoff.md")}))
@@ -264,6 +314,8 @@ def judged(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("MINI_ORK_RUN_DIR", str(run_dir))
         monkeypatch.setenv("MO_TARGET_CWD", str(target))
         monkeypatch.setenv("MO_SPEC_JUDGES", lanes)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
         asked = []
 
         def dispatch(request):
@@ -312,13 +364,31 @@ def test_without_agreement_on_a_test_the_run_goes_on(judged, replies):
     assert envelope["judges"]["doubted"] == {}
 
 
+TWO_FILES = {"test_spec_x.py": IMPOSSIBLE, "test_spec_y.py": IMPOSSIBLE}
+
+
+def test_only_the_file_the_judges_mean_goes_back(judged):
+    rc, envelope, _asked = judged({
+        "one": _says("test_spec_y.py::test_union"),
+        "two": _says("spec-tests/test_spec_y.py::test_union")}, files=TWO_FILES)
+    assert rc == 1
+    assert list(envelope["judges"]["doubted"]) == ["test_spec_y.py::test_union"]
+
+
+def test_a_name_that_fits_two_tests_names_neither(judged):
+    rc, envelope, _asked = judged({
+        "one": _says("test_union"), "two": _says("test_spec_y.py::test_union")}, files=TWO_FILES)
+    assert (rc, envelope["judges"]["doubted"]) == (0, {})
+
+
 def test_a_judge_that_did_not_answer_is_named(judged):
     _rc, envelope, _asked = judged({"one": _says("test_union"), "two": ""})
     assert "two: no answer: timeout" in envelope["checks"][-1]["actual"]
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"spent": True}, {"lanes": "one"}, {"lanes": "one, one"}, {"lanes": ""}])
+    {"spent": True}, {"lanes": "one"}, {"lanes": "one, one"}, {"lanes": ""},
+    {"lanes": "opus,sonnet"}, {"MO_REMOTE_NODE": "1"}])
 def test_no_model_is_paid_when_its_answer_could_not_be_used(judged, kwargs):
     rc, _envelope, asked = judged({}, **kwargs)
     assert (rc, asked) == (0, [])

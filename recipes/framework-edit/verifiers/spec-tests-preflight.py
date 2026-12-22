@@ -29,8 +29,8 @@ its working directory must not leave files that are later read as the
 implementer's change.
 
 Some tests run fine and still cannot be passed: two assertions contradict each
-other, or a fixture computes the wrong value. ``MO_SPEC_JUDGES`` names two or
-more lanes that read the kickoff and the tests and list such tests. Only a test
+other, or a fixture computes the wrong value. ``MO_SPEC_JUDGES`` names lanes from
+two or more model families that read the kickoff and the tests and list such tests. Only a test
 that two of them name goes back, because one judge alone names a test in many
 good suites (docs/research/2026-12-22-coding-agent-verification-literature.md).
 
@@ -66,6 +66,9 @@ JUDGE_TIMEOUT_S = 600
 JUDGE_MAX_CHARS = 200_000
 _MISSING_RE = re.compile(
     r"\b(?:ModuleNotFoundError|ImportError)\b|module '[^']+' has no attribute")
+_GUARD_RE = re.compile(
+    r"\bsys\.(?:platform|version_info)\b|\bos\.name\b|\bplatform\.\w+\(|\bhasattr\("
+    r"|\bskipif\b|\bexcept\b[^:\n]*\b(?:AttributeError|ImportError|ModuleNotFoundError)\b")
 _CERTAIN_TYPES = frozenset({
     "NameError", "UnboundLocalError", "SyntaxError", "IndentationError"})
 _MKDIR_TYPES = frozenset({"FileNotFoundError", "FileExistsError"})
@@ -148,7 +151,7 @@ Report a test only when you can show that NO implementation that follows the spe
 Do not report: a feature that does not exist yet, style, weak or missing tests, or anything you are not sure of. You cannot see the repository. When a test relies on repository code you cannot see, assume the test is right about it.
 
 Reply with one JSON object and nothing else:
-{"defects": [{"test": "<test function name>", "kind": "contradiction|against_spec|broken_fixture|unstated_detail", "quote": "<the exact line of the test>", "why": "<one or two sentences>"}]}
+{"defects": [{"test": "<file name>::<test function name>", "kind": "contradiction|against_spec|broken_fixture|unstated_detail", "quote": "<the exact line of the test>", "why": "<one or two sentences>"}]}
 An empty list is the normal answer.
 
 ===== SPECIFICATION =====
@@ -217,11 +220,22 @@ def _top_level_packages(tree: str) -> list[str]:
     return names
 
 
+def _lacks(module: str, attr: str) -> bool:
+    """Whether standard-library ``module`` certainly has no ``attr`` here."""
+    try:
+        # A submodule is an attribute only once something imports it.
+        return not (hasattr(importlib.import_module(module), attr)
+                    or importlib.util.find_spec(module).submodule_search_locations is not None)
+    except Exception:  # noqa: BLE001 — winreg and others exist on some platforms only
+        return False
+
+
 def static_faults(spec_dir: str, name: str) -> list[str]:
     """Undefined names, and attributes missing from a standard-library module."""
     path = os.path.join(spec_dir, name)
     try:
-        tree = ast.parse(Path(path).read_text(encoding="utf-8"), filename=path)
+        source = Path(path).read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=path)
     except (OSError, SyntaxError, ValueError):
         return []  # an unparsable file is already reported as such
     found = []
@@ -239,11 +253,10 @@ def static_faults(spec_dir: str, name: str) -> list[str]:
                 and isinstance(node.value, ast.Name)):
             continue
         module = modules.get(node.value.id)
-        # `sys` gains attributes at runtime (`last_value`), and a submodule is an
-        # attribute only once something imports it.
+        # `sys` gains attributes at runtime (`last_value`), and a file that tests
+        # for the platform may use a name that only another platform has.
         if (module is None or node.value.id in rebound or node.attr.startswith("last_")
-                or hasattr(importlib.import_module(module), node.attr)
-                or importlib.util.find_spec(module).submodule_search_locations is not None):
+                or _GUARD_RE.search(source) or not _lacks(module, node.attr)):
             continue
         found.append(f"{name}:{node.lineno}: module '{module}' has no attribute "
                      f"'{node.attr}'")
@@ -301,6 +314,7 @@ def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
         result["defects"].append(f"{name}: {reason or 'the file does not parse'}")
 
     timeout = _timeout()
+    stopped: list[str] = []
     with tempfile.TemporaryDirectory(prefix="spec-preflight-") as tmp:
         tree = os.path.join(tmp, "tree")
         plugins = os.path.join(tmp, "plugins")
@@ -333,7 +347,8 @@ def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
                 argv[argv.index(spec_dir)] = path
                 _rc, timed_out, output = st._run_pytest(argv, timeout, env=env)
                 log.write(f"===== {name} on the unchanged tree =====\n{output}\n")
-                faults = certain_faults(st, output, spec_dir, name)
+                # Output that was cut off is no evidence against a test.
+                faults = [] if timed_out else certain_faults(st, output, spec_dir, name)
                 passed = {item for kind, item in st.summary_entries(output)
                           if kind == "PASSED"}
                 result["already_green"] += sorted(
@@ -341,11 +356,13 @@ def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
                     if n.startswith(name + "::") and n in passed)
                 faults += static_faults(spec_dir, name)
                 if not faults and not timed_out and _MISSING_RE.search(output):
-                    _rc, _late, output = st._run_pytest(
+                    _rc, timed_out, output = st._run_pytest(
                         [*argv, "-p", "mo_preflight_stubs"], timeout, env=stub_env)
                     log.write(f"===== {name} with missing modules stubbed =====\n"
                               f"{output}\n")
-                    faults = certain_faults(st, output, spec_dir, name)
+                    faults = [] if timed_out else certain_faults(st, output, spec_dir, name)
+                if timed_out:
+                    stopped.append(name)
                 result["defects"] += faults
         finally:
             if previous is None:
@@ -353,14 +370,17 @@ def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
             else:
                 os.environ["MO_TARGET_CWD"] = previous
     result["defects"] = list(dict.fromkeys(result["defects"]))
+    if stopped:
+        result["note"] = f"stopped after {timeout} s, so not fully checked: {', '.join(stopped)}"
     return result
 
 
 def ask_judge(lane: str, prompt: str) -> dict:
-    """One lane's ``{test name: why}``, or a note saying why it gave no answer."""
+    """One lane's ``{test as it named it: why}``, or a note saying why it gave none."""
     from mini_ork.dispatch.models import DispatchRequest
     from mini_ork.dispatch.providers import dispatch_model, provider_for_model
     from mini_ork.dispatch.telemetry import persist_call
+    from mini_ork.verify.panel_heterogeneity import default_db_path
 
     answer: dict = {"lane": lane, "named": {}, "note": ""}
     try:
@@ -373,10 +393,8 @@ def ask_judge(lane: str, prompt: str) -> dict:
     except Exception as exc:  # noqa: BLE001 — a missing answer is no agreement
         answer["note"] = f"{type(exc).__name__}: {exc}"[:300]
         return answer
-    db = os.environ.get("MINI_ORK_DB") or os.path.join(
-        os.environ.get("MINI_ORK_HOME", ""), "state.db")
     try:
-        persist_call(db, reply, provider=provider_for_model(reply.model),
+        persist_call(default_db_path(), reply, provider=provider_for_model(reply.model),
                      feature_name=f"{NAME}-judge", actor=lane,
                      run_id=os.environ.get("MINI_ORK_RUN_ID") or None)
     except Exception as exc:  # noqa: BLE001 — the ledger must not end a run
@@ -388,7 +406,7 @@ def ask_judge(lane: str, prompt: str) -> dict:
         text = reply.text[reply.text.index("{"):reply.text.rindex("}") + 1]
         named: dict[str, str] = {}
         for item in json.loads(text)["defects"]:
-            test = str(item["test"]).split("[")[0].split("::")[-1].strip(" `()")
+            test = str(item["test"]).split("[")[0].split("/")[-1].strip(" `()")
             named.setdefault(test, " ".join(str(item["why"]).split())[:400])
         answer["named"] = named
     except (ValueError, KeyError, TypeError) as exc:
@@ -396,11 +414,27 @@ def ask_judge(lane: str, prompt: str) -> dict:
     return answer
 
 
+def resolve(named: str, selected: list[str]) -> str:
+    """The one selected test a judge means, or '' when it could be several."""
+    *where, test = named.split("::")
+    hits = [n for n in selected
+            if n.split("::")[-1] == test and set(where) <= set(n.split("::"))]
+    return hits[0] if len(hits) == 1 else ""
+
+
 def judge(run_dir: str, lanes: list[str]) -> dict:
     """``{"answers": [...], "doubted": {nodeid: {lane: why}}, "note": str}``."""
+    from mini_ork.verify.panel_heterogeneity import lane_family
+
     result: dict = {"answers": [], "doubted": {}, "note": ""}
-    if len(lanes) < 2:
-        result["note"] = "MO_SPEC_JUDGES needs two different lanes"
+    if os.environ.get("MO_REMOTE_NODE", "").strip() == "1":
+        result["note"] = "not asked: a remote node has no provider keys"
+        return result
+    # Two lanes of one family tend to make the same mistake, so their agreement
+    # says less than it seems to.
+    family = {lane: lane_family(lane) for lane in lanes}
+    if len(set(family.values())) < 2:
+        result["note"] = "MO_SPEC_JUDGES needs lanes from two model families"
         return result
     st = _load_sibling("spec-tests.py")
     spec_dir = st.spec_dir(run_dir)
@@ -417,11 +451,14 @@ def judge(run_dir: str, lanes: list[str]) -> dict:
     with ThreadPoolExecutor(len(lanes)) as pool:
         result["answers"] = list(pool.map(lambda lane: ask_judge(lane, prompt), lanes))
     selected, _deselected, _unparsable = st.classify(files, spec_dir)
-    for nodeid in selected:
-        test = nodeid.split("::")[-1]
-        named = {a["lane"]: a["named"][test] for a in result["answers"] if test in a["named"]}
-        if len(named) > 1:
-            result["doubted"][nodeid] = named
+    found: dict[str, dict[str, str]] = {}
+    for answer in result["answers"]:
+        for test, why in answer["named"].items():
+            nodeid = resolve(test, selected)
+            if nodeid:
+                found.setdefault(nodeid, {}).setdefault(answer["lane"], why)
+    result["doubted"] = {nodeid: named for nodeid, named in found.items()
+                         if len({family[lane] for lane in named}) > 1}
     return result
 
 

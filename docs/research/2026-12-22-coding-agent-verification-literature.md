@@ -23,8 +23,8 @@ Per-paper notes are in [`lit-2026-12/`](lit-2026-12/).
 
 ### 1. Test the spec tests before the implementer starts
 
-**Problem here.** Spec tests failed 41 of 220 checks in 30 days, more than any other verifier. All 12 runs whose final
-spec-test result was a failure had a defect report filed against the test. Since October, 25 runs have such a report:
+**Problem here.** Spec tests failed 41 of 220 checks in 30 days, more than any other verifier. All 11 runs whose final
+spec-test result was a failure had a defect report filed against the test, and so had one whose check gave no verdict. Since October, 25 runs have such a report:
 1 was published, 13 failed, and together they cost $48. In the reports read, helpers were called with missing arguments,
 folders were never created, or the assertion could not be satisfied.
 
