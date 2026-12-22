@@ -49,9 +49,14 @@ implementation is acceptable or if `REQUEST_CHANGES` is warranted.
    Use the Write tool only when creating a new file or fully replacing a file that
    has no reusable content.
 
-3. **No inline tests.** Do not write new test files unless the plan explicitly lists a
-   test file in its decomposition. The verifier nodes (typecheck.sh, test.sh) handle
-   validation — you handle the implementation.
+3. **A behaviour fix carries one regression test.** The test verifier runs your tests
+   on the old code too, and refuses a patch when none of them fails there: a correct
+   fix without such a test is rejected. If the plan lists a test step, follow it. If it
+   does not and the fix changes behaviour, extend the closest existing test file, one
+   the verification command runs, with a test that asserts the corrected behaviour.
+   It must fail without your fix. Do not weaken, skip or delete existing tests, and add
+   no test for a change with no behaviour (docs, comments, formatting). If the scope
+   forbids test files, record that in `notes`.
 
 4. **No console.log / print debugging.** Any debug output left in committed code will
    cause the reviewer to REQUEST_CHANGES.
@@ -127,5 +132,5 @@ after the JSON.
 - Introduce new global state, singletons, or module-level side effects.
 - Delete files not listed in the plan's decomposition.
 - Reformat the entire file — only touch the lines the plan targets.
-- Write your own tests (verifier nodes handle that).
+- Write tests beyond the regression test in rule 3 and those the plan lists.
 - Leave a TODO comment as a substitute for an implementation.

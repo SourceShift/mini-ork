@@ -322,6 +322,9 @@ Each mutant is applied to a temporary **copy** of the repo, and the suite is rer
 - `MO_SUITE_ADEQUACY_MAX_MUTANTS` (12, range 1–50).
 - `MO_SUITE_ADEQUACY_MIN_SCORE` (0.6).
 - `MO_SUITE_ADEQUACY_TIMEOUT_S` (300, per run).
+- `MO_SUITE_ADEQUACY_EARLY_STOP` (on): stop once no remaining mutant can change the verdict, and let
+  pytest stop at each mutant's first failing test. The verdict is the one a full run gives. When
+  `not_run` is non-zero, `score` is the guaranteed bound rather than killed / valid.
 
 **Evidence.** In the run dir, `suite_adequacy.json` holds the full report, including the survivors as
 `file:line operator original -> mutated`. The test verifier's JSON carries a `suite_adequacy` key.

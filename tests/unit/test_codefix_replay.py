@@ -375,6 +375,24 @@ def test_overlay_carries_new_untracked_test_for_real_fix(tmp_path):
     )
 
 
+def test_a_fix_without_a_test_is_refused_and_told_to_add_one(tmp_path):
+    """A correct fix the suite never covered: still refused (it cannot be told
+    from a wrong one), but the revise round reads what is missing."""
+    repo = _make_repo(
+        tmp_path,
+        mod_src="def add(a, b):\n    return a - b\n",
+        test_src="from mod import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n",
+    )
+    (repo / "mod.py").write_text("def add(a, b):\n    return a + b\n")
+
+    out = _run_verifier(repo, tmp_path, replay="1", run_id="no-test")
+
+    assert out["pass"] is False, out
+    assert out["error_summary"].startswith("tests-do-not-exercise-change; "), out
+    assert "adds or changes no test file" in out["error_summary"], out
+    assert "Add a regression test that fails on the old code" in out["error_summary"], out
+
+
 def test_overlay_carries_untracked_test_passing_on_base(tmp_path):
     """Candidate adds a NEW UNTRACKED test that ALSO passes on buggy code.
     Verifier must FAIL with `tests-do-not-exercise-change`; overlay still
@@ -399,6 +417,9 @@ def test_overlay_carries_untracked_test_passing_on_base(tmp_path):
     assert "tests-do-not-exercise-change" in out["error_summary"]
     # Overlay still records the file (it DID cross to the base).
     assert out["replay"]["overlaid_tests"] == ["tests/test_extra.py"], out["replay"]
+    # The next round is told which test proves nothing.
+    assert "tests/test_extra.py" in out["error_summary"], out
+    assert "adds or changes no test file" not in out["error_summary"], out
     # No overlap because the new test passed on both sides.
     assert out["replay"]["overlap"] == [], out["replay"]
 

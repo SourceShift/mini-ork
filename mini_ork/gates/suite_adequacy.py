@@ -30,6 +30,8 @@ Knobs (module defaults; see :func:`settings`):
   MO_SUITE_ADEQUACY_MAX_MUTANTS    cap on generated mutants (default 12, 1..50)
   MO_SUITE_ADEQUACY_MIN_SCORE      adequacy threshold (default 0.6, 0..1)
   MO_SUITE_ADEQUACY_TIMEOUT_S      per-run suite timeout (default 300, >=1)
+  MO_SUITE_ADEQUACY_EARLY_STOP     DEFAULT ON; "0" runs every mutant to the end
+                                   even after the verdict is settled
 """
 from __future__ import annotations
 
@@ -142,7 +144,7 @@ def enabled(environ=None) -> bool:
 
 
 def settings(environ=None) -> dict:
-    """Read the three audit knobs, clamped to their legal ranges.
+    """Read the audit knobs, clamped to their legal ranges.
 
     An unparsable value falls back to the module default; an out-of-range value
     clamps to the nearest bound (a typo cannot launch a 1000-mutant sweep).
@@ -171,6 +173,8 @@ def settings(environ=None) -> dict:
         "max_mutants": _int("MO_SUITE_ADEQUACY_MAX_MUTANTS", 12, 1, 50),
         "min_score": _float("MO_SUITE_ADEQUACY_MIN_SCORE", 0.6, 0.0, 1.0),
         "timeout_s": _float("MO_SUITE_ADEQUACY_TIMEOUT_S", 300.0, 1.0, None),
+        "early_stop": knobs.flag("MO_SUITE_ADEQUACY_EARLY_STOP",
+                                 src.get("MO_SUITE_ADEQUACY_EARLY_STOP"), True),
     }
 
 
@@ -478,6 +482,38 @@ def _child_env(copy_root):
     return env
 
 
+def _fail_fast_env(env):
+    """``env`` with pytest told to stop at the first failure.
+
+    One failing test already kills a mutant, so the rest of the suite is spent
+    for nothing. The option travels in ``PYTEST_ADDOPTS`` because the command is
+    an arbitrary shell string: appending ``-x`` to it could reach another program.
+    """
+    out = dict(env)
+    out["PYTEST_ADDOPTS"] = (out.get("PYTEST_ADDOPTS", "") + " -x").strip()
+    return out
+
+
+def _settled(killed, survived, remaining, min_score):
+    """``(verdict, bound)`` once no remaining mutant can change it, else ``None``.
+
+    ADEQUATE is settled when the score holds even if every remaining mutant
+    survives; INADEQUATE when it fails even if every one is killed. An invalid
+    mutant leaves the denominator, which only moves the score away from the
+    bound, so it cannot overturn either. ``bound`` is that worst (or best) case.
+    """
+    if killed + survived < MIN_VALID:
+        return None
+    total = killed + survived + remaining
+    low = round(killed / total, 3)
+    if low >= min_score:
+        return "ADEQUATE", low
+    high = round((killed + remaining) / total, 3)
+    if high < min_score:
+        return "INADEQUATE", high
+    return None
+
+
 def _normalized_sources(repo_dir, files):
     norm = {}
     for rel in files:
@@ -492,7 +528,7 @@ def _normalized_sources(repo_dir, files):
 def _build_result(verdict, reason, *, files, max_mutants, min_score, score=None,
                   killed=0, survived=0, invalid=0, baseline_rc=None,
                   canary_detected=False, mutant_timeout_s=0.0,
-                  mutants=None, survivors=None):
+                  mutants=None, survivors=None, not_run=0):
     return {
         "verdict": verdict,
         "reason": reason,
@@ -501,6 +537,9 @@ def _build_result(verdict, reason, *, files, max_mutants, min_score, score=None,
         "survived": survived,
         "invalid": invalid,
         "total": killed + survived + invalid,
+        # Mutants skipped because the verdict was already settled. When it is
+        # non-zero, `score` is the guaranteed bound, not killed / valid.
+        "not_run": not_run,
         "min_score": min_score,
         "min_valid": MIN_VALID,
         "max_mutants": max_mutants,
@@ -513,7 +552,8 @@ def _build_result(verdict, reason, *, files, max_mutants, min_score, score=None,
     }
 
 
-def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
+def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s,
+           early_stop=True):
     files = _eligible_files(repo_dir, source_files)
     if not files:
         return _build_result("NOT_APPLICABLE", "no-sources: no eligible .py files in scope",
@@ -546,8 +586,18 @@ def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
         env = _child_env(copy_root)
 
         # Baseline: the suite must be green on the normalised original.
+        # It runs with the mutants' own fail-fast setting, so a suite that cannot
+        # live with that option (one that itself drives pytest, say) is caught
+        # here and audited without it, rather than reading as a killed mutant.
+        plain_env = env
+        if early_stop and "pytest" in test_cmd:
+            env = _fail_fast_env(plain_env)
         t0 = time.monotonic()
         base_rc, base_timed_out = _run_cmd(test_cmd, copy_root, env, timeout_s)
+        if env is not plain_env and not base_timed_out and base_rc != 0:
+            env = plain_env
+            t0 = time.monotonic()
+            base_rc, base_timed_out = _run_cmd(test_cmd, copy_root, env, timeout_s)
         baseline_seconds = time.monotonic() - t0
         if base_timed_out:
             return _build_result("UNVERIFIED", "baseline-timeout: baseline run exceeded timeout",
@@ -579,7 +629,12 @@ def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
         mutants_report = []
         survivors_report = []
         killed = survived = invalid = 0
-        for m in mutants:
+        settled = None
+        for index, m in enumerate(mutants):
+            if early_stop:
+                settled = _settled(killed, survived, len(mutants) - index, min_score)
+                if settled is not None:
+                    break
             _write(copy_root, m.file, m.source)
             outcome = "invalid"
             rc_val = None
@@ -630,7 +685,11 @@ def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
             })
 
         valid = killed + survived
-        score = round(killed / valid, 3) if valid > 0 else None
+        not_run = len(mutants) - len(mutants_report)
+        if settled is not None:
+            score = settled[1]
+        else:
+            score = round(killed / valid, 3) if valid > 0 else None
         if valid < MIN_VALID:
             verdict = "UNVERIFIED"
             reason = f"too-few-valid: {valid}"
@@ -646,7 +705,7 @@ def _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s):
             score=score, killed=killed, survived=survived, invalid=invalid,
             baseline_rc=base_rc, canary_detected=canary_detected,
             mutant_timeout_s=mutant_timeout_s,
-            mutants=mutants_report, survivors=survivors_report,
+            mutants=mutants_report, survivors=survivors_report, not_run=not_run,
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -717,7 +776,8 @@ def audit_suite(repo_dir, test_cmd, source_files, *, max_mutants=None,
     timeout_s = s["timeout_s"] if timeout_s is None else timeout_s
 
     try:
-        result = _audit(repo_dir, test_cmd, source_files, max_mutants, min_score, timeout_s)
+        result = _audit(repo_dir, test_cmd, source_files, max_mutants, min_score,
+                        timeout_s, early_stop=s["early_stop"])
     except Exception as exc:  # noqa: BLE001 — the audit must never raise
         result = _build_result(
             "UNVERIFIED", f"harness-error: {exc!r}",

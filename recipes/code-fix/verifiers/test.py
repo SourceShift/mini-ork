@@ -48,6 +48,8 @@
 #   MO_SUITE_ADEQUACY_MAX_MUTANTS   cap on generated mutants (default 12, 1..50)
 #   MO_SUITE_ADEQUACY_MIN_SCORE     adequacy threshold (default 0.6, 0..1)
 #   MO_SUITE_ADEQUACY_TIMEOUT_S     per-run suite timeout (default 300, >=1)
+#   MO_SUITE_ADEQUACY_EARLY_STOP    DEFAULT ON; 0 runs every mutant even after
+#                                   the adequacy verdict is settled
 #   MO_ALLOW_TEST_CHANGES           set to 1 to disable the test-weakening guard
 #   MO_TEST_LEGACY_RED_BASE         set to 1 to restore the old red-base blanket pass
 #   MO_TEST_CERTIFY_ON_IMPROVEMENT  set to 1 to certify a strict red-base improvement
@@ -682,6 +684,29 @@ def _load_failure_file_id(base_fail, test_file: str) -> str | None:
         if tid.endswith(tail):
             return tid
     return None
+
+
+def _unexercised_reason(replay_result: dict) -> str:
+    """The refutation reason, plus what the next round has to add.
+
+    This text is all the implementer's revise round sees. A bare
+    ``tests-do-not-exercise-change`` reads like a fault in the fix, when the
+    usual cause is that the patch carries no test at all: a correct fix without
+    one cannot be told from a wrong one, so it stays refused. Same verdict,
+    actionable message.
+    """
+    reason = replay_result["reason"]
+    replay = replay_result.get("replay")
+    overlaid = replay.get("overlaid_tests") if isinstance(replay, dict) else None
+    if overlaid is None:
+        return reason
+    if overlaid:
+        return (f"{reason}; the patch changes tests ({', '.join(overlaid[:3])}) but "
+                "every one of them also passes without the fix. Make one assert the "
+                "corrected behaviour, so it fails on the old code")
+    return (f"{reason}; the patch adds or changes no test file this check recognises, "
+            "so nothing shows the fix works. Add a regression test that fails on the old code and passes with "
+            "the fix, in a file the verification command runs")
 
 
 def _promote_base_load_failure(replay_result: dict, *, candidate_cwd: str,
@@ -2452,7 +2477,8 @@ def main():
             )
             if promoted is not None:
                 return _green_pass(promoted["reason"], post_rc, replay=promoted["replay"])
-            return emit(False, replay_result["reason"], post_rc, replay=replay_result["replay"])
+            return emit(False, _unexercised_reason(replay_result), post_rc,
+                        replay=replay_result["replay"])
 
         # ── Post-patch failed → establish a baseline to attribute blame ───────
         # Baseline = the run's pre-implementer ref (HEAD when the run carries

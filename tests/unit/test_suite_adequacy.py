@@ -12,12 +12,15 @@ Two sections:
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from mini_ork.gates import suite_adequacy
 from mini_ork.gates.suite_adequacy import OPERATORS
@@ -201,9 +204,55 @@ def test_guard_mutants_invalid_and_math_consistent(tmp_path):
     ms = res["mutants"]
     assert res["total"] == res["killed"] + res["survived"] + res["invalid"], res
     assert res["killed"] + res["survived"] >= 1, res
-    assert res["score"] == round(res["killed"] / (res["killed"] + res["survived"]), 3), res
+    valid = res["killed"] + res["survived"]
+    assert res["score"] == round(res["killed"] / valid, 3) or res["not_run"], res
     assert [m for m in ms if m["operator"] == "cmp_flip" and m["outcome"] == "invalid"], res
     assert [m for m in ms if m["operator"] == "cond_true" and m["outcome"] == "invalid"], res
+
+
+@pytest.mark.parametrize("min_score", [0.0, 0.33, 0.5, 0.6, 0.75, 1.0])
+def test_a_settled_verdict_is_the_verdict_of_the_full_run(min_score):
+    """Every order of killed/survived/invalid for up to 7 mutants: stopping early
+    must give the verdict the full run gives, with a score on the safe side."""
+    stops = 0
+    for n in range(1, 8):
+        for outcomes in itertools.product("ksi", repeat=n):
+            killed, survived = outcomes.count("k"), outcomes.count("s")
+            valid = killed + survived
+            for i in range(n):
+                k, s = outcomes[:i].count("k"), outcomes[:i].count("s")
+                settled = suite_adequacy._settled(k, s, n - i, min_score)
+                if settled is None:
+                    continue
+                stops += 1
+                full = round(killed / valid, 3)
+                verdict, bound = settled
+                assert valid >= suite_adequacy.MIN_VALID
+                assert verdict == ("ADEQUATE" if full >= min_score else "INADEQUATE")
+                assert bound <= full if verdict == "ADEQUATE" else bound >= full
+    assert stops
+
+
+def test_early_stop_skips_runs_and_keeps_the_verdict(tmp_path, monkeypatch):
+    for name, tests in (("strong", STRONG_TEST), ("weak", WEAK_TEST)):
+        pkg = _make_package(tmp_path / name, CALC, tests)
+        monkeypatch.delenv("MO_SUITE_ADEQUACY_EARLY_STOP", raising=False)
+        early = suite_adequacy.audit_suite(str(pkg), CMD, ["calc.py"])
+        monkeypatch.setenv("MO_SUITE_ADEQUACY_EARLY_STOP", "0")
+        full = suite_adequacy.audit_suite(str(pkg), CMD, ["calc.py"])
+        assert full["not_run"] == 0 and early["not_run"] > 0, (early, full)
+        assert early["verdict"] == full["verdict"], (early, full)
+        # The mutants that did run have the outcome the full run gave them.
+        assert early["mutants"] == full["mutants"][:len(early["mutants"])]
+
+
+def test_a_suite_that_cannot_run_fail_fast_is_audited_without_it(tmp_path):
+    """The option leaks into a pytest the suite itself starts; the audit must
+    drop it rather than call the suite red."""
+    guard = "\n\ndef test_no_fail_fast():\n    import os\n    assert '-x' not in os.environ.get('PYTEST_ADDOPTS', '')\n"
+    pkg = _make_package(tmp_path, CALC, STRONG_TEST + guard)
+    res = suite_adequacy.audit_suite(str(pkg), CMD, ["calc.py"])
+    assert res["verdict"] == "ADEQUATE", res
 
 
 def test_baseline_red_unverified(tmp_path):
@@ -266,6 +315,8 @@ def test_settings_defaults():
     assert s["max_mutants"] == 12
     assert s["min_score"] == 0.6
     assert s["timeout_s"] == 300.0
+    assert s["early_stop"] is True
+    assert suite_adequacy.settings({"MO_SUITE_ADEQUACY_EARLY_STOP": "0"})["early_stop"] is False
 
 
 def test_settings_clamp_and_fallback():

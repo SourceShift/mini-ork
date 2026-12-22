@@ -58,6 +58,7 @@ feature decides and the evidence it writes.
 | `MO_SUITE_ADEQUACY_MAX_MUTANTS` | `12` | Mutant cap (1–50) |
 | `MO_SUITE_ADEQUACY_MIN_SCORE` | `0.6` | Kill-rate threshold for ADEQUATE |
 | `MO_SUITE_ADEQUACY_TIMEOUT_S` | `300` | Per-run suite timeout during the audit |
+| `MO_SUITE_ADEQUACY_EARLY_STOP` | `"1"` | Stop the audit once no remaining mutant can change its verdict. `0` runs every mutant, for an exact score |
 | `MO_REPLAY_FLAKY_ABSTAIN` | `"1"` | A fail-to-pass overlap a re-run empties is an abstention (`failure_kind: flaky`), not a fail: the publish is withheld and the tree kept. `0` restores the old plain fail |
 | `MO_FLAKE_REGISTRY` | `"shadow"` | Per-repo memory of flaky test ids (`mini_ork/verify/flake_registry.py`): `shadow` records each consult and sets `would_block` but changes no verdict; only `1`/`enforce` turns a known-flaky sole proof of `target` into an abstention; `0`/`off` disables |
 | `MO_FLAKE_REGISTRY_MIN` | `1` | Flaky observations before a test counts as known-flaky (clamped 1–100) |

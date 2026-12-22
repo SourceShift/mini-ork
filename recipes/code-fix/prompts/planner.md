@@ -95,6 +95,13 @@ Emit a single JSON object on stdout. No prose before or after the JSON block.
 6. **Budget awareness.** If `estimated_lines_changed` across all steps exceeds 200, add
    a `risk_notes` entry recommending a scope reduction or split into two runs.
 
+7. **Plan the regression test.** When the fix changes behaviour, include a step that
+   adds or extends a test which fails on the current code and passes with the fix, in a
+   test file the verification command runs. `test.sh` replays the tests on the old code
+   and refuses a patch when none of them fails there. If an existing test already fails
+   because of this bug, name it in `success_check` instead. If the brief forbids
+   touching tests, say so in `risk_notes`.
+
 ---
 
 ## What you are NOT allowed to do
