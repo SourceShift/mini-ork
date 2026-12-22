@@ -187,6 +187,8 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
         # lessons permanently inside the arm that never yield a held row mean
         # the sink is not wired on their channel.
         "arm": lo.arm_diagnostic(db),
+        "no_lessons": lo.no_lesson_contrast(
+            db, min_n_value=lo_n, min_events_value=lo_events),
         "min_n": lo_n,
         "min_events": lo_events,
         "unstable": summary["unstable"],
@@ -235,7 +237,7 @@ def _print_arm(arm: dict, out) -> None:
     for entry in arm.get("inconsistent") or []:
         out.write(f"    ! {entry['lesson']} held {entry['held']}×/{entry['n']} — "
                   "today's bucket would deliver it (stale flag or a second "
-                  "writer; the row still counts as control)\n")
+                  "writer)\n")
     for entry in arm.get("missing_expected") or []:
         out.write(f"    ? {entry['lesson']} n={entry['n']} "
                   f"({entry['since_arm']} since the arm) and never withheld — "
@@ -285,6 +287,11 @@ def _print_human(result: dict, out, *, show_population: bool) -> None:
         return
 
     _print_arm(result.get("arm") or {}, out)
+    overall = result.get("no_lessons") or {}
+    out.write(f"  lessons vs no lessons at all: {overall.get('status')} "
+              f"value={overall.get('value')} p={overall.get('p')} "
+              f"runs with={overall.get('n_delivered')} "
+              f"without={overall.get('n_held_out')}\n")
     out.write("\n  contrasts\n")
     for key, c in result["contrasts"].items():
         summary = c["summary"]

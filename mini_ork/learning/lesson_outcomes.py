@@ -79,6 +79,7 @@ __all__ = [
     "exposures",
     "fisher_p",
     "ledger_stats",
+    "no_lesson_contrast",
     "lesson_summary",
     "population_gap",
     "resolve_finished",
@@ -321,6 +322,14 @@ def _is_stable(kind: str, source_id: str) -> bool:
     return True
 
 
+def _is_withholdable(kind: str, source_id: str) -> bool:
+    """Whether the holdout may ever reserve this source (it never reserves
+    operator steering, preferences, prior runs or kickoff constraints)."""
+    if kind == "context_v2":
+        return source_id[:2] in ("t:", "f:", "p:")
+    return kind in ("gradient", "theme", "pattern")
+
+
 def resolve_finished(db: str | None = None, *, limit: int = 200) -> dict:
     """Fold finished runs' exposures into the fact table. Idempotent.
 
@@ -420,6 +429,22 @@ def resolve_finished(db: str | None = None, *, limit: int = 200) -> dict:
 
 # ── reading ────────────────────────────────────────────────────────────────
 
+def _run_designs(con: sqlite3.Connection) -> dict[str, str]:
+    """``{run_id: "run" | "none"}`` for the runs whose arms were randomized.
+
+    ``run`` drew an arm per lesson, ``none`` was given no lessons at all. A run
+    that is absent predates per-run arms (or its home has not applied 0095):
+    its lessons were always shown or always hidden, which is a comparison of
+    time periods, so no arm contrast may use it.
+    """
+    try:
+        return {str(r[0]): "none" if r[1] else "run" for r in con.execute(
+            "SELECT run_id, no_lesson FROM lesson_run_design").fetchall()}
+    except sqlite3.Error:
+        return {}
+
+
+
 def exposures(
     db: str | None = None,
     *,
@@ -447,11 +472,14 @@ def exposures(
             clause.append("outcome_day >= ?")
             params.append(int(since_day))
         where = f" WHERE {' AND '.join(clause)}" if clause else ""
-        rows = con.execute(
+        rows = [dict(row) for row in con.execute(
             f"SELECT {', '.join(_COLUMNS)} FROM lesson_outcome_exposures{where}",
             params,
-        ).fetchall()
-        return [dict(row) for row in rows]
+        ).fetchall()]
+        designs = _run_designs(con)
+        for row in rows:
+            row["design"] = designs.get(str(row["run_id"]), "")
+        return rows
     except sqlite3.Error:
         return []
     finally:
@@ -529,6 +557,7 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
         "held_rows": 0, "held_lessons": 0, "arm_start": None,
         "inconsistent": [], "inconsistent_count": 0,
         "missing_expected": [], "missing_expected_count": 0,
+        "randomized_runs": 0,
     }
     con = connect(db)
     if con is None:
@@ -543,14 +572,25 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
         arm_start = con.execute(
             "SELECT MIN(ts) FROM lesson_injections WHERE held_out = 1"
         ).fetchone()[0]
+        designs = _run_designs(con)
+        old_design = (" WHERE run_id NOT IN (SELECT run_id FROM"
+                      " lesson_run_design)" if designs else "")
         # Two counts per lesson: everything, and everything since the first
         # held row. The second is what "a sink is missing" has to be judged on.
         rows = con.execute(
             "SELECT source_kind, source_id, COUNT(*), SUM(held_out),"
             " SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END)"
-            " FROM lesson_injections GROUP BY source_kind, source_id",
+            f" FROM lesson_injections{old_design} GROUP BY source_kind, source_id",
             (arm_start if arm_start is not None else 0,),
         ).fetchall()
+        # Randomized runs are checked one by one, at the rate each recorded.
+        per_run = con.execute(
+            "SELECT i.source_kind, i.source_id, i.run_id, d.no_lesson, d.rate,"
+            " MAX(i.held_out)"
+            " FROM lesson_injections i JOIN lesson_run_design d"
+            " ON d.run_id = i.run_id"
+            " GROUP BY i.source_kind, i.source_id, i.run_id"
+        ).fetchall() if designs else []
     except sqlite3.Error:
         return out
     finally:
@@ -581,6 +621,22 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
             inconsistent.append({"lesson": key, "held": held, "n": total})
         elif (expected and not held and since_arm >= DEFAULT_MIN_N):
             missing.append({"lesson": key, "n": total, "since_arm": since_arm})
+    broken: dict[tuple[str, str], int] = {}
+    for kind, ident, run_id, no_lesson, run_rate, was_held in per_run:
+        lesson = (str(kind), str(ident))
+        if not _is_withholdable(*lesson):
+            continue
+        out["held_rows"] += int(was_held or 0)
+        want = bool(no_lesson) or in_arm(*lesson, rate=run_rate, run_id=str(run_id))
+        if bool(was_held) != want:
+            key = (f"{kind}:{ident}", "held" if was_held else "shown")
+            broken[key] = broken.get(key, 0) + 1
+    for (key, side), count in broken.items():
+        if side == "held":
+            inconsistent.append({"lesson": key, "held": count, "n": count})
+        else:
+            missing.append({"lesson": key, "n": count, "since_arm": count})
+    out["randomized_runs"] = len({row[2] for row in per_run})
     out["inconsistent_count"] = len(inconsistent)
     out["inconsistent"] = sorted(
         inconsistent, key=lambda e: -e["n"])[:sample]
@@ -817,7 +873,8 @@ def clean_arm_contrast(
     """Delivered minus held-out on primary node types, with an exact p.
 
     The single causal-looking contrast in the module, and the only thing
-    allowed to change selection. Its power comes entirely from the arm being
+    allowed to change selection. It reads only runs whose arms were drawn per
+    run (``lesson_run_design``) and counts one observation per run. Its power comes entirely from the arm being
     full: with the withheld slice at a handful of nodes it returns
     ``insufficient_held_out`` and a ``None`` p, and it starts reporting by
     itself the day the arm reaches ``MIN_N`` nodes with ``MIN_EVENTS``
@@ -825,6 +882,41 @@ def clean_arm_contrast(
     """
     rows = [r for r in exposures(db, kind=kind, ident=ident, since_day=since_day)
             if int(r.get("stable") or 0)]
+    return _arm_from_rows(rows, min_n_value=min_n_value,
+                          min_events_value=min_events_value)
+
+
+def _per_run(rows: Sequence[Mapping]) -> list[dict]:
+    """One row per (run, arm): clean only when every primary node was clean.
+
+    The arm is drawn once per run, so the run is the unit of evidence. Counting
+    an implementer and a reviewer of one run as two independent observations
+    would make the exact test report more certainty than the data holds.
+    """
+    out: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        key = (str(row.get("run_id")), str(row.get("arm")))
+        clean = 1 if int(row.get("clean") or 0) else 0
+        kept = out.setdefault(key, {**row, "clean": clean})
+        kept["clean"] = min(kept["clean"], clean)
+    return list(out.values())
+
+
+def no_lesson_contrast(
+    db: str | None = None,
+    *,
+    min_n_value: int | None = None,
+    min_events_value: int | None = None,
+) -> dict:
+    """Do lessons help at all? Runs given lessons against runs given none.
+
+    The per-lesson contrast cannot answer this: the control run of one lesson
+    still received the others. Both sides here are randomized runs in which at
+    least one lesson was on offer.
+    """
+    rows = [{**r, "arm": "held_out" if r["design"] == "none" else "delivered",
+             "design": "run"}
+            for r in exposures(db) if r.get("design")]
     return _arm_from_rows(rows, min_n_value=min_n_value,
                           min_events_value=min_events_value)
 
@@ -850,6 +942,7 @@ def _arm_from_rows(
     if not rows:
         return out
     out["status"] = "insufficient_held_out"
+    rows = _per_run([r for r in rows if r.get("design") == "run"])
     delivered = [r for r in rows if str(r.get("arm")) == "delivered"]
     held = [r for r in rows if str(r.get("arm")) == "held_out"]
     d_n, d_clean = len(delivered), sum(1 for r in delivered if int(r.get("clean") or 0))

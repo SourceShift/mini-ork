@@ -572,6 +572,12 @@ def _write_learned_record(run_dir: str, node_id: str, node_type: str,
                 _run_id = os.environ.get("MINI_ORK_RUN_ID") or os.path.basename(
                     run_dir.rstrip(os.sep)
                 )
+                from mini_ork import context_assembler as _ca
+                _rate = _ca._lesson_holdout_rate()
+                if _rate > 0:
+                    _ledger.record_run_design(
+                        _run_id, no_lesson=_ca.run_gets_no_lessons(_run_id),
+                        rate=_rate)
                 if injected:
                     _ledger.record_injections(
                         run_id=_run_id,

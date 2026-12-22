@@ -416,6 +416,19 @@ def main(argv: list[str] | None = None) -> int:
         _disarm_reflect_deadline()
         return 0
 
+    # ── side-channel: per-lesson outcomes ──────────────────────────────────
+    # This pass starts when a run ends, which is when its lessons can first be
+    # graded. Before the model work, so a slow or killed pass still saves them.
+    try:
+        from mini_ork.learning import lesson_outcomes
+        graded = lesson_outcomes.resolve_finished(db_path)
+        sys.stdout.write(
+            f"  [lesson_outcomes] graded {graded['runs']} finished run(s), "
+            f"{graded['exposures']} exposure(s)"
+            f"{' (' + graded['note'] + ')' if graded['note'] else ''}\n")
+    except Exception as exc:  # a side-channel must never crash reflect
+        sys.stderr.write(f"  [lesson_outcomes] skipped: {exc}\n")
+
     # ── dispatch to reflection_pipeline (ported Python) ────────────────────
     from mini_ork.learning import reflection_pipeline as rp
 

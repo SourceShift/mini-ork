@@ -459,6 +459,7 @@ def _limbo_limit(node_type: str, base: int) -> int:
 # of the lessons is therefore withheld from the prompt and graded on its own.
 _LESSON_HOLDOUT_RATE_DEFAULT = 0.10
 _LESSON_HOLDOUT_RATE_MAX = 0.5
+_LESSON_NONE_RATE_DEFAULT = 0.05
 
 
 def _lesson_holdout_rate() -> float:
@@ -478,14 +479,56 @@ def _lesson_holdout_rate() -> float:
     return min(max(rate, 0.0), _LESSON_HOLDOUT_RATE_MAX)
 
 
-def lesson_held_out(kind: str, lesson_id: str, *,
-                    rate: float | None = None) -> bool:
-    """Public name for the arm predicate — the one source of the flag.
+def lesson_run_id() -> str:
+    """The run whose prompt is being rendered, or ``""`` outside a run.
 
-    ``_lesson_held_out`` delegates here, so a diagnostic (the ``arm:`` footer of
-    ``mini-ork metrics lessons``) asks exactly the question the renderer asks
-    instead of re-deriving the hash. Passing ``rate`` answers "would this id be
-    in the arm at that rate?" without touching the environment.
+    Falls back to the run directory's name exactly like the ledger writer
+    (``execute_handlers._write_learned_record``), so the arm a prompt was
+    rendered under and the run the ledger files it under are the same run.
+    """
+    run_id = context_env("MINI_ORK_RUN_ID", "").strip()
+    if run_id:
+        return run_id
+    return os.path.basename(context_env("MINI_ORK_RUN_DIR", "").rstrip(os.sep))
+
+
+def _bucket(key: str) -> float:
+    """A stable position in [0, 1] — the shape ``context_v2.in_holdout`` uses."""
+    return int(hashlib.sha1(key.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+
+
+def run_gets_no_lessons(run_id: str) -> bool:
+    """True when this run belongs to the small arm that is given no lessons.
+
+    The per-lesson arm answers "does this lesson help, on top of the others?".
+    Only a run with none of them answers "do lessons help at all?".
+    ``MO_LESSON_NONE_RATE`` is the share of runs (default 0.05); ``0`` turns
+    this arm off, and ``MO_LESSON_HOLDOUT_RATE=0`` turns both off.
+    """
+    if not run_id or _lesson_holdout_rate() <= 0.0:
+        return False
+    try:
+        rate = float(context_env("MO_LESSON_NONE_RATE",
+                                 str(_LESSON_NONE_RATE_DEFAULT)))
+    except (TypeError, ValueError):
+        rate = _LESSON_NONE_RATE_DEFAULT
+    return _bucket(f"no-lesson:{run_id}") < min(max(rate, 0.0),
+                                                _LESSON_HOLDOUT_RATE_MAX)
+
+
+def lesson_held_out(kind: str, lesson_id: str, *,
+                    rate: float | None = None, run_id: str = "") -> bool:
+    """The per-lesson arm predicate — the one source of the flag.
+
+    The draw is over (run, lesson). It used to be over the lesson alone, which
+    withheld a lesson from every run or from none: one lesson never had both a
+    shown and a hidden side, so its own effect could not be measured however
+    long the ledger grew. It is per run and not per node because the nodes of a
+    run feed each other — a lesson shown to the implementer reaches a reviewer
+    it was hidden from through the diff.
+
+    Without ``run_id`` (a preview outside any run) the old id-only bucket
+    answers, so the same preview always renders the same text.
     """
     if rate is None:
         rate = _lesson_holdout_rate()
@@ -496,24 +539,19 @@ def lesson_held_out(kind: str, lesson_id: str, *,
     lesson_id = str(lesson_id or "").strip()
     if not lesson_id:
         return False
-    digest = hashlib.sha1(f"{kind}:{lesson_id}".encode("utf-8")).hexdigest()
-    return (int(digest[:8], 16) / 0xFFFFFFFF) < rate
+    key = f"{kind}:{lesson_id}"
+    return _bucket(f"{run_id}|{key}" if run_id else key) < rate
 
 
-def _lesson_held_out(kind: str, lesson_id: str) -> bool:
-    """True when this lesson belongs in the held-out arm.
+def _lesson_held_out(kind: str, lesson_id: str, run_id: str | None = None) -> bool:
+    """True when this lesson is withheld from this run, by either arm.
 
-    The bucket is ``sha1("kind:id")`` and nothing else — the same shape as
-    ``context_v2.in_holdout`` (the leading 32 bits of the digest over
-    ``0xFFFFFFFF``). It does not depend on the run, the node, the database or
-    the pool the lesson was selected from, so a lesson stays in the same arm
-    across runs and nodes: the same lesson is withheld the same way every time
-    it is offered, which is what makes the withheld slice comparable across
-    nodes. The kind is part of the hashed string because the same id read
-    through two different channels (a gradient and a theme) is two different
-    lessons.
+    The kind is part of the hashed string because the same id read through two
+    different channels (a gradient and a theme) is two different lessons.
     """
-    return lesson_held_out(kind, lesson_id)
+    run_id = lesson_run_id() if run_id is None else run_id
+    return run_gets_no_lessons(run_id) or lesson_held_out(
+        kind, lesson_id, run_id=run_id)
 
 
 def _lesson_reserved(sources: list[dict] | None, kind: str,
@@ -523,11 +561,11 @@ def _lesson_reserved(sources: list[dict] | None, kind: str,
     The reservation is only taken when the caller supplied a ``sources`` sink.
     A withheld lesson that nobody can record is a silent degradation of the
     prompt: the node would see less guidance and nothing would say why. The
-    paths that put a lesson in front of a model both supply the sink — the
-    node prompt path (``_learned_block``) and the Rules-tab preview, which
-    exists to show exactly what a node would receive — so the producer that
-    records the held-out injection stays live. A render with no sink (the
-    planner's context pack) withholds nothing and keeps today's bytes.
+    paths that put a lesson in front of a model all supply the sink — the
+    planner prompt, the node prompt path (``_learned_block``) and the Rules-tab
+    preview, which exists to show exactly what a node would receive — so the
+    producer that records the held-out injection stays live. A render with no
+    sink (the audit-only ``context-pack.json``) withholds nothing.
 
     This makes ``sources`` a selection input, not only an observation: with a
     sink, the block it renders is the block the caller is told about.

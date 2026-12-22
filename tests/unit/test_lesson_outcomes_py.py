@@ -13,6 +13,7 @@ that DDL matches ``db/migrations/0092_lesson_outcome_exposures.sql``).
 from __future__ import annotations
 
 import io
+import itertools
 import math
 import sqlite3
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 import mini_ork.context_assembler  # noqa: F401 — the arm predicate host
 import mini_ork.learning.lesson_outcomes as lo
 from mini_ork.cli import metrics_lessons
+from mini_ork.learning import ledger
 
 REPO = Path(__file__).resolve().parents[2]
 MIGRATION = REPO / "db" / "migrations" / "0092_lesson_outcome_exposures.sql"
@@ -105,10 +107,19 @@ def _inject(db: str, run_id: str, node_id: str, kind: str, ident: str, *,
     con.close()
 
 
+def _design(db: str, *run_ids: str, no_lesson: bool = False,
+            rate: float = 0.1) -> None:
+    for run_id in run_ids:
+        ledger.record_run_design(run_id, no_lesson=no_lesson, rate=rate, db=db)
+
+
+_RUN_SEQ = itertools.count()
+
+
 def _row(**kw) -> dict:
     """One fact row with the module's column names and sane defaults."""
     base = {
-        "run_id": "r", "node_id": "n", "source_kind": "pattern",
+        "run_id": "r%d" % next(_RUN_SEQ), "design": "run", "node_id": "n", "source_kind": "pattern",
         "source_id": "pat-a", "arm": "delivered", "stable": 1,
         "node_type": "implementer", "task_class": "code_fix",
         "outcome_day": 100, "result_1": "success", "clean": 1, "retried": 0,
@@ -284,6 +295,7 @@ def test_researcher_only_lessons_are_saturated_not_measured():
 
 def test_clean_arm_reports_which_arm_is_short(tmp_path):
     db = _db(tmp_path)
+    _design(db, *("d%d" % i for i in range(40)))
     for i in range(40):
         _run(db, "d%d" % i)
         _attempt(db, "d%d" % i, "n1", 1, "success")
@@ -309,6 +321,7 @@ def test_fisher_p_is_exact():
 
 def test_clean_arm_needs_a_significant_arm_not_a_point_estimate(tmp_path):
     db = _db(tmp_path)
+    _design(db, *("%s%d" % (arm, i) for arm in "dh" for i in range(30)))
     for i in range(30):
         _run(db, "d%d" % i)
         _attempt(db, "d%d" % i, "n1", 1, "success")
@@ -325,6 +338,69 @@ def test_clean_arm_needs_a_significant_arm_not_a_point_estimate(tmp_path):
     # Both arms clean, so there is no event to contrast: the gate refuses.
     assert out["status"] == "insufficient_events"
     assert out["value"] is None and out["p"] is None
+
+
+def test_runs_without_a_recorded_design_are_not_an_arm(tmp_path):
+    """Before per-run arms a lesson was always shown or always hidden, so its
+    two sides are two time periods, not two arms."""
+    db = _db(tmp_path)
+    for i in range(30):
+        for arm, held in (("d", 0), ("h", 1)):
+            rid = "%s%d" % (arm, i)
+            _run(db, rid)
+            _attempt(db, rid, "n1", 1, "failure" if held else "success")
+            _inject(db, rid, "n1", "pattern", "pat-a", held=held)
+    lo.resolve_finished(db)
+    out = lo.clean_arm_contrast(db, kind="pattern", ident="pat-a",
+                                min_n_value=5, min_events_value=0)
+    assert out["n_delivered"] == out["n_held_out"] == 0
+    assert out["value"] is None
+
+
+def test_two_nodes_of_one_run_are_one_observation():
+    rows = [_row(run_id="same", node_id="impl", clean=1),
+            _row(run_id="same", node_id="review", node_type="reviewer", clean=0)]
+    out = lo._arm_from_rows(rows, min_n_value=5, min_events_value=1)
+    assert (out["n_delivered"], out["clean_delivered"]) == (1, 0)
+
+
+def test_no_lesson_contrast_compares_runs_with_lessons_to_runs_without(tmp_path):
+    db = _db(tmp_path)
+    for i in range(20):
+        for arm, held in (("with", 0), ("none", 1)):
+            rid = "%s%d" % (arm, i)
+            _design(db, rid, no_lesson=bool(held))
+            _run(db, rid)
+            _attempt(db, rid, "n1", 1, "failure" if held or i < 4 else "success")
+            for lesson in ("pat-a", "pat-b"):
+                _inject(db, rid, "n1", "pattern", lesson, held=held)
+    lo.resolve_finished(db)
+    out = lo.no_lesson_contrast(db, min_n_value=20, min_events_value=4)
+    assert (out["n_delivered"], out["n_held_out"]) == (20, 20)
+    assert out["status"] == "measured" and out["value"] == pytest.approx(0.8)
+    # A run with no lessons at all is not evidence about one lesson.
+    one = lo.clean_arm_contrast(db, kind="pattern", ident="pat-a",
+                                min_n_value=20, min_events_value=4)
+    assert one["n_held_out"] == 0
+
+
+def test_arm_diagnostic_checks_each_randomized_run_at_its_own_rate(tmp_path):
+    db = _db(tmp_path)
+    held = mini_ork.context_assembler.lesson_held_out
+    runs = ["r%03d" % i for i in range(60)]
+    _design(db, *runs, rate=0.3)
+    for run_id in runs:
+        _inject(db, run_id, "n", "pattern", "pat-a",
+                held=int(held("pattern", "pat-a", rate=0.3, run_id=run_id)))
+    _inject(db, runs[0], "n", "steering", "s1")
+    clean = lo.arm_diagnostic(db)
+    assert clean["randomized_runs"] == 60 and clean["held_rows"] > 5
+    assert clean["inconsistent_count"] == clean["missing_expected_count"] == 0
+
+    leaked = next(r for r in runs if held("pattern", "pat-b", rate=0.3, run_id=r))
+    _inject(db, leaked, "n", "pattern", "pat-b", held=0)
+    assert [e["lesson"] for e in lo.arm_diagnostic(db)["missing_expected"]] == [
+        "pattern:pat-b"]
 
 
 # ── population standardization ──────────────────────────────────────────────
@@ -474,6 +550,20 @@ def test_arm_diagnostic_without_the_ledger_is_unavailable(tmp_path):
     db = str(tmp_path / "empty.db")
     sqlite3.connect(db).close()
     assert lo.arm_diagnostic(db)["status"] == "unavailable"
+
+
+def test_run_design_migration_matches_the_ledger_ddl(tmp_path):
+    from_ledger, from_file = str(tmp_path / "a.db"), str(tmp_path / "b.db")
+    for path in (from_ledger, from_file):
+        sqlite3.connect(path).execute("CREATE TABLE schema_migrations"
+                                      " (filename TEXT, applied_at TEXT, checksum TEXT)")
+    ledger.ensure_schema(from_ledger)
+    con = sqlite3.connect(from_file)
+    con.executescript((REPO / "db/migrations/0095_lesson_run_design.sql").read_text())
+    con.close()
+    info = [sqlite3.connect(p).execute(
+        "PRAGMA table_info(lesson_run_design)").fetchall() for p in (from_ledger, from_file)]
+    assert info[0] and info[0] == info[1]
 
 
 # ── the DDL and the migration must agree ────────────────────────────────────

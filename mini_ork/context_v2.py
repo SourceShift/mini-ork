@@ -1161,10 +1161,11 @@ def source_entries(pack: dict, ids: list[str], *, held_out: bool = False) -> lis
 _WITHHOLDABLE_KINDS = frozenset({"theme", "finding", "prior_attempt"})
 
 
-def _withhold(pack: dict, *, reserve: bool = True) -> tuple[dict, list[str]]:
+def withhold(pack: dict, *, reserve: bool = True,
+              run_id: str = "") -> tuple[dict, list[str]]:
     """The node-visible pack and the ids the per-lesson arm reserves.
 
-    The predicate is the v1 one (``context_assembler.lesson_held_out``) asked
+    The predicate is the v1 one (``context_assembler._lesson_held_out``) asked
     with the key the ledger uses — ``("context_v2", item_id)`` — because a v2
     item's ledger ``source_id`` *is* its pack id. Renders nothing here: the
     caller renders the trimmed copy, so a withheld item cannot leak into the
@@ -1184,12 +1185,13 @@ def _withhold(pack: dict, *, reserve: bool = True) -> tuple[dict, list[str]]:
     if not reserve:
         return pack, []
     try:
-        from mini_ork.context_assembler import lesson_held_out  # noqa: PLC0415
+        from mini_ork.context_assembler import _lesson_held_out  # noqa: PLC0415
     except Exception:  # noqa: BLE001 — a prompt render never fails on this
         return pack, []
     withheld = [
         item_id for item_id, kind in item_kinds(pack).items()
-        if kind in _WITHHOLDABLE_KINDS and lesson_held_out("context_v2", item_id)
+        if kind in _WITHHOLDABLE_KINDS
+        and _lesson_held_out("context_v2", item_id, run_id)
     ]
     if not withheld:
         return pack, []
@@ -1209,16 +1211,17 @@ def node_block(run_dir: str, node_type: str, run_id: str, *, task_class: str = "
 
     Appends one ``kind: "context_v2"`` source per injected item id, carrying
     the item's own kind (:func:`source_entries`), and one ``held_out`` source
-    per item the per-lesson arm reserved (:func:`_withhold`). Only this node
-    block is trimmed: the planner's render is untouched, so a plan that cites a
-    withheld id is still scored against the full pack. A run in the per-run
+    per item the per-lesson arm reserved (:func:`withhold`). Only this node
+    block is recorded: the planner withholds the same items from its own render
+    (``cli/plan.py``), and a plan that cites a withheld id is still scored
+    against the full pack. A run in the per-run
     ``holdout`` arm never reaches here (``arm()`` is not ``v2``), which is what
     keeps the two arms from being counted twice.
     """
     if not run_dir or arm(run_id) != "v2":
         return ""
     pack = pack_for_run(run_dir, task_class=task_class, run_id=run_id)
-    visible, withheld = (_withhold(pack, reserve=sources is not None)
+    visible, withheld = (withhold(pack, reserve=sources is not None, run_id=run_id)
                          if pack else (pack, []))
     text = render(visible, node_type) if visible else ""
     if text and sources is not None:
@@ -1227,7 +1230,7 @@ def node_block(run_dir: str, node_type: str, run_id: str, *, task_class: str = "
         # Recorded even when nothing rendered: the reservation is a fact about
         # what the node was offered, and this row is the only evidence the
         # lesson was ever in front of it. `MO_LESSON_HOLDOUT_RATE=0` makes
-        # `_withhold` return nothing, which disables both tiers at once.
+        # `withhold` return nothing, which disables both tiers at once.
         sources.extend(source_entries(pack, withheld, held_out=True))
     return text
 

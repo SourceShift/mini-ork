@@ -789,10 +789,15 @@ def _context_v2_planner(kickoff, task_class, db, out_file, dry_run) -> tuple[str
         pack = context_v2.pack_for_run(run_dir, kickoff_path=kickoff, task_class=task_class,
                                        run_id=run_id, db=db)
         arm = context_v2.arm(run_id)
-        block = context_v2.render(pack, "planner") if (pack and arm == "v2") else ""
+        # The nodes of this run have these lessons withheld; a planner that still
+        # saw them would hand them on through the plan.
+        shown, withheld = (context_v2.withhold(pack, run_id=run_id)
+                           if (pack and arm == "v2") else (pack, []))
+        block = context_v2.render(shown, "planner") if (pack and arm == "v2") else ""
         return block, pack, {"context_v2": {
             "mode": ctx_mode, "arm": arm, "injected": bool(block),
-            "item_ids": context_v2.rendered_ids(block, pack) if block else []}}
+            "item_ids": context_v2.rendered_ids(block, pack) if block else [],
+            **({"withheld_ids": withheld} if withheld else {})}}
     except Exception:
         return "", {}, {}
 
@@ -827,8 +832,20 @@ def _inject_context(prompt, kickoff, task_class, db, out_file, dry_run) -> str:
         graph_opt_in = os.environ.get("MO_INJECT_UNVERIFIED", "") == "1"
         if not graph_opt_in:
             skipped["graph_context"] = "unverified"
+        withheld_lessons: list[dict] = []
+        # In the v2 arm the themes belong to the v2 pack. When it rendered nothing
+        # because its themes are withheld from this run, the v1 fallback must not
+        # bring them back (the rule ``execute._learned_block`` follows too).
+        v2_arm = (ledger_extra.get("context_v2") or {}).get("arm") == "v2"
         if not v2_block:
-            for kind, producer in (("failure_modes", context_assembler.failure_modes_md),
+            def _failure_modes(tc, limit, db=None):
+                offered: list[dict] = []
+                text = context_assembler.failure_modes_md(
+                    tc, limit, db=db, sources=offered, include_themes=not v2_arm)
+                withheld_lessons.extend(s for s in offered if s.get("held_out"))
+                return text
+
+            for kind, producer in (("failure_modes", _failure_modes),
                                    ("prior_runs", context_assembler.prior_runs_md)):
                 try:
                     block = producer(task_class, 5, db=db)
@@ -880,6 +897,8 @@ def _inject_context(prompt, kickoff, task_class, db, out_file, dry_run) -> str:
 
         # Record what was withheld and why, alongside the v2 arm metadata.
         ledger_extra = {**ledger_extra, "skipped_blocks": dict(skipped)}
+        if withheld_lessons:
+            ledger_extra["withheld_lessons"] = withheld_lessons
         tagged = ([("context_v2", v2_block)] if v2_block else v1_task_blocks) + other_blocks
         blocks = [text for _, text in tagged]
 

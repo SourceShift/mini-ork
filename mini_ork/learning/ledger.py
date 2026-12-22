@@ -106,6 +106,13 @@ def ensure_schema(db: str | None = None) -> None:
               ON lesson_injections(source_kind, source_id);
             CREATE INDEX IF NOT EXISTS idx_lesson_injections_run_node
               ON lesson_injections(run_id, node_id);
+            CREATE TABLE IF NOT EXISTS lesson_run_design (
+                run_id    TEXT    PRIMARY KEY,
+                design    TEXT    NOT NULL,
+                no_lesson INTEGER NOT NULL DEFAULT 0 CHECK (no_lesson IN (0,1)),
+                rate      REAL    NOT NULL DEFAULT 0,
+                ts        INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS learning_pass_stats (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 pass_id    TEXT    NOT NULL,
@@ -196,6 +203,41 @@ def record_injections(
             con.close()
         except sqlite3.Error:
             pass
+
+
+def record_run_design(
+    run_id: str,
+    *,
+    no_lesson: bool,
+    rate: float,
+    ts: int | None = None,
+    db: str | None = None,
+) -> None:
+    """Record that this run's lesson arms were drawn per (run, lesson).
+
+    Call it before the run's first ``record_injections``. First write wins, and
+    a run that already has injections but no design started under an engine that
+    did not randomize, so recovering it here must not relabel it. A run with no
+    row is left out of the lesson contrasts.
+    """
+    ensure_schema(db)
+    con = _open(db)
+    if con is None:
+        return
+    try:
+        con.execute(
+            "INSERT OR IGNORE INTO lesson_run_design"
+            " (run_id, design, no_lesson, rate, ts) SELECT ?, 'run', ?, ?, ?"
+            " WHERE NOT EXISTS"
+            " (SELECT 1 FROM lesson_injections WHERE run_id = ?)",
+            (run_id, 1 if no_lesson else 0, float(rate),
+             int(ts) if ts is not None else int(time.time()), run_id),
+        )
+        con.commit()
+    except sqlite3.Error as e:
+        print(f"  [warn] ledger: record_run_design failed: {e}", file=sys.stderr)
+    finally:
+        con.close()
 
 
 def record_pass_stat(

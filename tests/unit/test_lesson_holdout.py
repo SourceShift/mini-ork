@@ -462,14 +462,9 @@ def test_rate_zero_opts_the_holdout_out(db, run_dir, monkeypatch):
         "rate 0 must leave no held-out row on the ledger")
 
 
-def test_the_arm_is_the_same_across_runs_and_nodes(db, run_dir, monkeypatch):
-    """Kickoff: "bucket = sha1 of `kind:id` so a lesson stays in the same arm
-    across runs and nodes".
-
-    The arm is a property of the lesson, not of the run: the same lesson is
-    withheld the same way every time it is offered, which is what makes the
-    withheld slice comparable across nodes.
-    """
+def test_the_arm_is_the_same_for_every_node_of_a_run(db, run_dir, monkeypatch):
+    """The nodes of a run feed each other: a lesson shown to the implementer
+    reaches the reviewer through the diff, so one run takes one side."""
     _seed_lessons(db)
     # The static channel ranks by strength alone, so the selection itself
     # cannot drift between the two renders and the comparison is about the
@@ -479,15 +474,86 @@ def test_the_arm_is_the_same_across_runs_and_nodes(db, run_dir, monkeypatch):
     _block_a, sources_a = _production_block(run_dir, "node-arm-a",
                                              "holdout-run-arm-a", monkeypatch)
     _block_b, sources_b = _production_block(run_dir, "node-arm-b",
-                                             "holdout-run-arm-b", monkeypatch)
-    reserved_a, delivered_a = _split(sources_a)
-    reserved_b, delivered_b = _split(sources_b)
+                                             "holdout-run-arm-a", monkeypatch)
+    assert _split(sources_a)[0], "the fixture must withhold something"
+    assert _split(sources_a) == _split(sources_b)
 
-    assert reserved_a, "the fixture must withhold something on both renders"
-    assert reserved_a == reserved_b, (
-        "a lesson's arm must not depend on the run")
-    assert delivered_a == delivered_b, (
-        "a lesson's arm must not depend on the node")
+
+def test_every_lesson_is_shown_in_some_runs_and_withheld_in_others(monkeypatch):
+    """The old arm hashed the lesson alone, so a lesson was withheld from every
+    run or from none and had nothing to be compared with."""
+    monkeypatch.delenv("MO_LESSON_HOLDOUT_RATE", raising=False)
+    runs = ["run-%04d" % i for i in range(1000)]
+    for lesson in ("pat-a", "pat-b", "pat-c"):
+        held = sum(ca.lesson_held_out("pattern", lesson, run_id=r) for r in runs)
+        assert 60 <= held <= 140, (lesson, held)  # 100 expected, sd 9.5
+
+
+def _no_lesson_run() -> str:
+    return next(r for r in ("none-run-%04d" % i for i in range(4000))
+                if ca.run_gets_no_lessons(r))
+
+
+def test_a_no_lesson_run_is_shown_no_lesson_but_keeps_operator_rules(
+        db, run_dir, monkeypatch):
+    run_id = _no_lesson_run()
+    _seed_lessons(db)
+    _seed_non_lesson_sources(db, run_id)
+    block, sources = _production_block(run_dir, "n1", run_id, monkeypatch)
+    reserved, delivered = _split(sources)
+    assert reserved and {k for k, _ in delivered}.isdisjoint(LESSON_KINDS)
+    assert "holdout_value" in block and "holdout steering message" in block
+    for mark in ("gradsig", "themsig", "patsig"):
+        assert mark not in block
+
+    execute_handlers._write_learned_record(
+        str(run_dir), "n1", "implementer", "fast", TC, attempt=1, block=block,
+        sources=sources, run_id=run_id)
+    con = sqlite3.connect(db)
+    row = con.execute("SELECT design, no_lesson FROM lesson_run_design"
+                      " WHERE run_id = ?", (run_id,)).fetchone()
+    con.close()
+    assert row == ("run", 1)
+
+
+def test_no_lesson_arm_can_be_turned_off(monkeypatch):
+    run_id = _no_lesson_run()
+    monkeypatch.setenv("MO_LESSON_NONE_RATE", "0")
+    assert not ca.run_gets_no_lessons(run_id)
+    monkeypatch.delenv("MO_LESSON_NONE_RATE")
+    monkeypatch.setenv("MO_LESSON_HOLDOUT_RATE", "0")
+    assert not ca.run_gets_no_lessons(run_id)
+
+
+def test_the_planner_withholds_what_the_nodes_withhold(monkeypatch, tmp_path):
+    """A lesson hidden from the implementer must not arrive through the plan."""
+    from mini_ork.cli import plan as plan_cli
+    monkeypatch.setenv("MINI_ORK_RUN_ID", V2_RUN)
+    (held,) = _in_arm_pack_ids("t:plan", 1)
+    (kept,) = _out_of_arm_pack_ids("t:plan", 1)
+    _bind_v2_pack(monkeypatch, _v2_pack([held, kept], []))
+    monkeypatch.setattr(cv, "mode", lambda: "on")
+    block, _pack, extra = plan_cli._context_v2_planner(
+        "k.md", TC, None, str(tmp_path / "plan.json"), False)
+    assert "[%s]" % held not in block and "[%s]" % kept in block
+    assert extra["context_v2"]["withheld_ids"] == [held]
+
+
+def test_a_run_begun_without_a_design_is_not_relabelled(db):
+    """Recovering a run that an older engine started must not present its
+    always-shown lessons as randomized."""
+    from mini_ork.learning import ledger
+    source = [{"kind": "pattern", "id": "p1"}]
+    ledger.record_injections("old", "n", "implementer", "l", TC, 1, source, db=db)
+    ledger.record_run_design("old", no_lesson=False, rate=0.1, db=db)
+    ledger.record_run_design("new", no_lesson=False, rate=0.1, db=db)
+    ledger.record_injections("new", "n", "implementer", "l", TC, 1, source, db=db)
+    ledger.record_run_design("new", no_lesson=True, rate=0.4, db=db)
+    con = sqlite3.connect(db)
+    rows = con.execute(
+        "SELECT run_id, no_lesson, rate FROM lesson_run_design").fetchall()
+    con.close()
+    assert rows == [("new", 0, 0.1)]
 
 
 def test_a_reserved_lesson_is_never_retrieved(db, run_dir, monkeypatch):
@@ -561,23 +627,26 @@ def test_non_lesson_sources_are_never_reserved(db, run_dir, monkeypatch):
 # rate cannot be forced high enough to catch every id (it is clamped at 0.5),
 # so these tests pick ids the predicate already reserves rather than assuming.
 
-def _in_arm_pack_ids(prefix: str, count: int) -> list[str]:
+V2_RUN = "run-v2"
+
+
+def _in_arm_pack_ids(prefix: str, count: int, run_id: str = V2_RUN) -> list[str]:
     """``count`` pack ids the per-lesson predicate puts in the arm."""
     found: list[str] = []
     for i in range(4000):
         cand = "%s%04d" % (prefix, i)
-        if ca.lesson_held_out("context_v2", cand):
+        if ca.lesson_held_out("context_v2", cand, run_id=run_id):
             found.append(cand)
             if len(found) == count:
                 return found
     raise AssertionError("could not find enough in-arm ids — is the rate 0?")
 
 
-def _out_of_arm_pack_ids(prefix: str, count: int) -> list[str]:
+def _out_of_arm_pack_ids(prefix: str, count: int, run_id: str = V2_RUN) -> list[str]:
     found: list[str] = []
     for i in range(4000):
         cand = "%s%04d" % (prefix, i)
-        if not ca.lesson_held_out("context_v2", cand):
+        if not ca.lesson_held_out("context_v2", cand, run_id=run_id):
             found.append(cand)
             if len(found) == count:
                 return found
@@ -691,7 +760,7 @@ def test_v2_reserved_item_reaches_the_ledger_as_held_out(db, run_dir, monkeypatc
     half, and written to ``lesson_injections`` with ``held_out=1``."""
     run_id = "holdout-run-v2-ledger"
     _seed_lessons(db)
-    (held,) = _in_arm_pack_ids("t:e2e", 1)
+    (held,) = _in_arm_pack_ids("t:e2e", 1, run_id)
     pack = _v2_pack([held], [])
     _bind_v2_pack(monkeypatch, pack)
 

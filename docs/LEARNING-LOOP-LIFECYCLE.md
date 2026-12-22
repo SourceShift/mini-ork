@@ -213,6 +213,7 @@ number per lesson and arm.
 |---|---|
 | `lesson_injections` (0062) | the write-side ledger — one row per lesson *offered* to a node, `held_out=1` when it was withheld instead of shown |
 | `lesson_outcome_exposures` (0092) | the read-side fact table — one row per `(run, node, lesson, arm)`, carrying `result_1`, `clean`, `retried`, `failed`, `attempts` |
+| `lesson_run_design` (0095) | one row per run whose arms were randomized: whether it was a no-lesson run, and the rate in force |
 | `lesson_outcome_runs` (0092) | the resolution marker, so a finished run is folded exactly once and an all-withheld or no-attempt run cannot wedge the window |
 
 **The outcome variable is not "did the node succeed".** Raw node success sits at
@@ -220,11 +221,12 @@ number per lesson and arm.
 either is noise. The variable is **clean first attempt**: attempt 1 succeeded
 *and* no attempt 2 was needed. `retried` and `failed` are carried alongside.
 
-Three contrasts come out, and only the first is allowed to change anything:
+Four contrasts come out, and only the clean arm is allowed to change anything:
 
 | Contrast | Reads as | What gates on it |
 |---|---|---|
-| clean arm — delivered minus held-out on primary nodes | `measured` only with ≥ 30 nodes and ≥ 20 non-clean events in **both** arms, plus an exact two-sided Fisher p < 0.05 | the rerank effect (`MO_LESSON_EFFECT_RERANK`) |
+| lessons vs none — runs given lessons minus runs given none | same floors and test as the clean arm | nothing; it is the "do lessons help at all" number |
+| clean arm — delivered minus held-out on primary nodes, one observation per run | `measured` only with ≥ 30 runs and ≥ 20 non-clean runs in **both** arms, plus an exact two-sided Fisher p < 0.05 | the rerank effect (`MO_LESSON_EFFECT_RERANK`) |
 | population gap — same `(node_type, task_class)` stratum, direct-standardized to the treated weights | `measured_correlational` | nothing |
 | run-level publish rate per lesson | labelled "not attribution" | nothing |
 
@@ -232,6 +234,20 @@ A within-run paired test was considered and dropped: the block is built **once
 per run**, so every node of an injected type in a run is treated, and there is no
 untreated same-run comparator to pair against. Reporting that as a sign test
 would have been a statistic with no design behind it.
+
+**The arm is drawn per (run, lesson), since migration 0095.** It used to hash the
+lesson alone, so a lesson was withheld from every run or from none, and "shown
+minus hidden" for one lesson never had both sides. Now each lesson is hidden in
+about 10% of runs, and about 5% of runs get no lessons at all
+(`MO_LESSON_NONE_RATE`). All nodes of a run take the same side, planner included:
+a lesson shown to one node reaches the next through the plan or the diff. Only
+runs with a `lesson_run_design` row count towards a contrast; older rows stay in
+the ledger but compare two time periods, not two arms. Finished runs are graded
+at the start of every `reflect` pass, so no one has to run the command.
+
+At a 10% rate a lesson needs roughly 300 runs in which it was on offer before
+its hidden side reaches 30, so most lessons will read `insufficient_held_out`
+for a long time. That is the honest answer, not a fault.
 
 **What is measured, and what is not.**
 
@@ -248,7 +264,8 @@ would have been a statistic with no design behind it.
 - Cost is not an outcome — `cost_usd` is NULL for three quarters of
   researcher/implementer/reviewer attempts.
 
-**Measured on the live store after the first resolve (2026-11-10):** 20,152
+**Measured on the live store after the first resolve (2026-11-10, under the old
+per-lesson arm):** 20,152
 exposure rows across 488 runs and 546 lessons, plus 7,158 rows excluded as
 positional `c:<n>` ids. **15 held-out rows on 4 lessons**, 12 of which survive
 as distinct attempt-1 exposures. That is the whole control arm, which is why
@@ -274,8 +291,8 @@ withheld row is reported as a channel that supplies no sink.
 The holdout now covers the v2 node block too: `t:` / `f:` / `p:` items are
 withheld per lesson inside a `v2` run and recorded through the existing
 `held_out=1` path. Kickoff constraints (`c:`) are never withheld — withholding a
-constraint changes the task, not the guidance — and the planner block is left
-intact so `acknowledgements()` still validates a cited id. `MO_LESSON_HOLDOUT_RATE=0`
+constraint changes the task, not the guidance — and the pack on disk keeps every
+id, so `acknowledgements()` still validates a cited one. `MO_LESSON_HOLDOUT_RATE=0`
 turns both tiers off at once.
 
 Until a lesson actually clears the gate, `effect` is exactly `0.0` and selection

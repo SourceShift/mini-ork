@@ -409,6 +409,7 @@ def test_node_block_records_the_kind_of_every_injected_item(monkeypatch):
     monkeypatch.setattr(cv, "arm", lambda run_id: "v2")
     monkeypatch.setattr(cv, "pack_for_run",
                         lambda run_dir, **kw: pack)
+    monkeypatch.setenv("MO_LESSON_HOLDOUT_RATE", "0")  # not what this test is about
 
     sources: list[dict] = []
     text = cv.node_block("/tmp/run", "planner", "run-1", sources=sources)
