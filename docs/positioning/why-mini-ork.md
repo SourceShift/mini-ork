@@ -49,7 +49,7 @@ dispatch), so this section is not "vs" — it's "what does mini-ork add."
 | **Self-publishing** | Output stays in the session log. | Publisher node copies `synthesis.md` to canonical repo path + `git commit` under a `mini-ork@local` identity. The framework ships its own findings to durable storage. |
 | **Cross-cycle improvement** | Each session starts from zero. | Reflect → improve → eval → promote chain reads `execution_traces` history, extracts gradients via LLM, proposes `workflow_candidates`, benchmarks them, and promotes via `version_registry`. |
 | **Process model** | Single-process orchestration via tool-use protocol. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
-| **Reproducibility** | One run per prompt. | `mini-ork run <recipe> <kickoff>` is deterministic given the same kickoff. State.db captures full run lineage. |
+| **Reproducibility** | One run per prompt. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
 
 The compose model is correct: Claude Code is the engine. mini-ork is the
 operating system that schedules engines from multiple families, persists
@@ -173,7 +173,7 @@ introduces three diagnostics that make this contract enforceable rather
 than documentary: a ρ hard-block gate (Bertalanič 2026 family-diversity
 precondition becomes load-bearing), a CW-POR authority-capture detector
 (Agarwal & Khanna 2025), and a selective-feedback conjunction in
-`promotion_gate.sh` (Adapala 2025 Anti-Ouroboros).
+`mini_ork/gates/promotion_gate.py` (Adapala 2025 Anti-Ouroboros).
 
 ## Citation-honesty audit trail (2026-06-01)
 

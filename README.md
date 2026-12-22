@@ -28,9 +28,9 @@
 <p align="center"><sub>A sample run in the mini-ork IDE: classify → plan → implement → verify → three review lenses on three model families → publish, then each changed file waits for Keep or Reject. The shipped <code>code-fix</code> recipe uses one reviewer. From the <a href="https://miniork.dev/">walkthrough</a> · <a href="https://miniork.dev/media/mini-ork-demo.mp4">full-quality video</a>.</sub></p>
 
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
-models: **classify → plan → execute → verify → reflect**. For code changes, a pass has to
-rest on evidence rather than on a model's opinion of its own output: the test suite, a
-replay against the old code, and static checks. A separate reviewer model can veto a
+models: **classify → plan → execute → verify → reflect**. In `code-fix`, the main recipe for
+code changes, a pass has to rest on evidence rather than on a model's opinion of its own
+output: the test suite, a replay against the old code, and static checks. A separate reviewer model can veto a
 result but can never create a pass. What a run teaches can feed later runs; improving
 mini-ork itself is a separate loop, described under
 [Self-improvement, gated](#self-improvement-gated).
@@ -138,8 +138,9 @@ every default.
 
 A Rust HTTP service that remembers what past sessions decided, failed at, verified, and
 shipped. The wizard seeds `.mini-ork/config/contextnest.yaml` in the **simple** tier
-(under `$MINI_ORK_HOME` instead, if you set it); with `--secure` it writes no config and
-you must set `CN_TOKEN` before starting the service.
+(under `$MINI_ORK_HOME` instead, if you set it). For the secure tier, set `tier: secure`
+in that file (or `CN_TIER=secure`) and put `CN_TOKEN` in the secret store; a missing token
+is then an error, never a fallback to the simple tier.
 
 ~~~bash
 mini-ork onboard --with contextnest     # clone + cargo build --release + seed config
@@ -181,8 +182,9 @@ gemini extensions install https://github.com/SourceShift/mini-ork
 Cursor is manual for now: copy or clone the repository into
 `~/.cursor/plugins/local/mini-ork/`.
 
-The plugin's MCP server is **read-only** by default. Run control (`start_run`,
-`stop_run`, `certify`) is a separate server you enable on purpose:
+The plugin's MCP server is **read-only** by default. Run control is a separate server you
+enable on purpose; it adds `list_recipes`, `start_run`, `run_status`, `wait_for_run`,
+`stop_run` and `certify`:
 
 ~~~bash
 mini-ork hosts setup --control   # Claude Code, Codex and Gemini CLI, when on PATH
@@ -237,7 +239,8 @@ exit code: 1
 ~~~
 
 Exit codes `0` PROVEN, `1` REFUTED, `2` UNVERIFIED — it abstains rather than guesses,
-so CI can gate on it. Needs Docker and one model lane.
+so CI can gate on it. A usage error, such as an unknown git ref, exits `64`. Needs Docker
+and one model lane.
 Try `bash examples/certify-demo/demo.sh`.
 
 ## Verification, learning, and self-improvement
@@ -256,12 +259,15 @@ or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### Verification the agents cannot talk their way past
 
-For code changes, verdicts rest on execution evidence. `code-fix` runs a tamper guard,
+In the recipes built for code changes, `code-fix` and `framework-edit`, verdicts rest on
+execution evidence. `code-fix` runs a tamper guard,
 the test suite, a base replay (a test must fail on the old code) and a mutation-adequacy
 check. In `code-fix` and `framework-edit`, a separate model lane writes blind tests from
 the kickoff before the implementer starts, and the implementer cannot edit them. Other
 recipes use fixed checks suited to their output, such as completeness, sources or report
-shape. Those show that the artifact is complete, not that code works. The publisher's gate
+shape. Those show that the artifact is complete, not that code works. `procedure` can edit
+code too, but its check only grades the agent's step report; its changes stay uncommitted
+for you to review and test. The publisher's gate
 chain refuses anything that did not pass, and a reviewer model may veto a result but can
 never create a pass.
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
@@ -291,8 +297,8 @@ minority of routes. Lifecycle and status:
 ### Self-improvement, gated
 
 mini-ork edits mini-ork through the same recipe graph: `framework-edit` (verified
-self-edits with blind spec tests), `self-improve` (scan, lenses, synthesis, implement,
-gates), `rsi-technique-review` (reads the literature and proposes techniques to build) and
+self-edits with blind spec tests), `recursive-self-improve` (scan, lenses, synthesis,
+implement, gates; started by the `mini-ork self-improve` command), `rsi-technique-review` (reads the literature and proposes techniques to build) and
 `goal-loop`. A learned change must pass a non-regression gate on frozen probes against a
 blind-rerun control arm, and every promoted version keeps a rollback pointer. A
 hackability audit and a verifier audit also run on each candidate; by default they only
@@ -318,7 +324,7 @@ person reviewed it before it was merged. Details:
 | `mini-ork doctor` | Check dependencies, environment, provider preflight |
 | `mini-ork validate` | Static pre-run checks with `Fix:` hints |
 | `mini-ork providers status <lane>` | Show credential presence and source (never values) |
-| `mini-ork serve` | Local web UI and API on `127.0.0.1:7090` |
+| `mini-ork serve` | Local HTTP API on `127.0.0.1:7090`; the graphical UI is the separate [IDE](docs/UI.md) |
 | `mini-ork garden` | Drift detection: collisions, orphans, stale runs |
 | `mini-ork recover` / `resume` | Resurrect a failed or interrupted run |
 | `mini-ork mcp` / `vault` | MCP server registry; secret-vault backend chain |
@@ -347,6 +353,7 @@ mini-ork zed uninstall                     # remove the Zed entries
 mini-ork hosts uninstall                   # the Claude Code, Codex and Gemini CLI plugins
                                            # (add --control if you enabled run control)
 mini-ork automations scheduler uninstall   # only if you installed the OS tick
+rm -rf ~/.cursor/plugins/local/mini-ork    # only if you copied the plugin into Cursor
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~
 
