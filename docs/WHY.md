@@ -241,7 +241,7 @@ home has nothing to pick from.
 
 ```bash
 mini-ork init                      # once, in the project you are improving
-mini-ork apply --task-class code-fix \
+mini-ork apply --task-class code_fix \
   --target recipes/code-fix/prompts/implementer.md --dry-run
 ```
 
@@ -273,8 +273,8 @@ Between the two, the same steps can be run by hand:
 
 ```bash
 mini-ork reflect --dry-run                     # count the traces it would read, no model call
-mini-ork reflect --task-class code-fix         # extract gradients and patterns from them
-mini-ork apply --task-class code-fix \
+mini-ork reflect                               # extract gradients and patterns from them
+mini-ork apply --task-class code_fix \
   --target recipes/code-fix/prompts/implementer.md --dry-run
 ```
 

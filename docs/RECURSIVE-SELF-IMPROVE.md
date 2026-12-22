@@ -22,7 +22,9 @@ reviewed the change and merged it as `c1632634`.
 
 Before relaunching, probe the lanes the recipe names. A lane whose account is out
 of quota or whose key is rejected ends the iteration at its first lens, so repoint
-it in the lane overlay. `kimi_lens` already points at DeepSeek for that reason.
+it in the lane overlay (`config/agents.recursive-self-improve.yaml`). The overlay
+still sends `kimi_lens` to Moonshot; the main `config/agents.yaml` moved that seat to
+DeepSeek when the subscription lapsed.
 
 ## Quickstart
 

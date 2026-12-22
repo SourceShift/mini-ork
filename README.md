@@ -215,19 +215,20 @@ mini-ork run code-fix ./kickoff.md
 
 Before the real run, every role `code-fix` uses needs a working lane. By default those are
 Claude, Codex and MiniMax. With a single provider, point every role in
-`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. When a provider
-rejects its API key or is out of quota, the run stops after planning, before any step of
-the recipe starts. Lanes that use a command-line tool's own login, such as Codex, cannot be
-checked that way: the run warns and goes on, or stops if you set
-`MO_LANE_REQUIRE_VERIFICATION=1`. A key that is not set at all only shows when a step needs
-that lane; `mini-ork doctor` finds it beforehand.
+`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. Lanes that call
+an Anthropic-style endpoint are probed first: when the provider rejects the key or is out
+of quota, the run stops after planning, before any step of the recipe starts. Lanes that
+use a command-line tool's own login, such as Codex, cannot be probed: the run warns and
+goes on, or stops if you set `MO_LANE_REQUIRE_VERIFICATION=1`. For OpenAI-compatible lanes
+only the presence of a key is checked. A key that is not set at all only shows when a step
+needs that lane; `mini-ork doctor` finds it beforehand.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
 proves the fix. Give it a command that runs tests: `code-fix` then publishes only when a
 test fails on the old code and passes on the new code. With a command that only builds or
-lints there is nothing to replay, and that proof is recorded as `n/a`, which does not block
-publishing. An edit that only touches documentation is not a good first run either; the
+lints there is nothing to replay: the run ends without a verdict and publishes nothing. An
+edit that only touches documentation is not a good first run either; the
 `docs` recipe is for those. Run artifacts land in `.mini-ork/runs/`, recorded
 state in `.mini-ork/state.db`. Review `.mini-ork/config/agents.yaml` to change which
 lane serves which role.
@@ -269,8 +270,9 @@ re-verify or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### What a pass rests on
 
-In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs a
-tamper guard, the verification command, a base replay (when that command runs tests, one
+In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs
+static checks (types, silent fallbacks, security, dependencies), a tamper guard, the
+verification command, a base replay (when that command runs tests, one
 of them must fail on the old code) and a mutation-adequacy check. In both recipes a
 separate model lane writes blind tests from the kickoff before the implementer starts, and
 a later edit to them is detected. In `framework-edit` such an edit fails the run, and the
@@ -337,10 +339,11 @@ before it was merged; most earlier iterations failed or were rejected
 > mini-ork can change itself without human review in four ways. None of them runs unless
 > you start it or switch it on:
 >
-> - An editing recipe such as `code-fix`, started by you or by `goal-loop` in a mini-ork
->   checkout. When its checks and the reviewer model pass, the fix is committed to the
->   branch checked out there. Run it with `--workspace worktree` to review the change
->   before it is merged.
+> - A recipe that commits its own edits, such as `code-fix`, started by you or by
+>   `goal-loop` in a mini-ork checkout. When its checks and the reviewer model pass, the fix
+>   is committed to the branch checked out there. Run it with `--workspace worktree` to
+>   review the change before it is merged. `framework-edit` on its own does not commit: it
+>   leaves a diff in the run folder for you to review and apply.
 > - The apply loop rewrites its own prompts and workflows and promotes the change. Unattended
 >   it needs both `MO_APPLY_ENABLED=1` and `MO_AUTO_APPLY=1`. Its blast radius, caps and
 >   rollbacks are in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
