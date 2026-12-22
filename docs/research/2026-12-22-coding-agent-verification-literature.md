@@ -46,6 +46,29 @@ after the implementer has been paid for.
 
 **Done when** broken-test reports filed after implementation fall well below the current rate, with no rise in false accepts.
 
+**Built and measured (2026-12-22).** Steps 1 and 2 run by default (`spec-tests-preflight.py`). Step 3 is opt-in,
+`MO_SPEC_JUDGES="lane_a,lane_b"`, and is weaker than proposed: a test that both judges name goes back to its author
+once, and the judges never touch a verdict. It was tried on 50 past suites with `deepseek_flash` and `glm`; both gave
+a usable answer on 43.
+
+| | 22 suites with a defect report | 21 suites whose run passed |
+|---|---:|---:|
+| named by `deepseek_flash` alone | 19 | 12 |
+| named by `glm` alone | 10 | 6 |
+| both name the same test | 9 | 4 |
+| caught by steps 1 and 2 | 4 | 0 |
+| caught by steps 1 and 2 or by both judges | 11 | 4 |
+
+- In 6 of the 9, the test is one the defect report names. The other 3 name a different test, which nobody has checked.
+- Of the 4 in runs that passed, 2 were real. In `eco6-k10-otel-export-live` the product code patched pytest until an
+  impossible assertion passed; in `rsi-gap-routemoa` it paired lane statistics with unrelated lanes. A person removed
+  both before merging. The other 2 look like false alarms.
+- One judge alone is not usable: it names a test in up to 12 of 21 suites that passed.
+- Cost: about $0.18 per suite for both calls; the slower judge took 4 minutes at the median and 15 at most, and the
+  check stops waiting after 10.
+- The prompt was first tried on a few of these suites, and all come from one repository. Turn it on for a while and read the
+  `judges` field of `verifier_spec-tests-preflight.json` before making it a default.
+
 ### 2. Reduce false rejections, and use that benchmark to decide what to enforce
 
 **Problem here.** The `verifier-replay` benchmark (2026-10-29, 36 scored patches):

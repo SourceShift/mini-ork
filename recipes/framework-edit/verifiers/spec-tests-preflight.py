@@ -28,6 +28,12 @@ The suite runs in a throwaway `git archive` copy of HEAD: a test that writes int
 its working directory must not leave files that are later read as the
 implementer's change.
 
+Some tests run fine and still cannot be passed: two assertions contradict each
+other, or a fixture computes the wrong value. ``MO_SPEC_JUDGES`` names two or
+more lanes that read the kickoff and the tests and list such tests. Only a test
+that two of them name goes back, because one judge alone names a test in many
+good suites (docs/research/2026-12-22-coding-agent-verification-literature.md).
+
 This check says nothing about the change, so every passing envelope is
 `status: "vacuous"` and contributes to no verification level. It fails at most
 once per run: with the author's round spent, with revise rounds off, or inside a
@@ -35,7 +41,8 @@ recovery closure, defects are reported and the run goes on.
 
 Env: MINI_ORK_RUN_DIR, MO_TARGET_CWD (as spec-tests.py);
 MO_SPEC_PREFLIGHT=0 turns it off; MO_SPEC_PREFLIGHT_TIMEOUT_S caps each pytest
-process (default 120).
+process (default 120). MO_SPEC_JUDGES="lane_a,lane_b" asks those provider lanes
+(off by default; one paid call per lane, at most once per run).
 """
 from __future__ import annotations
 
@@ -48,11 +55,15 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 NAME = "spec-tests-preflight"
 AUTHOR_NODE = "spec_test_author"
 DEFAULT_TIMEOUT_S = 120
+# The executor stops a verifier after 1500 s; the judges run beside pytest.
+JUDGE_TIMEOUT_S = 600
+JUDGE_MAX_CHARS = 200_000
 _MISSING_RE = re.compile(
     r"\b(?:ModuleNotFoundError|ImportError)\b|module '[^']+' has no attribute")
 _CERTAIN_TYPES = frozenset({
@@ -124,10 +135,35 @@ def pytest_runtest_setup(item):
 '''
 
 
-def _load_spec_tests():
-    """The post-implementation verifier, for its parsers and pytest invocation."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "spec-tests.py")
-    spec = importlib.util.spec_from_file_location("mini_ork_spec_tests", path)
+_JUDGE_PROMPT = '''\
+You check acceptance tests that were written from a specification alone, before the feature exists.
+The tests decide whether an implementation is accepted, so a test that a correct implementation cannot pass is a defect.
+
+Report a test only when you can show that NO implementation that follows the specification passes it, or that it rejects an implementation the specification clearly allows:
+- two assertions, or an assertion and the test's own fixture, contradict each other;
+- the assertion contradicts the specification;
+- the test's own helper or fixture computes the wrong value, so the expected value can never appear;
+- the test demands an exact name, text, path, order or format that the specification does not state and that a correct implementation could reasonably choose differently.
+
+Do not report: a feature that does not exist yet, style, weak or missing tests, or anything you are not sure of. You cannot see the repository. When a test relies on repository code you cannot see, assume the test is right about it.
+
+Reply with one JSON object and nothing else:
+{"defects": [{"test": "<test function name>", "kind": "contradiction|against_spec|broken_fixture|unstated_detail", "quote": "<the exact line of the test>", "why": "<one or two sentences>"}]}
+An empty list is the normal answer.
+
+===== SPECIFICATION =====
+%s
+
+===== TESTS =====
+%s
+'''
+
+
+def _load_sibling(filename: str):
+    """Another verifier of this recipe, for the parsers it already has."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(
+        "mini_ork_" + filename[:-3].replace("-", "_"), path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -252,7 +288,7 @@ def certain_faults(st, output: str, spec_dir: str, name: str) -> list[str]:
 
 def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
     """``{"defects": [...], "note": str, "already_green": [...]}``."""
-    st = _load_spec_tests()
+    st = _load_sibling("spec-tests.py")
     spec_dir = st.spec_dir(run_dir)
     files = st.spec_files(spec_dir)
     result: dict = {"files": files, "defects": [], "already_green": [], "note": ""}
@@ -320,9 +356,80 @@ def check(run_dir: str, target: str, log, ref: str = "HEAD") -> dict:
     return result
 
 
+def ask_judge(lane: str, prompt: str) -> dict:
+    """One lane's ``{test name: why}``, or a note saying why it gave no answer."""
+    from mini_ork.dispatch.models import DispatchRequest
+    from mini_ork.dispatch.providers import dispatch_model, provider_for_model
+    from mini_ork.dispatch.telemetry import persist_call
+
+    answer: dict = {"lane": lane, "named": {}, "note": ""}
+    try:
+        # Everything it needs is in the prompt, so it gets an empty folder.
+        with tempfile.TemporaryDirectory(prefix="spec-judge-") as scratch:
+            reply = dispatch_model(DispatchRequest(
+                model=lane, prompt=prompt, timeout_s=JUDGE_TIMEOUT_S, max_turns=3,
+                cwd=scratch, env={"MO_RESOLVED_NODE_TOOLS": "Read|", "MO_MCP_SERVERS": "",
+                                  "MO_RESUME_SESSION_ID": ""}))
+    except Exception as exc:  # noqa: BLE001 — a missing answer is no agreement
+        answer["note"] = f"{type(exc).__name__}: {exc}"[:300]
+        return answer
+    db = os.environ.get("MINI_ORK_DB") or os.path.join(
+        os.environ.get("MINI_ORK_HOME", ""), "state.db")
+    try:
+        persist_call(db, reply, provider=provider_for_model(reply.model),
+                     feature_name=f"{NAME}-judge", actor=lane,
+                     run_id=os.environ.get("MINI_ORK_RUN_ID") or None)
+    except Exception as exc:  # noqa: BLE001 — the ledger must not end a run
+        sys.stderr.write(f"{NAME}: the call to {lane} was not recorded: {exc}\n")
+    if not reply.ok:
+        answer["note"] = f"no answer: {reply.error}"[:300]
+        return answer
+    try:
+        text = reply.text[reply.text.index("{"):reply.text.rindex("}") + 1]
+        named: dict[str, str] = {}
+        for item in json.loads(text)["defects"]:
+            test = str(item["test"]).split("[")[0].split("::")[-1].strip(" `()")
+            named.setdefault(test, " ".join(str(item["why"]).split())[:400])
+        answer["named"] = named
+    except (ValueError, KeyError, TypeError) as exc:
+        answer["note"] = f"unreadable answer: {type(exc).__name__}: {exc}"[:300]
+    return answer
+
+
+def judge(run_dir: str, lanes: list[str]) -> dict:
+    """``{"answers": [...], "doubted": {nodeid: {lane: why}}, "note": str}``."""
+    result: dict = {"answers": [], "doubted": {}, "note": ""}
+    if len(lanes) < 2:
+        result["note"] = "MO_SPEC_JUDGES needs two different lanes"
+        return result
+    st = _load_sibling("spec-tests.py")
+    spec_dir = st.spec_dir(run_dir)
+    files = st.spec_files(spec_dir)
+    kickoff, _source = _load_sibling("kickoff-contract.py").kickoff_source(run_dir)
+    if not files or not kickoff.strip():
+        result["note"] = "no kickoff to judge against" if files else "no spec tests authored"
+        return result
+    prompt = _JUDGE_PROMPT % (kickoff, "\n\n".join(
+        f"##### {name}\n{Path(spec_dir, name).read_text(encoding='utf-8')}" for name in files))
+    if len(prompt) > JUDGE_MAX_CHARS:
+        result["note"] = f"too long to judge ({len(prompt)} characters)"
+        return result
+    with ThreadPoolExecutor(len(lanes)) as pool:
+        result["answers"] = list(pool.map(lambda lane: ask_judge(lane, prompt), lanes))
+    selected, _deselected, _unparsable = st.classify(files, spec_dir)
+    for nodeid in selected:
+        test = nodeid.split("::")[-1]
+        named = {a["lane"]: a["named"][test] for a in result["answers"] if test in a["named"]}
+        if len(named) > 1:
+            result["doubted"][nodeid] = named
+    return result
+
+
 def _envelope(result: dict, run_dir: str, evidence: str) -> dict:
     defects = result["defects"]
-    blocked = bool(defects) and can_send_back(run_dir)
+    judges = result.get("judges")
+    doubted = judges["doubted"] if judges else {}
+    blocked = bool(defects or doubted) and can_send_back(run_dir)
     envelope: dict = {
         "verifier": NAME,
         "pass": not blocked,
@@ -336,20 +443,38 @@ def _envelope(result: dict, run_dir: str, evidence: str) -> dict:
             "expected": "no spec test is broken in its own code",
             "actual": "; ".join(defects) or result["note"] or "no fault found",
             "pass": not defects,
-            "gating": blocked,
+            "gating": bool(defects) and blocked,
         }],
     }
+    if judges:
+        silent = [f"{a['lane']}: {a['note']}" for a in judges["answers"] if a["note"]]
+        envelope["judges"] = judges
+        envelope["checks"].append({
+            "name": "spec-tests-passable",
+            "expected": "no spec test is named by two judges as impossible to pass",
+            "actual": ("; ".join(doubted) or judges["note"] or "; ".join(silent)
+                       or "the judges agree on no test"),
+            "pass": not doubted,
+            "gating": bool(doubted) and blocked,
+        })
     if blocked:
         envelope["reasons"] = [
             "This spec test is broken in its own code, so no implementation can pass "
             f"it. Fix the test, not the requirement it checks. {defect}"
             for defect in defects]
-        envelope["reason"] = "; ".join(defects)
+        envelope["reasons"] += [
+            f"{len(named)} reviewers who read only the kickoff and the tests say that no "
+            f"implementation that follows the kickoff can pass {nodeid}. They may be "
+            "wrong: check it against the kickoff and the test's own fixture. If they are "
+            "right, fix the test, not the requirement it checks; if not, leave it as it "
+            "is. " + " | ".join(f"{lane}: {why}" for lane, why in named.items())
+            for nodeid, named in doubted.items()]
+        envelope["reason"] = "; ".join([*defects, *doubted])
     else:
         envelope["status"] = "vacuous"
         envelope["note"] = result["note"] or (
             "defects reported; the author's round is spent or unavailable"
-            if defects else "spec tests run on the unchanged tree")
+            if defects or doubted else "spec tests run on the unchanged tree")
     return envelope
 
 
@@ -364,12 +489,25 @@ def main() -> int:
         if os.environ.get("MO_SPEC_PREFLIGHT", "1").strip() == "0":
             result["note"] = "disabled by MO_SPEC_PREFLIGHT=0"
         else:
-            try:
-                st = _load_spec_tests()
-                result = check(run_dir, st.spec_cwd(), log)
-            except Exception as exc:  # noqa: BLE001 — a broken preflight must not end a run
-                result["note"] = f"preflight could not run: {type(exc).__name__}: {exc}"
-                sys.stderr.write(f"{NAME}: {result['note']}\n")
+            lanes = list(dict.fromkeys(filter(None, (
+                lane.strip() for lane in os.environ.get("MO_SPEC_JUDGES", "").split(",")))))
+            with ThreadPoolExecutor(1) as pool:
+                # Nobody would act on the answer once the author's round is spent.
+                judging = (pool.submit(judge, run_dir, lanes)
+                           if lanes and can_send_back(run_dir) else None)
+                try:
+                    st = _load_sibling("spec-tests.py")
+                    result = check(run_dir, st.spec_cwd(), log)
+                except Exception as exc:  # noqa: BLE001 — a broken preflight must not end a run
+                    result["note"] = f"preflight could not run: {type(exc).__name__}: {exc}"
+                    sys.stderr.write(f"{NAME}: {result['note']}\n")
+                if judging is not None:
+                    try:
+                        result["judges"] = judging.result()
+                    except Exception as exc:  # noqa: BLE001 — as above
+                        result["judges"] = {"answers": [], "doubted": {},
+                                            "note": f"{type(exc).__name__}: {exc}"[:300]}
+                    log.write(f"===== judges =====\n{json.dumps(result['judges'], indent=2)}\n")
     envelope = _envelope(result, run_dir, evidence)
     blob = json.dumps(envelope, indent=2)
     Path(run_dir, f"verifier_{NAME}.json").write_text(blob + "\n", encoding="utf-8")

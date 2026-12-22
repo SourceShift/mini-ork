@@ -216,3 +216,109 @@ def test_it():
     status = subprocess.run(["git", "-C", str(target), "status", "--porcelain"],
                             capture_output=True, text=True, check=True).stdout
     assert status == ""
+
+
+# ── MO_SPEC_JUDGES: tests that run but cannot be passed ──────────────────────
+
+IMPOSSIBLE = '''\
+import pkg.new_feature
+
+
+def test_union(tmp_path):
+    """Kickoff: 'an unreadable cache is a miss'."""
+    assert pkg.new_feature.run() == {"a": 1, "b": 1}
+
+
+def test_fine():
+    """Kickoff: 'x'."""
+    assert pkg.new_feature.name() == "x"
+'''
+
+
+def _says(*tests: str) -> str:
+    return "Here it is:\n" + json.dumps({"defects": [
+        {"test": t, "kind": "broken_fixture", "quote": "q", "why": f"why {t}"} for t in tests]})
+
+
+@pytest.fixture()
+def judged(tmp_path, monkeypatch, capsys):
+    """Run the verifier in this process with the model calls answered by hand."""
+    import importlib.util
+
+    from mini_ork.dispatch import providers
+    from mini_ork.dispatch.models import DispatchResult
+
+    def run(replies: dict, *, lanes: str = "one,two", spent: bool = False):
+        target = _target(tmp_path)
+        run_dir = tmp_path / "run"
+        (run_dir / "spec-tests").mkdir(parents=True)
+        (run_dir / "spec-tests" / "test_spec_x.py").write_text(IMPOSSIBLE)
+        (tmp_path / "kickoff.md").write_text("# The kickoff text\n")
+        (run_dir / "run_profile.json").write_text(
+            json.dumps({"kickoff_path": str(tmp_path / "kickoff.md")}))
+        if spent:
+            (run_dir / "revise" / "spec_test_author").mkdir(parents=True)
+        for name in list(os.environ):
+            if name.startswith(("MINI_ORK_", "MO_")):
+                monkeypatch.delenv(name)
+        monkeypatch.setenv("MINI_ORK_RUN_DIR", str(run_dir))
+        monkeypatch.setenv("MO_TARGET_CWD", str(target))
+        monkeypatch.setenv("MO_SPEC_JUDGES", lanes)
+        asked = []
+
+        def dispatch(request):
+            asked.append(request)
+            reply = replies[request.model]
+            if isinstance(reply, Exception):
+                raise reply
+            return DispatchResult(ok=bool(reply), rc=0 if reply else 1, text=reply,
+                                  error="" if reply else "timeout", model=request.model)
+
+        monkeypatch.setattr(providers, "dispatch_model", dispatch)
+        spec = importlib.util.spec_from_file_location("preflight_under_test", VERIFIER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        rc = module.main()
+        return rc, json.loads(capsys.readouterr().out), asked
+
+    return run
+
+
+def test_a_test_two_judges_name_goes_back_with_their_reasons(judged):
+    rc, envelope, asked = judged({
+        "one": _says("test_union", "test_fine"),
+        "two": _says("test_spec_x.py::test_union[a]")})
+    assert (rc, envelope["verdict"], envelope["defects"]) == (1, "fail", [])
+    reason, = envelope["reasons"]
+    assert "test_spec_x.py::test_union" in reason and "test_fine" not in reason
+    assert "one: why test_union" in reason and "two: why" in reason
+    assert "They may be wrong" in reason
+    for request in asked:
+        assert "# The kickoff text" in request.prompt and "def test_union" in request.prompt
+
+
+@pytest.mark.parametrize("replies", [
+    {"one": _says("test_union"), "two": _says("test_fine")},
+    {"one": _says("test_union"), "two": _says()},
+    {"one": _says("test_union"), "two": ""},
+    {"one": _says("test_union"), "two": '{"defects": []]}'},
+    {"one": _says("test_union"), "two": '{"defects": [{"test": "test_union"}]}'},
+    {"one": _says("test_union"), "two": RuntimeError("no such lane")},
+    {"one": _says("no_such_test"), "two": _says("no_such_test")},
+])
+def test_without_agreement_on_a_test_the_run_goes_on(judged, replies):
+    rc, envelope, _asked = judged(replies)
+    assert (rc, envelope["status"]) == (0, "vacuous")
+    assert envelope["judges"]["doubted"] == {}
+
+
+def test_a_judge_that_did_not_answer_is_named(judged):
+    _rc, envelope, _asked = judged({"one": _says("test_union"), "two": ""})
+    assert "two: no answer: timeout" in envelope["checks"][-1]["actual"]
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"spent": True}, {"lanes": "one"}, {"lanes": "one, one"}, {"lanes": ""}])
+def test_no_model_is_paid_when_its_answer_could_not_be_used(judged, kwargs):
+    rc, _envelope, asked = judged({}, **kwargs)
+    assert (rc, asked) == (0, [])
