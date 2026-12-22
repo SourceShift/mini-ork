@@ -5,8 +5,8 @@ Runs the blind spec tests on the UNCHANGED tree, before the implementer is paid
 for, and sends the author back once when a test is broken in its own code.
 
 `spec-tests.py` already abstains on such a suite, but only after a full
-implementer run. Of the 12 framework-edit runs whose last spec-test result was a
-failure, all 12 carried a defect report against the test itself
+implementer run. All 11 framework-edit runs whose last spec-test result was a
+failure carried a defect report against the test itself
 (docs/research/2026-12-22-coding-agent-verification-literature.md).
 
 What counts as broken is narrower here than in `spec-tests.py`. On an unchanged

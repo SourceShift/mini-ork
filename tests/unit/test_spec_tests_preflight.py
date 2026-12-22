@@ -314,6 +314,8 @@ def judged(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("MINI_ORK_RUN_DIR", str(run_dir))
         monkeypatch.setenv("MO_TARGET_CWD", str(target))
         monkeypatch.setenv("MO_SPEC_JUDGES", lanes)
+        # The judges' cost rows must not reach the ledger of the checkout under test.
+        monkeypatch.setenv("MINI_ORK_DB", str(tmp_path / "state.db"))
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         asked = []
