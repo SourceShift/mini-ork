@@ -51,9 +51,12 @@ _PATIENT_BUSY_MS = "60000"
 def patient_busy_ms() -> int:
     """Lock wait for writes whose loss is expensive (60 s).
 
-    ``MO_SQLITE_BUSY_MS`` still wins when it is set.
+    ``MO_SQLITE_BUSY_MS`` still wins when it is a whole number. Anything else is
+    ignored: raising here would end the pre-push review, and its hook lets a
+    push through when the review crashes.
     """
-    return int(os.environ.get("MO_SQLITE_BUSY_MS") or _PATIENT_BUSY_MS)
+    raw = os.environ.get("MO_SQLITE_BUSY_MS", "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else int(_PATIENT_BUSY_MS)
 
 
 def mo_sqlite(db: str, *sql: str) -> list[tuple]:
