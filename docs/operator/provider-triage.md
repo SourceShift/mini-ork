@@ -120,6 +120,9 @@ If a sourceable provider works in isolation but fails inside the panel:
   isolation should prevent this, but inspect for `unset` calls).
 - Check `MO_DRIFT_PROBE_TIMEOUT_SEC` — bump to 30+ if the provider is
   slow but eventually responds.
+- Check `MO_DRIFT_LENS_TIMEOUT_SEC` (default 300), the limit for one panel lens.
+  When every lens times out the verdict is INDETERMINATE and a push to main is
+  blocked. A lens that took 90 s on an idle machine can need minutes on a busy one.
 
 ## Step 4 — Common fixes
 

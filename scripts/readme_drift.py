@@ -65,7 +65,9 @@ LANES = (
 # rather than a voter that is not a coalition risk — the panel still spans 4.
 GATEKEEPER_LANE = "minimax"
 GATEKEEPER_TIMEOUT_S = 45
-LENS_TIMEOUT_S = 90
+# On a loaded machine a lens needs minutes, not seconds, and a panel whose lenses
+# all time out blocks the push without having measured anything.
+LENS_TIMEOUT_S = float(os.environ.get("MO_DRIFT_LENS_TIMEOUT_SEC") or 300)
 ARBITER_LANE = "opus"
 ARBITER_TIMEOUT_S = 120
 

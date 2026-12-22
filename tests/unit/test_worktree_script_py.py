@@ -46,6 +46,9 @@ def repo(tmp_path: Path) -> dict:
         "MINI_ORK_ROOT": str(clone),
         "MINI_ORK_WORKTREES_DIR": str(worktrees),
         "MINI_ORK_OWNERSHIP_FILE": str(worktrees / ".ownership"),
+        # The default lock is machine-wide: without this a real merge running
+        # next door makes every merge in this file time out.
+        "MINI_ORK_WORKTREE_LOCK": str(tmp_path / "lockdir"),
         # Never register throwaway test worktrees with a live ContextNest.
         "MO_CONCORD": "0",
         # `merge` rebases onto a moved origin/main, which writes commits. CI runners have no

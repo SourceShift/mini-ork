@@ -297,3 +297,11 @@ def test_the_shell_twins_are_gone(dr):
         "readme-drift-providers-doctor.sh",
     ):
         assert not (REPO / "scripts" / name).exists(), f"{name} still exists"
+
+
+@pytest.mark.parametrize("value, seconds", [(None, 300.0), ("", 300.0), ("45", 45.0)])
+def test_the_lens_timeout_is_configurable(monkeypatch, value, seconds):
+    monkeypatch.delenv("MO_DRIFT_LENS_TIMEOUT_SEC", raising=False)
+    if value is not None:
+        monkeypatch.setenv("MO_DRIFT_LENS_TIMEOUT_SEC", value)
+    assert _load().LENS_TIMEOUT_S == seconds

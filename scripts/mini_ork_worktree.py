@@ -925,6 +925,17 @@ def merge_worktree(args: list[str]) -> None:
                     print(f"[mo-worktree] push won on attempt {attempt}/{attempts} "
                           f"(main had moved {attempt - 1}× since the gate)")
                 break
+            # Only a moved main is worth another try. Anything else (a hook that
+            # refused, an unreachable remote) fails the same way five times, with
+            # its reason hidden and the lock held throughout.
+            git("-C", wt, "fetch", "origin", "main", check=False, capture=True)
+            main_now = git("-C", wt, "rev-parse", "origin/main",
+                           check=False, capture=True).stdout.strip()
+            if main_now == main_before:
+                said = f"{push.stdout or ''}\n{push.stderr or ''}".strip().splitlines()
+                die(f"push to origin/main was refused in {wt}, and main has not "
+                    "moved, so retrying cannot help. The push said:\n"
+                    + "\n".join(f"  {line}" for line in said[-25:]))
             if attempt == attempts:
                 last = (push.stderr or "").strip().splitlines()
                 die(f"push to origin/main rejected after {attempts} rebase "

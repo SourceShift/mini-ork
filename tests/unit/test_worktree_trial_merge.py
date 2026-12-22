@@ -110,3 +110,44 @@ def test_a_merge_names_the_branches_it_just_broke(repo):  # noqa: F811
     assert done.returncode == 0, done.stderr
     assert "heads-up: waiting now conflicts with main in app" in done.stdout
     assert "bystander" not in done.stdout
+
+
+def _hook(repo: dict, body: str) -> None:  # noqa: F811
+    hook = repo["clone"] / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\ncat > /dev/null\n" + body)
+    hook.chmod(0o755)
+
+
+def test_a_refused_push_stops_at_once_and_says_why(repo, tmp_path):  # noqa: F811
+    """A hook's refusal is not a lost race: five silent retries once held the
+    merge lock for 25 minutes and then blamed a main that had not moved."""
+    _branch(repo, "refused", lambda wt: (wt / "new.txt").write_text("x\n"))
+    runs = tmp_path / "runs"
+    _hook(repo, f"echo run >> '{runs}'\necho 'README panel unavailable'\nexit 1\n")
+    done = run_wt(repo, "merge", "refused", extra_env={"MINI_ORK_TEST_CMD": "true"})
+    said = done.stdout + done.stderr
+    assert done.returncode != 0
+    assert "README panel unavailable" in said and "main has not moved" in said
+    assert "moving faster" not in said
+    assert runs.read_text().count("run") == 1
+
+
+def test_a_push_that_lost_the_race_is_retried(repo, tmp_path):  # noqa: F811
+    """Main moves during the first push; the second one, rebased, lands."""
+    _branch(repo, "racer", lambda wt: (wt / "mine.txt").write_text("x\n"))
+    origin = git("remote", "get-url", "origin", cwd=repo["clone"]).stdout.strip()
+    peer, once = tmp_path / "peer", tmp_path / "once"
+    git("clone", "-q", "-b", "main", origin, str(peer), cwd=tmp_path)
+    (peer / "theirs.txt").write_text("y\n")
+    git("add", "theirs.txt", cwd=peer)
+    git("-c", "user.name=p", "-c", "user.email=p@p", "-c", "commit.gpgsign=false",
+        "commit", "-qm", "peer", cwd=peer)
+    _hook(repo, f"[ -e '{once}' ] && exit 0\ntouch '{once}'\n"
+                f"env -u GIT_DIR -u GIT_WORK_TREE git -C '{peer}' push -q origin HEAD:main\n")
+    done = run_wt(repo, "merge", "racer", extra_env={"MINI_ORK_TEST_CMD": "true"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "push won on attempt 2" in done.stdout
+    git("fetch", "origin", cwd=repo["clone"])
+    names = git("ls-tree", "--name-only", "origin/main", cwd=repo["clone"]).stdout.split()
+    assert {"mine.txt", "theirs.txt"} <= set(names)
