@@ -60,7 +60,6 @@ def test_it():
 
 BROKEN = {
     "does not parse": "def test_it(:\n    pass\n",
-    "Undefined name `json`": UNDEFINED_NAME,
     "module 'sys' has no attribute 'environ'": '''\
 import sys
 
@@ -120,6 +119,25 @@ def test_a_test_broken_in_its_own_code_goes_back(tmp_path, expected):
     assert rc == 1 and envelope["pass"] is False
     message = {"does not parse": "SyntaxError"}.get(expected, expected)
     assert message in " ".join(envelope["reasons"])
+
+
+def test_an_undefined_name_is_named_by_ruff_when_it_is_installed(tmp_path):
+    pytest.importorskip("ruff")
+    rc, envelope, _target_dir = _run(tmp_path, UNDEFINED_NAME)
+    assert rc == 1 and envelope["pass"] is False
+    assert "Undefined name `json`" in " ".join(envelope["reasons"])
+
+
+def test_an_undefined_name_goes_back_without_ruff(tmp_path):
+    """ruff is a dev tool (the CI test jobs do not install it): running the test
+    must catch the same fault."""
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "ruff.py").write_text("raise SystemExit('No module named ruff')\n")
+    rc, envelope, _target_dir = _run(tmp_path, UNDEFINED_NAME, PYTHONPATH=str(hidden))
+    assert rc == 1 and envelope["pass"] is False
+    reasons = " ".join(envelope["reasons"])
+    assert "name 'json' is not defined" in reasons and "Undefined name" not in reasons
 
 
 WAITING_FOR_THE_FEATURE = {
