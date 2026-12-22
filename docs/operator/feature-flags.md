@@ -189,6 +189,7 @@ touched set is the child's working tree ∪ untracked ∪ `pre-implementer-ref�
 
 | Variable | Default | Effect |
 |---|---|---|
+| `MO_APPLY_CONFIRM` | `"0"` | `1` scores a candidate a second time, from scratch, before `mini-ork apply` promotes it, and quarantines it when the gain does not repeat. Also records how many tasks flipped between the two runs (the noise). Can double the probe spend of a promotion |
 | `MO_APPLY_CERTIFICATE` | `"0"` | Anytime-valid promotion certificate (test-by-betting e-value) + per-class alpha ledger on the measured apply path |
 | `MO_APPLY_CERT_ALPHA` | `"0.05"` | Per-class error budget; values above `0.2` are refused unless the loose override below is set |
 | `MO_APPLY_CERT_ALPHA_ALLOW_LOOSE` | `"0"` | Accept an alpha above the `0.2` guardrail (the pre-flight refuses otherwise) |

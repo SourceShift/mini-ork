@@ -51,6 +51,10 @@ Env contract (identical to bash):
     MO_APPLY_PROBE_MAX_TASKS      probe scorer: max probes per eval (default 2)
     MO_APPLY_PROBE_BUDGET_USD     probe scorer: spend ceiling (default 2.0)
     MO_APPLY_PROBE_TIMEOUT_S      probe scorer: per-launch timeout (default 600)
+    MO_APPLY_CONFIRM=1            score a candidate a second time, from scratch,
+                                  before promoting it; quarantine it when the
+                                  gain does not repeat (default OFF: it can
+                                  double the probe spend of a promotion)
     MO_APPLY_FORCE_REGRESSION=1   test seam: forces a regression score
     MO_APPLY_HARNESS_TARGETS=1    opt-in: include harness.<recipe>.<node>
                                   targets in auto_sweep (default OFF, kickoff
@@ -915,6 +919,38 @@ def evaluate_gate(candidate_id: str, utility_before: float,
 # ─────────────────────────────────────────────────────────────────────────────
 # apply_materialize_candidate
 # ─────────────────────────────────────────────────────────────────────────────
+def _confirm_gain(first: dict, second: dict | None) -> tuple[bool, str]:
+    """``(repeated, note)`` for a second, independent scoring of one candidate.
+
+    The best of several candidates looks better than it is, because luck helped
+    pick it, so a gain has to survive a run that played no part in picking it.
+    The second run must clear the same bar as the first. ``flipped`` counts the
+    tasks whose candidate outcome differs between the runs: the measured
+    run-to-run noise, without which a gain has nothing to be compared to.
+    """
+    if not second or not second.get("n"):
+        return False, "the second run measured nothing"
+    dt = float(os.environ.get("MO_APPLY_NONREGRESSION_DELTA", "0.0"))
+    tolerance = int(os.environ.get("MO_APPLY_REGRESSION_TOLERANCE", "0"))
+    vectors = []
+    for result in (first, second):
+        try:
+            pt = json.loads(result.get("pertask_json") or "{}")
+            vectors.append({str(i): (int(b), int(a)) for i, b, a in zip(
+                pt.get("ids") or [], pt.get("before") or [], pt.get("after") or [])})
+        except (TypeError, ValueError):
+            vectors.append({})
+    old, new = vectors
+    lost = sum(1 for b, a in new.values() if b and not a)
+    shared = old.keys() & new.keys()
+    flipped = sum(1 for i in shared if old[i][1] != new[i][1])
+    gains = [float(r["after"]) - float(r["before"]) for r in (first, second)]
+    note = (f"first={gains[0]:+.2f} second={gains[1]:+.2f} n={second['n']} "
+            f"lost={lost} flipped={flipped}/{len(shared)} "
+            f"cost=${float(second.get('cost_usd') or 0.0):.2f}")
+    return gains[1] > dt and lost <= tolerance, note
+
+
 def materialize_candidate(task_class: str, target_kind: str, target_name: str,
                           source_kind: str, source_id: str,
                           suggested_change: str, db: str | None = None) -> str:
@@ -1574,19 +1610,22 @@ def apply_run(task_class: str, target_kind: str, target_name: str,
     utility_after = ""
     if scorer in ("probe", "code"):
         from mini_ork.learning import probe_scorer as _ps  # deferred: cycle-safe
-        try:
+
+        def _measure() -> dict | None:
             if scorer == "code":
                 # A code candidate is a PATCH against the framework tree, not a
                 # directive appended to a prompt: the directive args do not
                 # apply and are deliberately not passed. Both scorers share the
                 # same result shape, so the gate below is unchanged.
-                probe_result = _ps.probe_score_code(
+                return _ps.probe_score_code(
                     task_class, os.environ.get("MO_APPLY_CODE_PATCH", ""))
-            else:
-                probe_result = _ps.probe_score(
-                    task_class, target_file, suggested_change,
-                    source_ref=f"{source_kind}:{source_id}" if source_id else "",
-                    context=parsed.get("signal", ""))
+            return _ps.probe_score(
+                task_class, target_file, suggested_change,
+                source_ref=f"{source_kind}:{source_id}" if source_id else "",
+                context=parsed.get("signal", ""))
+
+        try:
+            probe_result = _measure()
         except RuntimeError as exc:
             sys.stderr.write(f"[probe-scorer] {exc}\n")
             probe_result = None
@@ -1758,6 +1797,18 @@ def apply_run(task_class: str, target_kind: str, target_name: str,
                     " | cost_per_solved_task: unmeasured "
                     "(per-arm costs missing)"
                 )
+
+    # 4a'. Confirmation. Only a candidate about to be promoted on a real
+    #      measurement pays for a second one.
+    if (gate_decision == "promoted" and probe_result is not None
+            and os.environ.get("MO_APPLY_CONFIRM", "0") == "1"):
+        try:
+            repeated, note = _confirm_gain(probe_result, _measure())
+        except RuntimeError as exc:
+            repeated, note = False, f"the second run failed: {exc}"
+        gate_rationale += f" | confirm: {'repeated' if repeated else 'NOT repeated'} ({note})"
+        if not repeated:
+            gate_decision = "quarantined"
 
     # 4b. Evaluator honesty. The mock scorer and the gepa placeholder fabricate
     #     utility numbers (mock centers after≈0.55 against a 0.0 baseline → the
