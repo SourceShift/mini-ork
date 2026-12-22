@@ -28,9 +28,9 @@
 <p align="center"><sub>A sample run in the mini-ork IDE: classify → plan → implement → verify → three review lenses on three model families → publish, then each changed file waits for Keep or Reject. The shipped <code>code-fix</code> recipe uses one reviewer. From the <a href="https://miniork.dev/">walkthrough</a> · <a href="https://miniork.dev/media/mini-ork-demo.mp4">full-quality video</a>.</sub></p>
 
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
-models: **classify → plan → execute → verify → reflect → improve**. Every verdict comes
-from what the code actually did when it ran — tests, type checks, schemas, execution in
-an isolated sandbox — not a model's opinion of its own output.
+models: **classify → plan → execute → verify → reflect → improve**. For code changes,
+every verdict comes from what the code actually did when it ran — tests, type checks,
+execution in an isolated sandbox — not a model's opinion of its own output.
 
 This page is the install guide. For the argument behind the project, see
 [Why mini-ork exists](docs/WHY.md).
@@ -71,17 +71,17 @@ runtime does not need it; see [docs/UI.md](docs/UI.md) to build the IDE.
 
 ### Install as a Python package
 
-The same runtime is published to [PyPI](https://pypi.org/project/mini-ork/) for
-applications that want to *embed* mini-ork rather than run it:
+Every [release](https://github.com/SourceShift/mini-ork/releases) carries a wheel for
+applications that want to *embed* mini-ork rather than run it. It is not on PyPI yet:
 
 ~~~bash
-pip install mini-ork          # or: uv add mini-ork
+pip install https://github.com/SourceShift/mini-ork/releases/download/v0.12.0/mini_ork-0.12.0-py3-none-any.whl
 ~~~
 
 That gives you the in-process primitives — `Crucible` (execution-anchored
 verification), `dispatch_model` (heterogeneous model dispatch), `memory` and
 `router` — plus the typed spec objects, the extension registries, and a
-`mini-ork-python` entry point that prints the package version as a smoke check.
+`mini-ork-python` entry point as a smoke check.
 
 It does **not** give you a runner. `recipes/`, `schemas/`, `config/`, `bin/mini-ork`
 and the installer live in the checkout, and the `MiniOrk` orchestrator shells out
@@ -89,8 +89,8 @@ to `bin/mini-ork` — so it needs `root=` (or `MINI_ORK_ROOT`) pointing at a
 checkout. For the full system, use the installer above.
 
 See [docs/PYTHON-SDK.md](docs/PYTHON-SDK.md) for both layers, and
-[docs/operator/pypi-publish.md](docs/operator/pypi-publish.md) for how a release
-reaches PyPI.
+[docs/operator/pypi-publish.md](docs/operator/pypi-publish.md) for how releases will
+reach PyPI.
 
 ## First run: `mini-ork onboard`
 
@@ -187,9 +187,8 @@ mini-ork onboard                      # initialize the project
 mini-ork providers configure <lane>   # hidden prompt; keys never touch argv
 mini-ork doctor                       # preflight with a verdict; ends with one Next: command
 
-cp ~/.local/share/mini-ork/examples/01-hello-world/kickoff.md ./kickoff.md
-
-# Check the wiring first: no model calls, no spend.
+# Write kickoff.md for one small bug (see below), then check the wiring:
+# no model calls, no spend.
 MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md
 mini-ork validate
 
@@ -197,8 +196,11 @@ mini-ork validate
 mini-ork run code-fix ./kickoff.md
 ~~~
 
-A kickoff states the target repository, allowed files, intended artifact, and the
-command or rule that proves success. Run artifacts land in `.mini-ork/runs/`, recorded
+Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
+which files may change, and, under `## Verification commands`, the test command that
+proves the fix. `code-fix` publishes only when a test fails on the old code and passes on
+the new code, so an edit that only touches documentation is not a good first run; the
+`docs` recipe is for those. Run artifacts land in `.mini-ork/runs/`, recorded
 state in `.mini-ork/state.db`. Review `.mini-ork/config/agents.yaml` to change which
 lane serves which role.
 
@@ -236,11 +238,14 @@ or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### Verification the agents cannot talk their way past
 
-Every verdict is execution evidence. A recipe's verifiers run a tamper guard, the test
-suite, a base replay (the test must fail on the old code) and a mutation-adequacy check.
-A second model lane writes blind spec tests from the kickoff before the implementer
-starts, and the implementer cannot edit them. The publisher's gate chain refuses anything
-that did not pass, and a reviewer model may veto a result but can never create a pass.
+For code changes, verdicts rest on execution evidence. `code-fix` runs a tamper guard,
+the test suite, a base replay (a test must fail on the old code) and a mutation-adequacy
+check. In `code-fix` and `framework-edit`, a separate model lane writes blind tests from
+the kickoff before the implementer starts, and the implementer cannot edit them. Other
+recipes use fixed checks suited to their output, such as completeness, sources or report
+shape. Those show that the artifact is complete, not that code works. The publisher's gate
+chain refuses anything that did not pass, and a reviewer model may veto a result but can
+never create a pass.
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
 UNVERIFIED when it cannot prove either way. On an adversarial SWE-bench corpus, 21 of 21
 PROVEN verdicts were correct with 0 false completions; the method and its limits are in
@@ -266,9 +271,11 @@ minority of routes. Lifecycle and status:
 mini-ork edits mini-ork through the same recipe graph: `framework-edit` (verified
 self-edits with blind spec tests), `self-improve` (scan, lenses, synthesis, implement,
 gates), `rsi-technique-review` (reads the literature and proposes techniques to build) and
-`goal-loop`. A learned change must pass a hackability audit and a verifier audit, then a
-non-regression gate on frozen probes against a blind-rerun control arm, and every promoted
-version keeps a rollback pointer. The apply loop that rewrites prompts unattended ships
+`goal-loop`. A learned change must pass a non-regression gate on frozen probes against a
+blind-rerun control arm, and every promoted version keeps a rollback pointer. A
+hackability audit and a verifier audit also run on each candidate; by default they only
+record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
+promotion. The apply loop that rewrites prompts unattended ships
 **off by default** (see the warning below). `framework-edit` is the most-run recipe. On
 2026-10-23 `self-improve` found, implemented and validated a fix to its own loop, and a
 person reviewed it before it was merged. Details:
@@ -323,7 +330,7 @@ Your source checkouts and git history are never touched.
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
 | Rust 1.80+ | only for ContextNest and the IDE crate |
-| Model access | one configured provider lane for real runs; dry runs need none |
+| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `codex_lens`, which writes the blind tests. Two model families keep those tests independent of the implementer |
 
 ## Learn more
 

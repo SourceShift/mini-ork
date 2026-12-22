@@ -18,8 +18,8 @@ The `code-fix` recipe executes the universal task loop — **Classify → Plan �
 # Run against your own kickoff file:
 mini-ork run code-fix path/to/kickoff.md
 
-# Or use the bundled example:
-mini-ork run code-fix examples/01-hello-world/kickoff.md
+# Or list the nodes without a model call, using the bundled example:
+MINI_ORK_DRY_RUN=1 mini-ork run code-fix examples/01-hello-world/kickoff.md
 ```
 
 `mini-ork run code-fix` exits 0 on APPROVE + publish, 1 on unresolved gate failure.

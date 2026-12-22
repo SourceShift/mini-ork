@@ -12,12 +12,13 @@ mini-ork is usable two ways, and they compose:
 ## Install
 
 ```bash
-pip install mini-ork                 # primitives + typed objects, from PyPI
+# primitives + typed objects, from the release (not on PyPI yet)
+pip install https://github.com/SourceShift/mini-ork/releases/download/v0.12.0/mini_ork-0.12.0-py3-none-any.whl
 pip install -e '.[full]'             # from a checkout; adds the CLI + runner
 python3 -c "import mini_ork; print(sorted(dir(mini_ork)))"
 ```
 
-The PyPI wheel carries **code only**: the primitive modules, the typed spec
+The wheel carries **code only**: the primitive modules, the typed spec
 objects, the extension registries, and the `mini-ork-python` smoke entry point.
 `recipes/`, `schemas/`, `config/` and `bin/mini-ork` are checkout-only, so the
 orchestrator layer needs a checkout:

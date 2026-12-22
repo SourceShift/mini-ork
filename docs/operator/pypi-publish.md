@@ -1,6 +1,9 @@
 # Publishing the Python package to PyPI
 
-`mini-ork` ships to [PyPI](https://pypi.org/project/mini-ork/) on every `v*` tag.
+`mini-ork` is set up to ship to PyPI on every `v*` tag, but the publisher is not
+registered yet: no version is on PyPI, and releases carry the wheel instead. When the
+first one is published, change the install commands in `README.md` and
+`docs/PYTHON-SDK.md`.
 Two paths exist, and one config (a repository tag) selects between them:
 
 | Tier | Who it is for | Credential | Where it runs |
@@ -20,7 +23,7 @@ The wheel carries **code and its runtime data — not a runner**:
 - the two tracked non-Python files the code opens at runtime —
   `mini_ork/acp_orchestrator/prompt.md` and
   `mini_ork/gates/probes/artifact_contract_probes.json`,
-- one entry point: `mini-ork-python` (a smoke check that prints the version).
+- one entry point: `mini-ork-python` (a smoke check).
 
 It does **not** carry `recipes/`, `schemas/`, `config/`, `bin/mini-ork` or the
 installer. Those live in the checkout, so the `MiniOrk` orchestrator needs

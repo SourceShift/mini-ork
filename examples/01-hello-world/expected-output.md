@@ -1,100 +1,49 @@
-# Expected Output: 01-hello-world
+# Expected output: 01-hello-world
 
-## Command
-
-```bash
-mini-ork run code-fix examples/01-hello-world/kickoff.md
-```
-
-## Orchestrator Console Output
+From a dry run of mini-ork 0.12.0 in an empty git repository. Paths are shortened, and
+run ids and process ids differ each time. Later versions may add or remove nodes.
 
 ```
-[mini-ork] run           run-20260530-143201-a3f9
-[mini-ork] recipe        code-fix v0.1.0
-[mini-ork] kickoff       examples/01-hello-world/kickoff.md
-─────────────────────────────────────────────────────────────────
- mini-ork code-fix                         run=run-20260530-143201-a3f9
-─────────────────────────────────────────────────────────────────
+$ MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md
+task_class=code_fix
+workflow_version=latest
+kickoff=./kickoff.md
+[dry-run] would write task_class=code_fix to DB run row
+profile_path=.mini-ork/runs/run-1797965415-88959/run_profile.dryrun.json
+profile_status=needs_answers
+profile_confidence=0.65
+profile_questions=["What command should prove this run succeeded?"]
+plan_path=.mini-ork/runs/run-1797965415-88959/plan.dryrun.json
+task_class=code_fix
+    nodes:    16 (from workflow.yaml)
+[dry-run] would dispatch node_id=planner node_type=planner model_lane=planner: planner
+[dry-run] would dispatch node_id=independent_check_author node_type=researcher model_lane=codex_lens: independent_check_author
+[dry-run] would dispatch node_id=implementer node_type=implementer model_lane=worker: implementer
+[dry-run] would dispatch node_id=typecheck node_type=verifier model_lane=verifier: typecheck
+[dry-run] would dispatch node_id=fallbacks node_type=verifier model_lane=verifier: fallbacks
+[dry-run] would dispatch node_id=security node_type=verifier model_lane=verifier: security
+[dry-run] would dispatch node_id=hypotheses node_type=verifier model_lane=verifier: hypotheses
+[dry-run] would dispatch node_id=deception node_type=verifier model_lane=verifier: deception
+[dry-run] would dispatch node_id=test node_type=verifier model_lane=verifier: test
+[dry-run] would dispatch node_id=dependencies node_type=verifier model_lane=verifier: dependencies
+[dry-run] would dispatch node_id=security_oracle node_type=verifier model_lane=verifier: security_oracle
+[dry-run] would dispatch node_id=reviewer node_type=reviewer model_lane=reviewer: reviewer
+[dry-run] would dispatch node_id=eval node_type=eval model_lane=judge: eval
+[dry-run] would dispatch node_id=publisher node_type=publisher model_lane=publisher: publisher
+[dry-run] would dispatch node_id=contributor node_type=contributor model_lane=contributor: contributor
+  [skip] rollback — no failures (escalates_to edge not triggered)
+  [verdict] run-level verdict.dryrun.json: pass (failed_nodes=0)
 
-[classify]  task_class=code_fix  risk=medium  confidence=0.96
-
-[plan]      model=claude-sonnet-4-5
-[plan]      objective: Add session-token-rotation entry to CHANGELOG.md under [Unreleased]
-[plan]      steps: 1  estimated_lines_changed: 5
-[plan]      success_check: grep -A3 "## [Unreleased]" CHANGELOG.md returns ≥1 bullet
-[plan]      done
-
-[implement] model=claude-sonnet-4-5
-[implement] step 1/1: edit CHANGELOG.md — insert entry under [Unreleased]
-[implement] files_changed: CHANGELOG.md
-[implement] confidence=0.95
-[implement] done
-
-[verify]    typecheck.sh
-[verify]    command: (no typecheck tool detected — skipped)
-[verify]    result: PASS
-
-[verify]    test.sh
-[verify]    command: (no test runner detected — skipped)
-[verify]    result: PASS
-
-[review]    model=claude-opus-4-5
-[review]    verifier_typecheck: pass=true
-[review]    verifier_test:      pass=true
-[review]    diff: 5 lines changed in CHANGELOG.md
-[review]    scope: CHANGELOG.md matches plan — ok
-[review]    verdict: APPROVE
-
-[publish]   committing: CHANGELOG.md
-[publish]   commit: 7c3a1f2d
-[publish]   message: "feat(changelog): add session-token-rotation to [Unreleased]"
-
-─────────────────────────────────────────────────────────────────
- mini-ork DONE                  run=run-20260530-143201-a3f9  verdict=APPROVE
-─────────────────────────────────────────────────────────────────
- CHANGELOG.md   APPROVE
- elapsed=2m 31s   cost=$0.19   tokens=4106
+execute: all nodes complete
+{
+  "verdict": "dry-run",
+  "artifact_path": "",
+  "task_class": "code_fix",
+  "pass_count": 0,
+  "fail_count": 0,
+  "results": []
+}
 ```
 
-## Resulting CHANGELOG.md Diff
-
-```diff
---- a/CHANGELOG.md
-+++ b/CHANGELOG.md
-@@ -3,6 +3,12 @@
- ## [Unreleased]
- 
-+### Added
-+- Session token rotation: tokens now expire after 24 h idle and are
-+  automatically refreshed on the next authenticated request, reducing
-+  the blast radius of a leaked token.
-+
- ## [0.3.1] - 2026-05-28
-```
-
-## Committed Result
-
-```
-commit 7c3a1f2d
-Author: mini-ork worker <worker@mini-ork.local>
-Date:   Fri May 30 14:32:48 2026
-
-feat(changelog): add session-token-rotation to [Unreleased]
-
-Generated by mini-ork run run-20260530-143201-a3f9.
-Recipe: code-fix v0.1.0. Verdict: APPROVE.
-Model: claude-sonnet-4-5 (planner+implementer) · claude-opus-4-5 (reviewer)
-Cost: $0.19 · Tokens: 4106
-```
-
-## Run State
-
-```bash
-# Inspect the run log directory:
-ls .mini-ork/runs/run-20260530-143201-a3f9/
-# verifier_typecheck.log  verifier_test.log  plan.json  implementer_summary.json  reviewer_verdict.json
-
-# Read the reviewer verdict:
-cat .mini-ork/runs/run-20260530-143201-a3f9/reviewer_verdict.json
-# {"verdict":"APPROVE","rationale":"...","evidence":[...],"suggested_changes":[]}
-```
+The `pass` in `verdict.dryrun.json` means that no node failed, because none ran. It says
+nothing about the change. The last verdict, `dry-run`, is the one to read.

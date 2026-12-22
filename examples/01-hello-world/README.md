@@ -1,91 +1,50 @@
-# Example 01 — Hello World: Add a CHANGELOG Entry
+# Example 01 — Hello World: check your install for free
 
-The smallest possible mini-ork task. One file changed, no external services.
-Use this to verify your install and confirm the `code-fix` recipe runs end-to-end
-before trying anything larger.
+The smallest kickoff mini-ork ships: add one line to a changelog. Run it with
+`MINI_ORK_DRY_RUN=1` to see the whole recipe walked without a model call or any spend.
+
+> **Do not use this kickoff for a real run.** `code-fix` publishes only when a test fails
+> on the old code and passes on the new code. A changelog edit has no such test, so a real
+> run spends money and then refuses to publish. For a first real run, pick a small bug in a
+> repository with a test suite; the [main README](../../README.md#your-first-verified-workflow) shows how.
 
 ## Prerequisites
 
 | Requirement | Check |
 |---|---|
-| mini-ork installed | `mini-ork version` → `mini-ork 0.1.0` |
-| Repo with a `CHANGELOG.md` | any git repo works |
-| `sqlite3` 3.35+ | `sqlite3 --version` |
-| `jq` 1.6+ | `jq --version` |
-| `claude` CLI | `claude --version` (skip: smoke-test mode runs without it) |
+| mini-ork installed | `mini-ork version` |
+| A git repository | any one works; the dry run edits no source file |
+| Python 3.11+ | `python3 --version` |
+
+No provider key is needed for a dry run.
 
 ## Command
 
 ```bash
-# From the root of any git repo that has a CHANGELOG.md:
-cp ~/ps/mini-ork/examples/01-hello-world/kickoff.md ./kickoff.md
-mini-ork run code-fix kickoff.md
+# From the root of any git repository. <mini-ork> is ~/.local/share/mini-ork for the
+# installer, or your clone.
+cp <mini-ork>/examples/01-hello-world/kickoff.md ./kickoff.md
+MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md
 ```
 
-Expected wall-clock time: **2 – 5 minutes**.
-Expected cost: **~$0.10 – $0.25** (planner + implementer + reviewer, Sonnet/Sonnet/Opus).
+It takes a few seconds and costs nothing.
 
-## What Happens
+## What happens
 
-```
-kickoff.md
-    │
-    ▼
-classifier — detects task_class=code_fix (confidence ≥ 0.90)
-    │
-    ▼
-planner (Sonnet) — emits plan.json: 1 step, edits CHANGELOG.md
-    │
-    ▼
-implementer (Sonnet) — applies Edit to CHANGELOG.md, emits implementer_summary.json
-    │
-    ├──▶ verifier/typecheck.sh — auto-detects no typecheck tool → PASS (skipped)
-    │
-    └──▶ verifier/test.sh — detects npm test if present, else skipped → PASS
-              │
-              ▼
-reviewer (Opus) — reads diff + verifier results → verdict=APPROVE
-              │
-              ▼
-publisher — commits CHANGELOG.md on feature branch
-              │
-              ▼
-state.db — verdict=APPROVE recorded
-```
+1. The kickoff is classified as `code_fix`.
+2. A run profile and a placeholder plan are written under `.mini-ork/runs/<run_id>/`.
+3. Every node of the recipe is listed with the model lane it would use. None is started.
+4. The run ends with `"verdict": "dry-run"` and exit code 0.
 
-## Verification
+[expected-output.md](expected-output.md) shows the output of a real dry run.
 
-After `mini-ork run code-fix` exits 0:
-
-```bash
-# Confirm the entry was added:
-grep -A5 "\[Unreleased\]" CHANGELOG.md
-
-# Inspect the run log:
-ls .mini-ork/runs/
-
-# Inspect the run in state.db (if mini-ork init was run in this repo):
-sqlite3 .mini-ork/state.db \
-  "SELECT id, status, verdict, cost_usd FROM runs ORDER BY created_at DESC LIMIT 1;"
-```
+`profile_status=needs_answers` is expected here. The kickoff names no command that proves
+the change worked, which is the reason a real run could not succeed either.
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| `mini-ork: command not found` | install.sh not run | `bash ~/ps/mini-ork/install.sh` |
-| `sqlite3: command not found` | sqlite3 missing | `brew install sqlite3` / `apt install sqlite3` |
-| `no recipe found: code-fix` | recipes dir not on path | check `MINI_ORK_ROOT` points to `~/ps/mini-ork` |
-| Worker exits non-zero | `claude` CLI not authenticated | `claude auth login` |
-| Reviewer issues REQUEST_CHANGES | Worker touched extra file | check kickoff scope; set `MINI_ORK_TYPECHECK_CMD=""` to skip typecheck |
-| Cost higher than expected | Wrong model lane routed | add `model_lane: worker: claude-sonnet-4-5` override in kickoff |
-
-## What changed from v0.0
-
-- Command changed from `mini-ork deliver kickoff.md` to `mini-ork run code-fix kickoff.md`.
-- The `code-fix` recipe now drives the run via `workflow.yaml` (explicit node graph).
-- Verifier scripts (`typecheck.sh`, `test.sh`) replaced the old inline BDD runner.
-- Reviewer prompt is now the generic `recipes/code-fix/prompts/reviewer.md` — no
-  project-specific rules baked in.
-- Cost estimate updated: planner + reviewer adds ~$0.10 overhead vs the old
-  single-worker path, but review quality is substantially higher.
+| Symptom | Fix |
+|---|---|
+| `mini-ork: command not found` | Run the installer again, or open a new shell so `PATH` is reloaded |
+| `no recipe found: code-fix` | `MINI_ORK_ROOT` points at something that is not a mini-ork checkout; unset it |
+| Anything else | `mini-ork doctor` checks the setup and ends with the next command to run |

@@ -105,8 +105,14 @@ mini-ork validate --recipe code-fix          # static checks, each with a Fix: h
 MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md   # no model call, no spend
 ```
 
+The example kickoff is for this dry run only. It edits a changelog, and `code-fix`
+publishes only when a test fails on the old code and passes on the new code, so a real
+run of it is refused after spending money.
+
 Only when the dry run is clean should the operator start a real run, and that is
-their decision, not yours: `mini-ork run code-fix ./kickoff.md`.
+their decision, not yours. It needs a kickoff for a real, small bug in a repository with a
+test suite, with the test command under `## Verification commands`:
+`mini-ork run code-fix ./kickoff.md`.
 
 ## Handover
 
