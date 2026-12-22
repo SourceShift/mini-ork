@@ -326,10 +326,11 @@ def test_action_steps_run_upload_and_summarize():
     doc = _load_action()
     steps = doc["runs"]["steps"]
     uses = {step.get("uses") for step in steps}
-    assert "actions/setup-python@v5" in uses
+    # The major version is Dependabot's to move; the test pins the action, not it.
+    assert any(str(u).startswith("actions/setup-python@v") for u in uses)
     assert "github/codeql-action/upload-sarif@v3" in uses
 
-    setup = next(s for s in steps if s.get("uses") == "actions/setup-python@v5")
+    setup = next(s for s in steps if str(s.get("uses")).startswith("actions/setup-python@v"))
     with_ = setup.get("with") or {}
     assert "inputs.python-version" in str(with_.get("python-version", ""))
 
