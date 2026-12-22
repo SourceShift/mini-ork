@@ -61,7 +61,9 @@ from mini_ork.web.db import db_for
 # spec-driven-delivery run whose ``gates-materialize`` verifier wrote
 # ``pass: false`` still reached case 5 as "Failed at ?". Retires the case-5
 # caches those runs are holding.
-HINT_VERSION = 5
+# v6 (2026-12-22): the blocked branch (case 1.75) — an implementer that stopped at
+# a wall and wrote why is a ``person`` action, not "cause not classified".
+HINT_VERSION = 6
 CACHE_FILENAME = "retry-hint.json"
 
 # needs_change kinds whose retry needs no change: re-running the step IS the fix.
@@ -1158,6 +1160,47 @@ def _case_stopped(notes: str, run_id: str) -> dict[str, Any] | None:
     }
 
 
+def _case_blocked(home: Path, run_dir: Path, run_id: str) -> dict[str, Any] | None:
+    """Case 1.75 — the implementer stopped at a wall and wrote down why.
+
+    Sending it back meets the same wall, so this is a person's action. Evaluated
+    BEFORE the reviewer cases: in a revise round the earlier ``needs_revision``
+    artefact is still in the run dir and would call the wall a code problem.
+    """
+    events = _run_node_events(home, run_id)
+    if not events:
+        return None
+    from mini_ork.acp.task_state import _failing_node
+    failing = _failing_node(events)
+    if failing is None or failing[1] != "impl_blocked":
+        return None
+    node = failing[0]
+    from mini_ork.cli.execute_handlers import blocked_report_path
+    report = blocked_report_path(str(run_dir), node)
+    try:
+        text = Path(report).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        text = ""
+    reason, _, detail = text.partition("\n")
+    return {
+        "version": HINT_VERSION,
+        "run_id": run_id,
+        "failed_node": node,
+        "retryable": False,
+        "strategy": "none",
+        "from_node": node,
+        "needs_change": {
+            "kind": "person",
+            "summary": reason.strip().lstrip("# ")[:300] or f"{node} stopped at a wall",
+            "detail": detail.strip()[:800],
+            "evidence": report if text else "",
+        },
+        "notes": [],
+        "command": "",
+        "computed_at": _now_iso(),
+    }
+
+
 def _case_not_started(home: Path, run_dir: Path, run_id: str, notes: str,
                       nodes: list[dict[str, Any]],
                       edges: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -2120,6 +2163,11 @@ def compute(home: Path, run_id: str) -> dict[str, Any] | None:
     nodes, edges = _recipe_workflow(home, recipe)
     if not nodes:
         nodes = _nodes_from_events(home, run_id)
+
+    # Case 1.75 — an implementer that stopped at a wall needs a person.
+    blocked_hint = _case_blocked(home, run_dir, run_id)
+    if blocked_hint is not None:
+        return blocked_hint
 
     # Case 1.8 — a reviewer escalate is a person action, not a code revision.
     # It must run BEFORE the reviewer/verifier cases: ``escalate`` is

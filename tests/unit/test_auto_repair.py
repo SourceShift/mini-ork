@@ -944,3 +944,64 @@ def test_reviewer_needs_revision_with_events_still_revises(home, monkeypatch, sp
 
     assert decision["action"] == "revise"
     assert decision["from_node"] == "implementer"
+
+
+def _seed_blocked_implementer(home: Path) -> Path:
+    """A revise round whose implementer hit a wall: the first round's
+    ``needs_revision`` verdict is still in the run dir."""
+    run_dir = _seed(home)
+    _seed_reviewer_failure(home, finish_reason="verdict_revise")
+    (run_dir / "review-verdict.json").write_text(json.dumps({
+        "verdict": "needs_revision", "notes": ["the grid columns are misaligned"],
+    }))
+    (run_dir / "blocked-implementer.md").write_text(
+        "# The billing API key does not exist\n\nTraceback (most recent call last):\n"
+        "KeyError: BILLING_KEY\nUnblock: add it to the vault.\n")
+    con = sqlite3.connect(home / "state.db")
+    for i, (event, finish) in enumerate((("node_start", ""), ("node_end", "impl_blocked"))):
+        con.execute(
+            "INSERT INTO run_events (event_id, run_id, event_type, payload_json, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (f"{RUN}-impl-{i}", RUN, event,
+             json.dumps({"node_id": "implementer", "node_type": "implementer",
+                         "finish_reason": finish}), T0 + 60 + i),
+        )
+    con.commit()
+    con.close()
+    return run_dir
+
+
+def test_a_blocked_implementer_hands_the_run_to_a_person_with_its_reason(
+        home, monkeypatch, spawned):
+    _seed_blocked_implementer(home)
+    asked = []
+    import mini_ork.recovery.diagnoser_llm as llm
+    monkeypatch.setattr(llm, "diagnose_with_model", lambda *a, **k: asked.append(a))
+
+    decision = ar.decide(home, RUN)
+
+    assert decision["action"] == "human"
+    assert decision["from_node"] == "implementer"
+    assert decision["reason"] == (
+        "the implementer stopped at a wall: The billing API key does not exist")
+    assert asked == [], "it named the cause; no model may be paid to guess it"
+    ar.apply(home, RUN, decision)
+    assert _recover_spawns(spawned) == []
+
+
+def test_a_later_attempt_that_got_past_the_wall_is_not_blocked(home, monkeypatch, spawned):
+    _seed_blocked_implementer(home)
+    con = sqlite3.connect(home / "state.db")
+    for node, finish, at in (("implementer", "done", 70), ("reviewer", "verdict_revise", 80)):
+        con.execute(
+            "INSERT INTO run_events (event_id, run_id, event_type, payload_json, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (f"{RUN}-{node}-late", RUN, "node_end",
+             json.dumps({"node_id": node, "node_type": node, "finish_reason": finish}), T0 + at),
+        )
+    con.commit()
+    con.close()
+
+    decision = ar.decide(home, RUN)
+
+    assert decision["action"] == "revise"

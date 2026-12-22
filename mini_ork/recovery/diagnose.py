@@ -11,6 +11,7 @@ node. This module adds exactly that answer, as a first-match-wins rule set:
   * ``R1b`` publisher withheld with unproven levels      → change / verify / reverify
   * ``R2``  traceback inside mini-ork's own source       → engine / <stage> / fix_epic
   * ``R3``  infra or provider trouble                    → provider / execute / retry
+  * ``RB``  the implementer stopped at a wall and said so → kickoff / execute / owner
   * ``R4``  a reviewer asked for a revision              → change / review / revise
   * ``R5``  a verifier refuted the change                → change / verify / revise
   * ``R6``  a node started and never ended               → user / none ( ``killed-by-user`` )
@@ -693,6 +694,28 @@ def _log_traceback_evidence(run_dir: Path) -> list[dict[str, str]]:
     return []
 
 
+def _rule_blocked(home: Path, run_id: str, ends: dict[str, dict[str, Any]],
+                  failed_node: str | None, fail_reason: str) -> dict[str, Any] | None:
+    """RB — the implementer stopped at a wall and wrote down why.
+
+    It already named the cause, so no model has to guess it. Placed before the
+    log-reading rules: a report about a missing service may quote a traceback
+    or a provider error, and neither makes the wall theirs.
+    """
+    if fail_reason != "impl_blocked":
+        return None
+    change = (_hint(home, run_id) or {}).get("needs_change") or {}
+    reason = str(change.get("summary") or "it gave no reason")
+    return _result(
+        run_id, rule_id="RB", layer=LAYER_KICKOFF, stage="execute", node=failed_node,
+        confidence=0.95,
+        evidence=[_ev("artifact", str(change.get("evidence") or "run_events"), reason)],
+        routes_to=ROUTE_OWNER,
+        summary=f"the implementer stopped at a wall: {reason}",
+        ends=ends,
+    )
+
+
 def _rule_framework_error(run_dir: Path, run_id: str, ends: dict[str, dict[str, Any]],
                           failed_node: str | None, fail_reason: str, log: str
                           ) -> dict[str, Any] | None:
@@ -1016,6 +1039,7 @@ def _diagnose(home: Path, run_id: str) -> dict[str, Any]:
         lambda: _rule_frozen_refusal(run_dir, run_id, ends),
         lambda: _rule_publish_abstain(run_dir, run_id, ends),
         lambda: _rule_withheld_unproven(run_dir, run_id, ends),
+        lambda: _rule_blocked(home, run_id, ends, failed_node, fail_reason),
         lambda: _rule_framework_error(run_dir, run_id, ends, failed_node, fail_reason, log),
         lambda: _rule_remote_unavailable(run_id, ends, failed_node, fail_reason),
         lambda: _rule_infra(home, run_id, run_dir, ends, failed_node, fail_reason, log),
