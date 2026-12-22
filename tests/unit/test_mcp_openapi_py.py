@@ -392,6 +392,13 @@ class StdioClient:
     def stderr_text(self) -> str:
         return "".join(self._stderr)
 
+    def wait_for_stderr(self, text: str) -> None:
+        """stderr arrives on its own thread, so it can trail a reply on stdout."""
+        deadline = time.monotonic() + self.timeout
+        while text not in self.stderr_text():
+            assert time.monotonic() < deadline, f"{text!r} not in stderr: {self.stderr_text()!r}"
+            time.sleep(0.02)
+
     def send(self, message: dict) -> None:
         self.proc.stdin.write(json.dumps(message) + "\n")
         self.proc.stdin.flush()
@@ -680,7 +687,7 @@ def test_remote_ref_skipped_and_cyclic_ref_bounded(api_server, tmp_path):
         client.handshake()
         tools = {tool["name"]: tool for tool in client.tools()}
         assert "getRemoteRef" not in tools, tools.keys()
-        assert "getRemoteRef" in client.stderr_text(), client.stderr_text()
+        client.wait_for_stderr("getRemoteRef")
         for survivor in ("getPetByRef", "getCyclic"):
             assert survivor in tools, tools.keys()
         dump = json.dumps(tools)
@@ -745,7 +752,7 @@ def test_colliding_tool_name_skipped_and_logged(api_server, tmp_path):
         client.handshake()
         names = [tool["name"] for tool in client.tools()]
         assert names == ["a_b"], names
-        assert "already used by" in client.stderr_text(), client.stderr_text()
+        client.wait_for_stderr("already used by")
 
 
 def test_auth_value_with_newline_fails_closed_without_echoing(api_server):
