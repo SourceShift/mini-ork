@@ -89,8 +89,10 @@ opensandbox = ["opensandbox>=1.2,<2"]
 # BoxLite daemonless micro-VMs as a workspace backend (mini_ork/runtime/backends/boxlite.py).
 # Imported only when MO_SANDBOX_BACKEND=boxlite is selected. Attribution: THIRD_PARTY.md
 boxlite = ["boxlite>=0.15,<1"]
-# ACP (Agent Client Protocol) stdio agent — `mini-ork acp`. Bounded to the
-# 0.12 line because the ACP wire schema shifts between minor releases.
+# ACP (Agent Client Protocol) stdio agent — `mini-ork acp`. The wire schema can
+# shift between minor releases, so the bound stops at the newest line the ACP
+# tests were run against (1.1.0, 2026-12-22). CI installs this extra, so its unit
+# shards run those tests against the newest version the bound allows.
 acp = ["agent-client-protocol>=0.12,<1.2"]
 postgres = ["psycopg[binary]>=3.1,<4"]
 # The supported installation profile: core CLI plus the local web sidecar,

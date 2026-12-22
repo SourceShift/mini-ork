@@ -1139,7 +1139,11 @@ def trial_merges(test_cmd: str = "") -> dict:
 
 
 def conflicts_command(args: list[str]) -> int:
-    """``conflicts``: 1 when any trial merge or joint test failed, else 0."""
+    """``conflicts``: 0 only when every trial merge was tried and came out clean.
+
+    A merge git could not attempt counts as 1 too: nobody checked it, so a
+    script reading only the exit code must not take it for a pass.
+    """
     as_json, test_cmd = False, ""
     rest = list(args)
     while rest:
@@ -1169,7 +1173,8 @@ def conflicts_command(args: list[str]) -> int:
             print(f"  {' <-> '.join(names)}: could not be trial-merged")
         if not (report["main"] or report["pairs"] or report["unchecked"]):
             print("  no text conflicts")
-    return 1 if report["main"] or report["pairs"] or broken else 0
+    return 1 if (report["main"] or report["pairs"] or report["unchecked"]
+                 or broken) else 0
 
 
 def _name_files(files: list[str], limit: int = 4) -> str:

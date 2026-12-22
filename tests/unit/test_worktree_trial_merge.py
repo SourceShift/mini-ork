@@ -100,6 +100,19 @@ def test_clean_merges_can_still_fail_the_joint_test(repo):  # noqa: F811
     assert report["tested"][0]["rc"] != 0
 
 
+def test_a_merge_git_could_not_attempt_is_not_a_pass(repo):  # noqa: F811
+    """Unrelated histories: git refuses to merge, so nothing was checked."""
+    _seed(repo, app=SEED)
+    wt = _branch(repo, "orphan", _edit("app", "line 5\n", "ONE\n"))
+    tree = git("rev-parse", "HEAD^{tree}", cwd=wt).stdout.strip()
+    root = git("commit-tree", tree, "-m", "no parent", cwd=wt).stdout.strip()
+    git("update-ref", "HEAD", root, cwd=wt)
+    rc, report = _report(repo)
+    assert report["unchecked"] == [["orphan"]]
+    assert report["main"] == [] and report["pairs"] == []
+    assert rc == 1
+
+
 def test_a_merge_names_the_branches_it_just_broke(repo):  # noqa: F811
     _seed(repo, app=SEED)
     _branch(repo, "landing", _edit("app", "line 5\n", "ONE\n"))
