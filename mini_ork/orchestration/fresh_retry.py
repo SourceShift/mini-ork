@@ -146,6 +146,11 @@ def _write_tree_over(target: str, have: str, want: str, index: str) -> None:
             path = os.path.join(os.fsencode(target), name)
             if os.path.lexists(path) and not (os.path.isdir(path) and not os.path.islink(path)):
                 os.remove(path)
+            # As git does: an empty folder left behind would still be importable.
+            parent = os.path.dirname(name)
+            while parent and not os.listdir(os.path.join(os.fsencode(target), parent)):
+                os.rmdir(os.path.join(os.fsencode(target), parent))
+                parent = os.path.dirname(parent)
     write = [name for status, name in changes if status != b"D"]
     if not write:
         return
@@ -158,9 +163,9 @@ def _write_tree_over(target: str, have: str, want: str, index: str) -> None:
             os.remove(index)
 
 
-def _not_eligible(before: dict | None, single_implementer: bool) -> str:
-    if not single_implementer:
-        return "several implementers share the tree"
+def _not_eligible(before: dict | None, alone: bool) -> str:
+    if not alone:
+        return "another node beside the implementer may write to the tree"
     if context_env("MO_PLACEMENT", "").strip().lower() == "remote":
         return "the tree is on a remote node"
     if (context_env("MINI_ORK_RECOVERY_CLOSURE").strip()
@@ -181,14 +186,19 @@ def _record(run_dir: str, entry: dict) -> None:
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as fh:
             entries = json.load(fh)
+        if not isinstance(entries, list):
+            raise ValueError(f"{RECORD_FILE} is not a list")
     entries.append(entry)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(entries, fh)
 
 
 def start_round(run_dir: str, run_id: str, round_no: int, *,
-                single_implementer: bool = True) -> bool:
+                node: str = "", alone: bool = True) -> bool:
     """Prepare a revise round. True when the tree was put back for a fresh start.
+
+    ``alone`` says that every other node runs strictly before or after ``node``,
+    so putting the tree back cannot undo work that nothing would redo.
 
     Any problem means False with the failed attempt still in place, which is
     exactly the round that runs today.
@@ -196,20 +206,24 @@ def start_round(run_dir: str, run_id: str, round_no: int, *,
     which = arm(run_id)
     if which == "off" or not run_dir:
         return False
-    entry = {"arm": which, "round": round_no, "eligible": False, "reset": False, "why": ""}
+    entry = {"arm": which, "node": node, "round": round_no, "eligible": False,
+             "reset": False, "why": ""}
     try:
         before = None
         path = os.path.join(run_dir, BEFORE_FILE)
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as fh:
                 before = json.load(fh)
-        entry["why"] = _not_eligible(before, single_implementer)
+            if not isinstance(before, dict):
+                raise ValueError(f"{BEFORE_FILE} is not an object")
+        entry["why"] = _not_eligible(before, alone)
         if not entry["why"]:
             entry["eligible"] = True
             if which == "fresh":
                 entry["saved"] = _reset(before, run_dir, run_id, round_no)
                 entry["reset"] = True
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+            subprocess.CalledProcessError) as exc:
         entry["why"] = f"{type(exc).__name__}: {exc}"[:300]
         print(f"  [warn] fresh-retry: round {round_no} continues on the failed "
               f"attempt: {entry['why']}", file=sys.stderr)
@@ -222,7 +236,7 @@ def start_round(run_dir: str, run_id: str, round_no: int, *,
 
 def _reset(before: dict, run_dir: str, run_id: str, round_no: int) -> str:
     """Save the failed attempt, put the tree back, and prove it is back."""
-    target = before["target"]
+    target, staged, staged_tree = before["target"], before["staged"], before["staged_tree"]
     scratch = os.path.abspath(os.path.join(run_dir, ".fresh-retry.index"))
     round_dir = os.path.join(run_dir, "revise", f"round-{round_no}")
     os.makedirs(round_dir, exist_ok=True)
@@ -237,22 +251,27 @@ def _reset(before: dict, run_dir: str, run_id: str, round_no: int) -> str:
     with open(os.path.join(round_dir, "discarded.patch"), "wb") as fh:
         fh.write(_git(target, "diff", "--binary", before["tree"], failed))
 
+    summary = os.path.join(run_dir, "implementer-summary.json")
+    kept = os.path.join(round_dir, "implementer-summary.json")
+    has_summary = os.path.isfile(summary)
+    if has_summary:
+        shutil.copy2(summary, kept)
+
     try:
         _write_tree_over(target, failed, before["tree"], scratch)
-        back = _snapshot(target, scratch) == before["tree"]
-        why = "a second snapshot differs"
-    except (OSError, subprocess.CalledProcessError) as exc:
-        back, why = False, str(exc)
-    if not back:
+        if _snapshot(target, scratch) != before["tree"]:
+            raise RuntimeError("a second snapshot differs")
+        if has_summary:
+            # It lists files that are gone now; the next attempt writes its own.
+            os.remove(summary)
+        # Last: git replaces the index in one step, so nothing can fail after it.
+        if _staged(target) != staged:
+            _git(target, "read-tree", staged_tree)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         # Half a reset is worse than none: the implementer would be told to
         # build on work that is partly gone.
         _write_tree_over(target, _snapshot(target, scratch), failed, scratch)
-        raise RuntimeError(f"the tree did not come back ({why}); kept the failed attempt")
-    if _staged(target) != before["staged"]:
-        _git(target, "read-tree", before["staged_tree"])
-
-    # It lists files that are gone now; the next attempt writes its own.
-    summary = os.path.join(run_dir, "implementer-summary.json")
-    if os.path.isfile(summary):
-        shutil.move(summary, os.path.join(round_dir, "implementer-summary.json"))
+        if has_summary:
+            shutil.copy2(kept, summary)
+        raise RuntimeError(f"the tree did not come back ({exc}); kept the failed attempt") from exc
     return ref

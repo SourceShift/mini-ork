@@ -2269,6 +2269,10 @@ def _handle_implementer(ctx: NodeDispatch):
     run_root = ctx.run_dir_eff or ctx.run_dir
     marker = os.path.join(run_root, f".dispatch-marker-{ctx.node_id}")
     dispatch_started = _stamp_dispatch_marker(marker)
+    try:
+        os.remove(marker)  # it only had to read the run folder's clock
+    except OSError:
+        pass
     if tier == "minimal":
         try:
             from mini_ork.agent.minimal import run_minimal
@@ -2292,10 +2296,6 @@ def _handle_implementer(ctx: NodeDispatch):
         return 1, "error"
 
     rc, result = ctx.dispatch(prompt)
-    try:
-        os.remove(marker)
-    except OSError:
-        pass
     if _stopped_at_a_wall(ctx, impl_log, result, dispatch_started):
         return 1, "impl_blocked"
     if rc != 0:

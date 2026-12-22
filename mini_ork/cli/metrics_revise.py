@@ -199,8 +199,8 @@ def collect_convergence(runs_dir: Path, since: int) -> dict | None:
 # ------------------------------------------------------------- fresh tree arms
 
 
-def _recorded_arm(run_dir: Path) -> tuple[str, bool, bool] | None:
-    """``(arm, eligible, reset_failed)`` from the run's first recorded round.
+def _recorded_arm(run_dir: Path) -> tuple[str, str, bool, bool] | None:
+    """``(node, arm, eligible, reset_failed)`` from the run's first recorded round.
 
     The first round decides: a run counts for the arm it was assigned to, even
     if a later round could not be reset.
@@ -208,14 +208,15 @@ def _recorded_arm(run_dir: Path) -> tuple[str, bool, bool] | None:
     try:
         rounds = json.loads((run_dir / "revise-fresh-tree.json").read_text(encoding="utf-8"))
         first = rounds[0]
-        return (str(first["arm"]), bool(first["eligible"]),
+        return (str(first["node"]), str(first["arm"]), bool(first["eligible"]),
                 first["arm"] == "fresh" and bool(first["eligible"])
                 and not all(r["reset"] for r in rounds if r["eligible"]))
     except (OSError, ValueError, LookupError, TypeError):
         return None
 
 
-def collect_fresh_tree(con, tables: set[str], runs_dir: Path, since: int) -> dict | None:
+def collect_fresh_tree(con, tables: set[str], runs_dir: Path, since: int,
+                       task_class: str | None) -> dict | None:
     """Final outcome per arm, or ``None`` when no run in the window has one."""
     if "revise_rounds" not in tables or not runs_dir.is_dir():
         return None
@@ -229,16 +230,19 @@ def collect_fresh_tree(con, tables: set[str], runs_dir: Path, since: int) -> dic
         except OSError:
             continue
         recorded = _recorded_arm(path.parent)
-        if recorded is None or recorded[0] not in arms:
+        if recorded is None or recorded[1] not in arms:
             continue
-        arm, eligible, failed = recorded
+        node, arm, eligible, failed = recorded
+        rows = con.execute(
+            "SELECT task_class, round, passed, cost_usd FROM revise_rounds"
+            " WHERE run_id = ? AND target_node = ? ORDER BY round",
+            (path.parent.name, node)).fetchall()
+        if task_class and not any(r["task_class"] == task_class for r in rows):
+            continue
         if not eligible:
             not_eligible += 1
             continue
         reset_failed += failed
-        rows = con.execute(
-            "SELECT round, passed, cost_usd FROM revise_rounds WHERE run_id = ?"
-            " ORDER BY round", (path.parent.name,)).fetchall()
         stats = arms[arm]
         stats["runs"] += 1
         if not rows or rows[-1]["passed"] is None:
@@ -270,7 +274,7 @@ def collect(db: str, *, days: int, task_class: str | None,
             "window_days": int(days),
         }
         history = collect_history(con, tables, since)
-        fresh_tree = collect_fresh_tree(con, tables, runs_dir, since)
+        fresh_tree = collect_fresh_tree(con, tables, runs_dir, since, task_class)
     finally:
         con.close()
     if history is not None:

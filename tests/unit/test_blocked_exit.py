@@ -112,3 +112,4 @@ def test_the_minimal_scaffold_can_stop_too(tmp_path, monkeypatch):
     assert rc != 0
     assert (state["implementer"], state["reviewer"]) == (0, 0)
     assert (run_dir / "impl-implementer.log").read_text() == "I stopped."
+    assert not list(run_dir.glob(".dispatch-marker-*"))

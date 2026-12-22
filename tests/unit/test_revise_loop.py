@@ -352,6 +352,25 @@ def test_a_round_upstream_of_the_implementer_ends_the_comparison(tmp_path, monke
     assert record["eligible"] is False and "earlier node" in record["why"]
 
 
+def test_a_node_beside_the_implementer_keeps_its_work(tmp_path, monkeypatch):
+    """The implementer's round does not run it again, so putting the old tree
+    back would drop what it wrote."""
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE", "on")
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE_HOLDOUT", "0")
+    workflow = _base_workflow()
+    workflow["nodes"].insert(1, {"name": "docs", "type": "researcher",
+                                 "model_lane": "lens", "dispatch_mode": "serial"})
+    workflow["edges"].append({"from": "planner", "to": "docs", "edge_type": "depends_on"})
+    rc, state, run_dir = _run(
+        tmp_path, monkeypatch, workflow=workflow,
+        reviewer_verdicts=["needs_revision", "pass"])
+
+    assert rc == 0
+    assert state["tree_at_impl"] == ["x = 1\n", "x = 2\n"]
+    record, = _fresh_records(run_dir)
+    assert record["eligible"] is False and "another node" in record["why"]
+
+
 # ── DoD 2: exhausts ───────────────────────────────────────────────────────────
 
 def test_exhausts_reviewer_always_fails(tmp_path, monkeypatch):

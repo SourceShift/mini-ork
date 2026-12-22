@@ -127,8 +127,7 @@ def test_a_second_fresh_round_goes_back_to_the_same_start(repo, tmp_path, fresh)
         fr.remember(str(repo), str(run), "run-1")  # later attempts must not re-record it
         assert fr.start_round(str(run), "run-1", round_no) is True
         assert _state(repo) == before
-        if (repo / "pkg").exists():
-            (repo / "pkg").rmdir()
+        assert not (repo / "pkg").exists()  # an empty folder is still importable
 
 
 def test_the_continue_arm_is_recorded_and_untouched(repo, tmp_path, monkeypatch):
@@ -140,8 +139,8 @@ def test_the_continue_arm_is_recorded_and_untouched(repo, tmp_path, monkeypatch)
     after = _state(repo)
     assert fr.start_round(str(run), "run-1", 1) is False
     assert _state(repo) == after
-    assert _records(run)[0] == {"arm": "continue", "round": 1, "eligible": True,
-                                "reset": False, "why": ""}
+    assert _records(run)[0] == {"arm": "continue", "node": "", "round": 1,
+                                "eligible": True, "reset": False, "why": ""}
 
 
 @pytest.mark.parametrize("ignored", [False, True])
@@ -170,7 +169,7 @@ def _commit(repo, monkeypatch):
 @pytest.mark.parametrize("change, why", [
     (_commit, "commits"),
     (lambda repo, mp: mp.setenv("MO_PLACEMENT", "remote") or {}, "remote"),
-    (lambda repo, mp: {"single_implementer": False}, "several implementers"),
+    (lambda repo, mp: {"alone": False}, "another node"),
     (lambda repo, mp: mp.setenv("MINI_ORK_RECOVERY_FROM", "test") or {}, "recovered"),
 ])
 def test_a_run_that_cannot_be_reset_continues_and_is_left_out(
@@ -208,6 +207,57 @@ def test_a_reset_that_goes_wrong_leaves_the_failed_attempt_whole(
     assert _state(repo)[0] == after
     entry = _records(run)[0]
     assert entry["reset"] is False and "kept the failed attempt" in entry["why"]
+
+
+@pytest.mark.parametrize("fail_at", ["summary", "index"])
+def test_a_failure_after_the_files_are_back_undoes_the_reset(
+        repo, tmp_path, fresh, monkeypatch, fail_at):
+    """Otherwise the round is called a continuation on top of a clean tree."""
+    run = _run_dir(tmp_path)
+    fr.remember(str(repo), str(run), "run-1")
+    summary = run / "implementer-summary.json"
+    summary.write_text('{"files_changed": ["a.py"]}')
+    _failed_attempt(repo)
+    after = _state(repo)
+    if fail_at == "summary":
+        real_remove = os.remove
+        monkeypatch.setattr(fr.os, "remove", lambda p: (
+            (_ for _ in ()).throw(OSError("busy")) if str(p) == str(summary)
+            else real_remove(p)))
+    else:
+        real_git = fr._git
+
+        def locked(target, *args, index="", stdin=None):
+            if args[0] == "read-tree" and not index:
+                raise subprocess.CalledProcessError(128, "git read-tree")
+            return real_git(target, *args, index=index, stdin=stdin)
+
+        monkeypatch.setattr(fr, "_git", locked)
+    assert fr.start_round(str(run), "run-1", 1) is False
+    assert _state(repo) == after
+    assert json.loads(summary.read_text()) == {"files_changed": ["a.py"]}
+    assert "kept the failed attempt" in _records(run)[0]["why"]
+
+
+@pytest.mark.parametrize("text", ["[]", '"x"', "{}", "{not json",
+                                  '{"target": 5, "head": 1, "tree": 2, "staged": 3, "staged_tree": 4}'])
+def test_a_damaged_snapshot_record_means_the_round_continues(repo, tmp_path, fresh, text):
+    run = _run_dir(tmp_path)
+    (run / fr.BEFORE_FILE).write_text(text)
+    _failed_attempt(repo)
+    after = _state(repo)
+    assert fr.start_round(str(run), "run-1", 1) is False
+    assert _state(repo) == after
+    assert _records(run)[0]["reset"] is False
+
+
+def test_a_damaged_list_of_rounds_does_not_stop_the_run(repo, tmp_path, fresh):
+    run = _run_dir(tmp_path)
+    fr.remember(str(repo), str(run), "run-1")
+    (run / fr.RECORD_FILE).write_text("{}")
+    _failed_attempt(repo)
+    assert fr.start_round(str(run), "run-1", 1) is True
+    assert (run / fr.RECORD_FILE).read_text() == "{}"
 
 
 def test_a_file_replaced_by_a_folder_and_back(repo, tmp_path, fresh):

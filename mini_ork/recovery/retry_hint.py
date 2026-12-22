@@ -2253,6 +2253,7 @@ def _cache_dependencies(home: Path, run_dir: Path) -> dict[str, int]:
             "verifier_*.json",
             "review-*.json",
             "impl-*.log",
+            "blocked-*.md",
             # The level report and the landed marker both flip the withheld /
             # landed classification; without them a stale retry-hint.json would
             # survive a freshly written abstain verdict or landed.json.

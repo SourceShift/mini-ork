@@ -188,7 +188,7 @@ def test_convergence_sums_findings_ledgers(db, tmp_path):
 def _arm(runs: Path, run_id: str, arm: str, *, eligible=True, reset=None):
     (runs / run_id).mkdir(parents=True)
     (runs / run_id / "revise-fresh-tree.json").write_text(json.dumps([
-        {"arm": arm, "round": 1, "eligible": eligible,
+        {"arm": arm, "node": "implementer", "round": 1, "eligible": eligible,
          "reset": arm == "fresh" and eligible if reset is None else reset, "why": ""}]))
 
 
@@ -215,6 +215,21 @@ def test_fresh_tree_arms_compare_eligible_finished_runs(db, tmp_path):
     assert (fresh["not_eligible"], fresh["reset_failed"]) == (1, 1)
     rc, out, _err = run(["--db", db, "--runs-dir", str(runs)])
     assert rc == 0 and "| from a clean tree | 4 | 3 | 2 (67%) | $1.33 |" in out
+
+
+def test_fresh_tree_reads_only_the_implementers_rounds_of_the_asked_class(db, tmp_path):
+    runs = tmp_path / "runs"
+    with sqlite3.connect(db) as con:
+        for run_id, task_class in (("a", "code-fix"), ("b", "docs")):
+            _arm(runs, run_id, "fresh")
+            seed_round(con, run_id, task_class, "implementer", 0, 0, cost=1.0)
+            seed_round(con, run_id, task_class, "implementer", 1, 1, cost=2.0)
+            # Another node's round: neither its number nor its cost may leak in.
+            seed_round(con, run_id, task_class, "author", 0, 0, cost=0.0)
+            seed_round(con, run_id, task_class, "author", 5, 0, cost=9.0)
+    fresh = run_json(db, "--task-class", "code-fix", runs_dir=runs)["fresh_tree"]
+    assert fresh["arms"]["fresh"] == {"runs": 1, "settled": 1, "green": 1,
+                                      "extra_cost_usd": 1.0}
 
 
 def test_fresh_tree_is_omitted_when_the_experiment_never_ran(db, tmp_path):

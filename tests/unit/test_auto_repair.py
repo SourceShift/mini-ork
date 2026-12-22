@@ -989,6 +989,20 @@ def test_a_blocked_implementer_hands_the_run_to_a_person_with_its_reason(
     assert _recover_spawns(spawned) == []
 
 
+def test_a_new_blocked_report_replaces_the_cached_reason(home, spawned):
+    from mini_ork.recovery import retry_hint
+    run_dir = _seed_blocked_implementer(home)
+    report = run_dir / "blocked-implementer.md"
+    os.utime(report, (T0, T0))
+    first = retry_hint.load_or_compute(home, RUN)
+    assert first["needs_change"]["summary"] == "The billing API key does not exist"
+    report.write_text("The staging host is gone\n\nssh: could not resolve host\n")
+    later = (run_dir / "retry-hint.json").stat().st_mtime + 5
+    os.utime(report, (later, later))
+    again = retry_hint.load_or_compute(home, RUN)
+    assert again["needs_change"]["summary"] == "The staging host is gone"
+
+
 def test_a_later_attempt_that_got_past_the_wall_is_not_blocked(home, monkeypatch, spawned):
     _seed_blocked_implementer(home)
     con = sqlite3.connect(home / "state.db")
