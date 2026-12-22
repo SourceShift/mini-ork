@@ -97,7 +97,12 @@ def main() -> int:
             # delete this ref without invoking reference-transaction at all
             # (probed on this git), so an existing stash stack still applies and
             # drops — including one made before this guard existed.
-            if os.environ.get("MO_ALLOW_UNTRACKED_STASH", "0") != "1":
+            #
+            # A stash that is already there is being packed, not created:
+            # pack-refs reports it like a new ref, and refusing that failed
+            # every auto-gc for as long as such a stash was on top.
+            if (os.environ.get("MO_ALLOW_UNTRACKED_STASH", "0") != "1"
+                    and _git("rev-parse", "--verify", "-q", ref).stdout.strip() != new):
                 if _git("cat-file", "-e", new + "^{commit}").returncode == 0:
                     parents = _git("rev-list", "--parents", "-n1", new)
                     if len(parents.stdout.split()) >= 4:  # commit + 3 parents

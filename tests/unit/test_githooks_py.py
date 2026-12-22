@@ -400,6 +400,20 @@ def test_ref_tx_stash_u_allowed_with_escape_env(tx_repo: Path):
     assert len(_git(tx_repo, "stash", "list").stdout.strip().splitlines()) == 1
 
 
+def test_ref_tx_git_gc_works_with_an_untracked_stash_on_top(tx_repo: Path):
+    """One old `-u` stash made every auto-gc fail at pack-refs, so each git
+    command started another one and they fought over packed-refs.lock."""
+    (tx_repo / "stray.txt").write_text("untracked\n")
+    assert _git(tx_repo, "stash", "push", "-u", "-m", "sweep").returncode == 0
+    before = _git(tx_repo, "rev-parse", "refs/stash").stdout
+
+    _git(tx_repo, "config", "core.hooksPath", str(HOOKS))
+    r = _git(tx_repo, "gc", "--quiet")
+    assert r.returncode == 0, r.stderr
+    assert "stash-guard" not in r.stderr
+    assert _git(tx_repo, "rev-parse", "refs/stash").stdout == before
+
+
 def test_ref_tx_allows_popping_an_existing_untracked_stash(tx_repo: Path):
     """Only creation is guarded: `pop`/`drop` never route through this hook, so
     a stash made before the guard existed still applies."""
