@@ -1965,15 +1965,18 @@ def _resume_trigger(run_dir: str, node_id: str = "") -> str:
     drops the first attempt's background, and that is only safe when the lane
     already holds it in its transcript.
 
-    ``MO_REVISE_RESUME=0`` opts back to a cold start. Never the source of a
-    failure: every step downstream is fail-soft and "" just means "run normally".
+    ``MO_REVISE_RESUME=0`` opts back to a cold start, and so does a round whose
+    tree was put back: that conversation describes edits that are gone. Never the
+    source of a failure: every step downstream is fail-soft and "" just means
+    "run normally".
     """
     if (context_env("MINI_ORK_RECOVERY_CLOSURE").strip()
             or context_env("MINI_ORK_RECOVERY_FROM").strip()):
         return "recovery"
     if context_env("MO_REVISE_RESUME", "1") != "1":
         return ""
-    return "revise" if _read_revise_feedback(run_dir, node_id) is not None else ""
+    revise = _read_revise_feedback(run_dir, node_id)
+    return "revise" if revise and not revise["fresh_tree"] else ""
 
 
 def _read_revise_feedback(run_dir: str, node_id: str = "") -> dict | None:
@@ -2011,7 +2014,8 @@ def _read_revise_feedback(run_dir: str, node_id: str = "") -> dict | None:
         except OSError:
             feedback_text = ""
     return {"round": round_no, "max_rounds": max_rounds, "feedback_text": feedback_text,
-            "target": data.get("target") or ""}
+            "target": data.get("target") or "",
+            "fresh_tree": data.get("fresh_tree") is True}
 
 
 def _review_round_arm(run_id: str) -> str:
@@ -2157,10 +2161,13 @@ def _handle_implementer(ctx: NodeDispatch):
     # So a revise round keeps the implementer header + the revision-round heading
     # (the markers every harness and reader keys on) but drops the first-attempt
     # background: the agent gets the findings and the working tree it must fix on
-    # top of. MO_REVISE_FULL_CONTEXT=1 restores the old full-context prompt.
+    # top of. MO_REVISE_FULL_CONTEXT=1 restores the old full-context prompt, and
+    # a round that starts from a clean tree always gets it: nothing is left of
+    # the first attempt to work on top of.
     from mini_ork.context_assembler import cap_block
     revise = _read_revise_feedback(ctx.run_dir_eff or ctx.run_dir, ctx.node_id)
-    if revise and context_env("MO_REVISE_FULL_CONTEXT", "0") != "1":
+    if (revise and not revise["fresh_tree"]
+            and context_env("MO_REVISE_FULL_CONTEXT", "0") != "1"):
         feedback = cap_block(
             revise["feedback_text"],
             label=f"revise/round-{revise['round']}.md",
@@ -2218,6 +2225,9 @@ def _handle_implementer(ctx: NodeDispatch):
     target = resolve_run_drive_cwd(target)
     publish_env({ENV_TARGET_CWD: target})
     print(f"  [cwd] codex target: {target}", file=sys.stderr)
+    if not revise:
+        from mini_ork.orchestration import fresh_retry
+        fresh_retry.remember(target, ctx.run_dir_eff or ctx.run_dir, ctx.run_id)
 
     # R5b: the opt-in minimal scaffold is a real executor behavior, not
     # merely a resolver module. Its default remains ``harness``. Capture

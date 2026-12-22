@@ -183,6 +183,45 @@ def test_convergence_sums_findings_ledgers(db, tmp_path):
     assert conv["outside_delta"] == 0
 
 
+# the clean-tree retry comparison ----------------------------------------------
+
+def _arm(runs: Path, run_id: str, arm: str, *, eligible=True, reset=None):
+    (runs / run_id).mkdir(parents=True)
+    (runs / run_id / "revise-fresh-tree.json").write_text(json.dumps([
+        {"arm": arm, "round": 1, "eligible": eligible,
+         "reset": arm == "fresh" and eligible if reset is None else reset, "why": ""}]))
+
+
+def test_fresh_tree_arms_compare_eligible_finished_runs(db, tmp_path):
+    runs = tmp_path / "runs"
+    with sqlite3.connect(db) as con:
+        for run_id, arm, final in (("f1", "fresh", 1), ("f2", "fresh", 0),
+                                   ("f3", "fresh", None), ("c1", "continue", 1)):
+            _arm(runs, run_id, arm)
+            seed_round(con, run_id, "code-fix", "implementer", 0, 0, cost=1.0)
+            seed_round(con, run_id, "code-fix", "implementer", 1, final, cost=3.0)
+        _arm(runs, "skipped", "fresh", eligible=False)
+        seed_round(con, "skipped", "code-fix", "implementer", 1, 1)
+        _arm(runs, "broken", "fresh", reset=False)
+        seed_round(con, "broken", "code-fix", "implementer", 1, 1, cost=2.0)
+        (runs / "junk").mkdir()
+        (runs / "junk" / "revise-fresh-tree.json").write_text("{not json")
+    fresh = run_json(db, runs_dir=runs)["fresh_tree"]
+    # The run whose reset failed still counts for the arm it was assigned to.
+    assert fresh["arms"]["fresh"] == {"runs": 4, "settled": 3, "green": 2,
+                                      "extra_cost_usd": 4.0}
+    assert fresh["arms"]["continue"] == {"runs": 1, "settled": 1, "green": 1,
+                                         "extra_cost_usd": 2.0}
+    assert (fresh["not_eligible"], fresh["reset_failed"]) == (1, 1)
+    rc, out, _err = run(["--db", db, "--runs-dir", str(runs)])
+    assert rc == 0 and "| from a clean tree | 4 | 3 | 2 (67%) | $1.33 |" in out
+
+
+def test_fresh_tree_is_omitted_when_the_experiment_never_ran(db, tmp_path):
+    (tmp_path / "runs" / "run-A").mkdir(parents=True)
+    assert "fresh_tree" not in run_json(db, runs_dir=tmp_path / "runs")
+
+
 # 10. output + exit codes ------------------------------------------------------
 
 def test_json_top_level_shape(db, tmp_path):

@@ -1,7 +1,7 @@
 """``mini-ork metrics revise`` — rounds-to-pass, attempt history, and the
 reviewer findings ledger, read-only.
 
-Three sections:
+Four sections:
 
 - ``revise_rounds`` — per task class over the last ``--days``: how many runs,
   how many passed on their first attempt, the distribution of the smallest
@@ -14,6 +14,9 @@ Three sections:
   summed across run dirs modified within the window: how many findings were
   new, reported again, fixed, reopened, or outside the revision delta.
   Omitted when the runs dir does not exist.
+- ``fresh_tree`` — the ``MO_REVISE_FRESH_TREE`` comparison: runs that needed a
+  revise round, by arm, and how many ended green. Omitted when no run recorded
+  an arm.
 
 The DB is never written: it is opened through
 :func:`mini_ork.cli.metrics_sdd.connect_readonly`. A missing table degrades to
@@ -193,6 +196,66 @@ def collect_convergence(runs_dir: Path, since: int) -> dict | None:
     return {"runs_with_ledger": runs_with_ledger, **sums}
 
 
+# ------------------------------------------------------------- fresh tree arms
+
+
+def _recorded_arm(run_dir: Path) -> tuple[str, bool, bool] | None:
+    """``(arm, eligible, reset_failed)`` from the run's first recorded round.
+
+    The first round decides: a run counts for the arm it was assigned to, even
+    if a later round could not be reset.
+    """
+    try:
+        rounds = json.loads((run_dir / "revise-fresh-tree.json").read_text(encoding="utf-8"))
+        first = rounds[0]
+        return (str(first["arm"]), bool(first["eligible"]),
+                first["arm"] == "fresh" and bool(first["eligible"])
+                and not all(r["reset"] for r in rounds if r["eligible"]))
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def collect_fresh_tree(con, tables: set[str], runs_dir: Path, since: int) -> dict | None:
+    """Final outcome per arm, or ``None`` when no run in the window has one."""
+    if "revise_rounds" not in tables or not runs_dir.is_dir():
+        return None
+    arms = {name: {"runs": 0, "settled": 0, "green": 0, "extra_cost_usd": 0.0}
+            for name in ("continue", "fresh")}
+    not_eligible = reset_failed = 0
+    for path in sorted(runs_dir.glob("*/revise-fresh-tree.json")):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+        except OSError:
+            continue
+        recorded = _recorded_arm(path.parent)
+        if recorded is None or recorded[0] not in arms:
+            continue
+        arm, eligible, failed = recorded
+        if not eligible:
+            not_eligible += 1
+            continue
+        reset_failed += failed
+        rows = con.execute(
+            "SELECT round, passed, cost_usd FROM revise_rounds WHERE run_id = ?"
+            " ORDER BY round", (path.parent.name,)).fetchall()
+        stats = arms[arm]
+        stats["runs"] += 1
+        if not rows or rows[-1]["passed"] is None:
+            continue
+        stats["settled"] += 1
+        stats["green"] += rows[-1]["passed"] == 1
+        # The ledger holds the run's cost so far, so the rounds after the first
+        # attempt cost the difference.
+        stats["extra_cost_usd"] += max(
+            0.0, (rows[-1]["cost_usd"] or 0.0) - (rows[0]["cost_usd"] or 0.0))
+    if not (not_eligible or any(a["runs"] for a in arms.values())):
+        return None
+    for stats in arms.values():
+        stats["extra_cost_usd"] = round(stats["extra_cost_usd"], 4)
+    return {"arms": arms, "not_eligible": not_eligible, "reset_failed": reset_failed}
+
+
 # --------------------------------------------------------------------- output
 
 
@@ -207,6 +270,7 @@ def collect(db: str, *, days: int, task_class: str | None,
             "window_days": int(days),
         }
         history = collect_history(con, tables, since)
+        fresh_tree = collect_fresh_tree(con, tables, runs_dir, since)
     finally:
         con.close()
     if history is not None:
@@ -214,6 +278,8 @@ def collect(db: str, *, days: int, task_class: str | None,
     convergence = collect_convergence(runs_dir, since)
     if convergence is not None:
         data["convergence"] = convergence
+    if fresh_tree is not None:
+        data["fresh_tree"] = fresh_tree
     return data
 
 
@@ -273,6 +339,30 @@ def render_markdown(data: dict) -> str:
             f"{convergence['reported_again']} | {convergence['fixed']} | "
             f"{convergence['still_open']} | {convergence['reopened']} | "
             f"{convergence['outside_delta']} |",
+        ]
+
+    fresh = data.get("fresh_tree")
+    if fresh is not None:
+        lines += [
+            "",
+            "## retry from a clean tree (MO_REVISE_FRESH_TREE)",
+            "",
+            "| Retry | Runs | Finished | Ended green | Extra cost per run |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for name, label in (("continue", "on top of the failed attempt"),
+                            ("fresh", "from a clean tree")):
+            a = fresh["arms"][name]
+            done = a["settled"]
+            share = f"{a['green']} ({a['green'] / done:.0%})" if done else "—"
+            cost = f"${a['extra_cost_usd'] / done:.2f}" if done else "—"
+            lines.append(f"| {label} | {a['runs']} | {done} | {share} | {cost} |")
+        lines += [
+            "",
+            f"Left out because the tree could not be reset: {fresh['not_eligible']}. "
+            f"Fresh runs whose reset failed: {fresh['reset_failed']}.",
+            "Seeing a 35-point difference takes about 30 finished runs per row, a "
+            "20-point one about 100.",
         ]
 
     lines += [

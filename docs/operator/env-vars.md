@@ -314,6 +314,9 @@ honour fails the node — worse than paying for the background again. No session
 a codex/gemini lane (which runs its own session model), or a missing transcript
 all mean the round simply runs from scratch.
 
+`MO_REVISE_FRESH_TREE=on` tries the opposite for half the runs: remove the
+rejected edits and start over. See [feature flags](feature-flags.md).
+
 To see whether the saving happened rather than infer it from an
 unexpectedly small input-token count, every resumed dispatch stamps
 `resumed: <session id>` into `llm_calls.metadata_json`:

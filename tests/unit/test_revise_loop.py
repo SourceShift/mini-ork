@@ -33,6 +33,7 @@ def _isolate_run_environment(monkeypatch):
         "MINI_ORK_WORKFLOW", "MINI_ORK_RECIPE_ROOT", "MO_REVISE_ROUNDS",
         "MO_REVISE_TYPECHECK_BEHAVIOR", "MO_REVISE_TEST_BEHAVIOR",
         "MO_GRADE_RUN_REWARD", "MO_LEARNING_WRITEBACK", "MO_LANE_ROUTER",
+        "MO_REVISE_FRESH_TREE", "MO_REVISE_FRESH_TREE_HOLDOUT",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -191,12 +192,13 @@ def _run(tmp_path, monkeypatch, *, workflow, reviewer_verdicts,
         monkeypatch.setenv("MINI_ORK_RECOVERY_FROM", recovery_from)
 
     state = {"implementer": 0, "reviewer": 0, "rollback": 0, "impl_prompts": [],
-             "other_prompts": []}
+             "other_prompts": [], "tree_at_impl": []}
 
     def fake_dispatch(task_class, lane, prompt):
         if "Implement:" in prompt:
             state["implementer"] += 1
             state["impl_prompts"].append(prompt)
+            state["tree_at_impl"].append((repo / "a.py").read_text())
             (repo / "a.py").write_text("x = 2\n")
             return 0, "done"
         if "Review the implementation" in prompt:
@@ -272,6 +274,82 @@ def test_an_upstream_round_reaches_its_target_and_not_the_implementer(
     assert "test: synthetic round-0 failure" in state["impl_prompts"][1]
     assert "typecheck: synthetic" not in state["impl_prompts"][1]
     assert (run_dir / "revise" / "author" / "round-1.md").exists()
+
+
+# ── MO_REVISE_FRESH_TREE: retry from a clean tree ────────────────────────────
+
+def _fresh_records(run_dir):
+    return json.loads((run_dir / "revise-fresh-tree.json").read_text())
+
+
+def test_a_fresh_round_starts_over_with_the_findings(tmp_path, monkeypatch):
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE", "on")
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE_HOLDOUT", "0")
+    rc, state, run_dir = _run(
+        tmp_path, monkeypatch, workflow=_base_workflow(),
+        reviewer_verdicts=["needs_revision", "pass"])
+
+    assert rc == 0
+    assert state["tree_at_impl"] == ["x = 1\n", "x = 1\n"]
+    second = state["impl_prompts"][1]
+    assert "Revision round 1" in second and "the fix is incomplete" in second
+    assert "Plan:" in second                          # the whole task again
+    assert "Its edits have been removed" in second
+    assert "already in the working tree" not in second
+    # The old conversation describes edits that are gone.
+    assert exh._resume_trigger(str(run_dir), "implementer") == ""
+    record, = _fresh_records(run_dir)
+    assert (record["arm"], record["reset"]) == ("fresh", True)
+    # The delivery is the second attempt, not the reset.
+    assert (tmp_path / "target" / "a.py").read_text() == "x = 2\n"
+
+
+def test_the_comparison_arm_runs_exactly_as_with_the_flag_off(tmp_path, monkeypatch):
+    prompts = {}
+    for name, flag in (("off", "off"), ("held", "on")):
+        monkeypatch.setenv("MO_REVISE_FRESH_TREE", flag)
+        monkeypatch.setenv("MO_REVISE_FRESH_TREE_HOLDOUT", "1")
+        root = tmp_path / name
+        root.mkdir()
+        rc, state, run_dir = _run(
+            root, monkeypatch, workflow=_base_workflow(),
+            reviewer_verdicts=["needs_revision", "pass"])
+        assert rc == 0
+        assert state["tree_at_impl"] == ["x = 1\n", "x = 2\n"]
+        assert exh._resume_trigger(str(run_dir), "implementer") == "revise"
+        prompts[name] = state["impl_prompts"][1].replace(str(root), "")
+        assert (run_dir / "revise-fresh-tree.json").exists() == (flag == "on")
+    assert prompts["off"] == prompts["held"]
+    record, = _fresh_records(run_dir)
+    assert (record["arm"], record["eligible"], record["reset"]) == ("continue", True, False)
+
+
+def test_a_round_upstream_of_the_implementer_ends_the_comparison(tmp_path, monkeypatch):
+    """The author wrote new files after the snapshot; putting the old tree back
+    would delete them."""
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE", "on")
+    monkeypatch.setenv("MO_REVISE_FRESH_TREE_HOLDOUT", "0")
+    workflow = _base_workflow()
+    workflow["nodes"].insert(1, {"name": "author", "type": "researcher",
+                                 "model_lane": "lens", "dispatch_mode": "serial"})
+    workflow["edges"] = [
+        {"from": "planner", "to": "author", "edge_type": "depends_on"},
+        {"from": "author", "to": "implementer", "edge_type": "depends_on"},
+        {"from": "implementer", "to": "test", "edge_type": "verifies"},
+        {"from": "test", "to": "author", "edge_type": "retries", "max_rounds": 1},
+        {"from": "test", "to": "reviewer", "edge_type": "depends_on"},
+        {"from": "reviewer", "to": "implementer", "edge_type": "retries", "max_rounds": 2},
+        {"from": "reviewer", "to": "rollback", "edge_type": "escalates_to"},
+    ]
+    workflow["nodes"] = [n for n in workflow["nodes"] if n["name"] != "typecheck"]
+    rc, state, run_dir = _run(
+        tmp_path, monkeypatch, workflow=workflow, test="fail_first",
+        reviewer_verdicts=["needs_revision", "pass"])
+
+    assert rc == 0
+    assert state["tree_at_impl"] == ["x = 1\n", "x = 2\n", "x = 2\n"]
+    record, = _fresh_records(run_dir)
+    assert record["eligible"] is False and "earlier node" in record["why"]
 
 
 # ── DoD 2: exhausts ───────────────────────────────────────────────────────────

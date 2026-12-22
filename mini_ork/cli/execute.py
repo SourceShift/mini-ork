@@ -95,6 +95,7 @@ from mini_ork.runtime.run_roots import (  # noqa: F401
 )
 from mini_ork.runtime.contract import run_check  # noqa: F401 -- routing helper
 from mini_ork.execute_compat import normalize_implementer_summary, write_json_atomic
+from mini_ork.orchestration import fresh_retry
 from mini_ork.recovery.condition import evaluate_condition
 from mini_ork.recovery.dag import CompiledRetryEdge
 from mini_ork.stores import revise_rounds
@@ -2233,9 +2234,19 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
                         and any(fields_by_id[n][1] == "implementer"
                                 for n in reset_ids if n in fields_by_id))
                     _scope = target if _private else ""
+                    _fresh_tree = False
+                    if fields_by_id[target][1] == "implementer":
+                        _fresh_tree = fresh_retry.start_round(
+                            live_run_dir, run_id, round_no,
+                            single_implementer=sum(
+                                f[1] == "implementer"
+                                for f in fields_by_id.values()) == 1)
+                    elif _private:
+                        # This round changes what the implementer starts from.
+                        fresh_retry.forget(live_run_dir)
                     feedback_path = _write_revise_feedback(
                         live_run_dir, round_no, _target_max, failed_sources,
-                        scope=_scope)
+                        scope=_scope, fresh_tree=_fresh_tree)
                     # C4 of p1-1-condition-edges: a condition-fired round
                     # with empty feedback is forbidden (issue-#13 bug class).
                     # An implementer re-running with no findings will guess
@@ -2251,7 +2262,8 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
                          if node_id in fields_by_id], scope=_scope)
                     _write_revise_current(
                         live_run_dir, round_no, _target_max, feedback_path,
-                        target=target, private=_private)
+                        target=target, private=_private,
+                        fresh_tree=_fresh_tree)
                     for node_id in reset_ids:
                         if node_id not in fields_by_id:
                             continue
@@ -6268,15 +6280,23 @@ def _revise_failure_section(run_dir: str, field, finish_reason: str) -> str:
 
 
 def _write_revise_feedback(run_dir: str, round_no: int, max_rounds: int,
-                           sources, scope: str = "") -> str:
+                           sources, scope: str = "",
+                           fresh_tree: bool = False) -> str:
     """Write ``<run_dir>/revise/[<scope>/]round-<n>.md`` and return its path."""
     revise_dir = os.path.join(run_dir, "revise", scope)
     os.makedirs(revise_dir, exist_ok=True)
-    header = (
-        f"Round {round_no} of {max_rounds}: the previous attempt was checked and these "
-        "problems were found. Fix ONLY these problems, on top of the changes already "
-        "in the working tree. Do not start over, and do not revert your earlier work.\n"
-    )
+    header = (f"Round {round_no} of {max_rounds}: the previous attempt was checked and "
+              "these problems were found. ")
+    if fresh_tree:
+        header += (
+            "Its edits have been removed: the working tree is back to how it was before "
+            "that attempt. Do the whole task again and choose the approach yourself. The "
+            "result must not have these problems; where they name files or lines, they "
+            "mean the removed edits.\n")
+    else:
+        header += (
+            "Fix ONLY these problems, on top of the changes already "
+            "in the working tree. Do not start over, and do not revert your earlier work.\n")
     if round_no == max_rounds:
         header += (
             "This is the last revision round. If a finding survived an earlier "
@@ -6293,15 +6313,17 @@ def _write_revise_feedback(run_dir: str, round_no: int, max_rounds: int,
 
 def _write_revise_current(run_dir: str, round_no: int, max_rounds: int,
                           feedback_path: str, target: str = "",
-                          private: bool = False) -> None:
+                          private: bool = False,
+                          fresh_tree: bool = False) -> None:
     """Name the round in flight. ``private`` hides it from every node but
-    ``target`` (``execute_handlers._read_revise_feedback``)."""
+    ``target`` (``execute_handlers._read_revise_feedback``). ``fresh_tree``
+    says the previous attempt's edits are gone from the working tree."""
     revise_dir = os.path.join(run_dir, "revise")
     os.makedirs(revise_dir, exist_ok=True)
     with open(os.path.join(revise_dir, "current.json"), "w", encoding="utf-8") as fh:
         json.dump({"round": round_no, "max_rounds": max_rounds,
                    "feedback": feedback_path, "target": target,
-                   "private": private}, fh)
+                   "private": private, "fresh_tree": fresh_tree}, fh)
 
 
 def _node_revise_artifacts(run_dir: str, field) -> list[str]:
