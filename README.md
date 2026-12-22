@@ -214,7 +214,8 @@ mini-ork run code-fix ./kickoff.md
 Before the real run, every role `code-fix` uses needs a working lane. By default those are
 Claude, Codex and MiniMax. With a single provider, point every role in
 `.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. A run that needs
-a lane known to be unhealthy, such as one without its key, is refused before it starts.
+a lane known to be unhealthy, such as one without its key, stops after planning, before
+any step of the recipe runs.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
@@ -289,11 +290,10 @@ After every run the traces become a process reward per node, and a positive rewa
 be paired with verifier evidence. From there the loop fans out: per-lane advantages the
 router learns from (GRPO), textual gradients the reflection step mines into lessons, and
 a conflict check before any lesson is written. Only verified lessons reach a prompt by
-default. Planner, researcher, implementer and reviewer prompts carry them. A random
-holdout can hide some of them from a run, which is how mini-ork measures whether a lesson
-helps. An
-injection ledger records exactly what each node received, so credit flows back to the
-lesson that earned it. Today verified themes and approved patterns do flow into prompts,
+default. Planner, researcher, implementer and reviewer prompts carry them. A holdout keeps
+some lessons out of some prompts, so that their effect can be measured. An injection
+ledger records exactly what each node received, so credit flows back to the lesson that
+earned it. Today verified themes and approved patterns do flow into prompts,
 raw gradients stay out unless you opt in, and learned routing still decides a small
 minority of routes. Lifecycle and status:
 [docs/LEARNING-LOOP-LIFECYCLE.md](docs/LEARNING-LOOP-LIFECYCLE.md).

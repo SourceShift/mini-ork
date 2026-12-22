@@ -201,8 +201,8 @@ All four calibration-list items shipped 2026-06-13. The list is closed.
   panel arbiter now emits 3-valued `NO_DRIFT | DRIFT | INDETERMINATE`
   with a post-process safety net that overrides arbiter NO_DRIFT to
   INDETERMINATE when all 4 lenses returned confidence=0 OR errored.
-  A push to main **blocks** on INDETERMINATE, as it does on a gatekeeper
-  that could not decide (2026-11-10: the pre-push hook used to default
+  A push to main **blocks** on INDETERMINATE, and a gatekeeper that could
+  not decide runs the panel (2026-11-10: the pre-push hook used to default
   both to the permissive verdict, so a provider outage let an unaudited
   README through). `MO_README_PANEL_INDETERMINATE=fail-open` opts out.
 - providers-doctor pre-flight (closed 2026-06-05):
