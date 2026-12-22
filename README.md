@@ -30,10 +30,11 @@
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
 models: **classify → plan → execute → verify → reflect**. In `code-fix`, the main recipe for
 code changes, a pass has to rest on evidence rather than on a model's opinion of its own
-output: the verification command you name, static checks and, when that command runs tests,
-a replay of those tests against the old code. A separate reviewer model can veto a result
-but can never create a pass. What a run teaches can feed later runs; improving mini-ork
-itself is a separate loop, described under
+output: static checks, the verification command you name, and a replay of its tests against
+the old code. If that command runs no tests, the run ends without a verdict and publishes
+nothing. A separate reviewer model can veto a result but can never create a pass. What a
+run teaches can feed later runs; improving mini-ork itself is a separate loop, described
+under
 [Self-improvement, gated](#self-improvement-gated).
 
 This page is the install guide. For the argument behind the project, see
@@ -272,10 +273,12 @@ re-verify or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs
 static checks (types, silent fallbacks, security, dependencies), a tamper guard, the
-verification command, a base replay (when that command runs tests, one
-of them must fail on the old code) and a mutation-adequacy check. In both recipes a
-separate model lane writes blind tests from the kickoff before the implementer starts, and
-a later edit to them is detected. In `framework-edit` such an edit fails the run, and the
+verification command, a base replay (at least one of that command's tests must fail on the
+old code and pass on the new code) and a mutation-adequacy check. A command that runs no
+tests cannot be replayed, so such a run ends without a verdict and publishes nothing.
+
+In both recipes a separate model lane writes blind tests from the kickoff before the
+implementer starts, and a later edit to them is detected. In `framework-edit` such an edit fails the run, and the
 blind tests that were written have to pass. In `code-fix` the test result and a detected
 edit are only recorded by default and do not decide the pass.
 
@@ -342,8 +345,10 @@ before it was merged; most earlier iterations failed or were rejected
 > - A recipe that commits its own edits, such as `code-fix`, started by you or by
 >   `goal-loop` in a mini-ork checkout. When its checks and the reviewer model pass, the fix
 >   is committed to the branch checked out there. Run it with `--workspace worktree` to
->   review the change before it is merged. `framework-edit` on its own does not commit: it
->   leaves a diff in the run folder for you to review and apply.
+>   review the change before it is merged. A run started from the checkout that mini-ork
+>   itself runs from is refused unless you set `MO_ALLOW_FRAMEWORK_CWD=1`. `framework-edit`
+>   on its own does not commit: it leaves a diff in the run folder for you to review and
+>   apply.
 > - The apply loop rewrites its own prompts and workflows and promotes the change. Unattended
 >   it needs both `MO_APPLY_ENABLED=1` and `MO_AUTO_APPLY=1`. Its blast radius, caps and
 >   rollbacks are in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
