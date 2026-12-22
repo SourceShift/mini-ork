@@ -72,6 +72,9 @@ web = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 # Daytona cloud sandboxes as remote nodes (mini_ork/remote/providers/daytona.py):
 # `provider: daytona` in an environment profile. Imported only when that
 # provider is selected; the floor is the first SDK verified live (2026-10-13).
+# Stay below 1: SDK 2.0 moved the sandbox classes the adapter uses out of the
+# package root (to `daytona.v0`, behind the "v0-sdk" extra). CI does not install
+# this extra, so a wider range would pass CI and fail on the first create.
 daytona = ["daytona>=0.224,<1"]
 # E2B Firecracker sandboxes as remote nodes (mini_ork/remote/providers/e2b.py).
 e2b = ["e2b>=2.56,<3"]
