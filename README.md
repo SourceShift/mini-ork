@@ -214,9 +214,11 @@ mini-ork run code-fix ./kickoff.md
 Before the real run, every role `code-fix` uses needs a working lane. By default those are
 Claude, Codex and MiniMax. With a single provider, point every role in
 `.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. When a provider
-rejects its key or is out of quota, the run stops after planning, before any step of the
-recipe starts. A key that is not set at all only shows when a step needs that lane;
-`mini-ork doctor` finds it beforehand.
+rejects its API key or is out of quota, the run stops after planning, before any step of
+the recipe starts. Lanes that use a command-line tool's own login, such as Codex, cannot be
+checked that way: the run warns and goes on, or stops if you set
+`MO_LANE_REQUIRE_VERIFICATION=1`. A key that is not set at all only shows when a step needs
+that lane; `mini-ork doctor` finds it beforehand.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
@@ -267,8 +269,9 @@ In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-f
 tamper guard, the verification command, a base replay (when that command runs tests, one
 of them must fail on the old code) and a mutation-adequacy check. In both recipes a
 separate model lane writes blind tests from the kickoff before the implementer starts, and
-the implementer cannot edit them. In `framework-edit` those tests have to pass. In
-`code-fix` their result is only recorded by default and does not decide the pass.
+a later edit to them is detected. In `framework-edit` such an edit fails the run, and the
+blind tests that were written have to pass. In `code-fix` the test result and a detected
+edit are only recorded by default and do not decide the pass.
 
 Each other recipe brings its own checks, and they differ in strength. Some run the changed
 code: `recursive-self-improve` runs mini-ork's own test suite on it, and
@@ -289,26 +292,29 @@ sixth, after a first pass of 4 of 6. Both samples are small; the method, the mis
 the limits are in [docs/RESULTS.md](docs/RESULTS.md), the mechanisms in
 [docs/architecture/verification-stack.md](docs/architecture/verification-stack.md).
 
-### Learning that keeps only what verified
+### Learning from past runs
 
-After every run the traces become a process reward per node, and a positive reward has to
-be paired with verifier evidence. From there the loop fans out: per-lane advantages the
-router learns from (GRPO), textual gradients the reflection step mines into lessons, and
-a conflict check before any lesson is written. Only verified lessons reach a prompt by
-default. Planner, researcher, implementer and reviewer prompts carry them. A holdout keeps
-some lessons out of some prompts, so that their effect can be measured. An injection
-ledger records exactly what each node received, so credit flows back to the lesson that
-earned it. Today verified themes and approved patterns do flow into prompts,
-raw gradients stay out unless you opt in, and learned routing still decides a small
-minority of routes. Lifecycle and status:
+After every run the traces become a process reward per node. A positive reward is dropped
+when the run's verifier results contradict it; a run with no verifier evidence keeps its
+reward. From there the loop fans out: per-lane advantages the router learns from (GRPO),
+textual gradients the reflection step mines into lessons, and a conflict check before any
+lesson is written. By default a lesson reaches a prompt only when several separate runs
+support it and its text passed the guardrails. That shows the lesson comes from past runs,
+not that it helps. To measure whether it helps, a holdout keeps some lessons out of some
+prompts; there is not enough held-out data yet to report an effect. Planner, researcher,
+implementer and reviewer prompts carry the lessons, and an injection ledger records exactly
+what each node received. Raw gradients stay out of prompts unless you opt in, and learned
+routing still decides a small minority of routes. Lifecycle and status:
 [docs/LEARNING-LOOP-LIFECYCLE.md](docs/LEARNING-LOOP-LIFECYCLE.md).
 
 ### Self-improvement, gated
 
-mini-ork edits mini-ork through the same recipe graph: `framework-edit` (verified
-self-edits with blind spec tests), `recursive-self-improve` (scan, lenses, synthesis,
-implement, gates; started by the `mini-ork self-improve` command), `rsi-technique-review` (reads the literature and proposes techniques to build) and
-`goal-loop`. A learned change must pass a non-regression gate on frozen probes against a
+mini-ork edits mini-ork through the same recipe graph, with two recipes: `framework-edit`
+(verified self-edits with blind spec tests) and `recursive-self-improve` (scan, lenses,
+synthesis, implement, gates; started by the `mini-ork self-improve` command). Two more
+support that work: `rsi-technique-review` reads the literature and proposes techniques to
+build, and `goal-loop` runs waves of fixes toward a goal in whichever repository you point
+it at, including this one. A learned change must pass a non-regression gate on frozen probes against a
 blind-rerun control arm, and every promoted version keeps a rollback pointer. A
 hackability audit and a verifier audit also run on each candidate; by default they only
 record what they would have done, and `MO_PROMOTION_GUARDS=enforce` lets them block a
@@ -395,7 +401,7 @@ Your source checkouts and git history are never touched.
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
 | Rust 1.80+ | only for ContextNest and the IDE crate |
-| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`, which writes the blind tests. Two model families keep those tests independent of the implementer |
+| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`, which writes the blind tests. Putting `codex_lens` on another model family than the implementer lowers the chance that both make the same mistake, but does not prove they are independent |
 
 ## Learn more
 

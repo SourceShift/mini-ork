@@ -77,9 +77,10 @@ which Claude Code loads as the plugin's own MCP servers, tokens and all. So
 (`git ls-files --cached --others --exclude-standard`, so uncommitted edits are
 included) into `~/.mini-ork/host-source` (`MINI_ORK_HOST_SOURCE_DIR` overrides)
 and adds that directory as the marketplace. Re-run `hosts setup --source` after
-an edit to refresh the staged copy. A source that is not a git checkout is
-refused, and so is an existing directory at the staging path that `hosts setup`
-did not create. `--dry-run` names the staging path and copies nothing.
+an edit to refresh the staged copy. For these two hosts, a source that is not a
+git checkout is refused, and so is a non-empty directory at the staging path that
+`hosts setup` did not create. `--dry-run` names the staging path and copies
+nothing.
 
 The hosts prompt before installing, so pass `-y` (claude `-y`, gemini
 `--consent`) when nothing is attached to a terminal, which `hosts setup --yes`
@@ -109,8 +110,9 @@ Both carry the engine's version and are published to npm by a maintainer (`RELEA
 ## Packs for a home that does not vendor the repo
 
 A project that only has `.mini-ork/` and the engine on `PATH` gets the same skills through the
-public pack index: `mini-ork plugin install mini-ork-skills` (`docs/operator/plugins.md`,
-"Shared indexes").
+public pack index. Declare that index in `<home>/config/plugins.yaml` first
+(`docs/operator/plugins.md`, "Shared indexes"), then run
+`mini-ork plugin install mini-ork-skills`.
 
 ## Run control is opt-in
 

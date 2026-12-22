@@ -42,14 +42,14 @@ dispatch), so this section is not "vs" — it's "what does mini-ork add."
 
 | Axis | Claude Code dynamic workflow | mini-ork |
 |---|---|---|
-| **Agent diversity** | All sub-agents are Anthropic-family (Sonnet/Opus). Coalition by construction. | `config/agents.yaml` maps lanes to GLM / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
+| **Agent diversity** | Sub-agents are Anthropic models by default. Another family needs a gateway, and nothing asks for a second one. | `config/agents.yaml` maps lanes to GLM / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
 | **State persistence** | Session transcripts and free-form memory notes. No structured record of runs, verdicts or lessons. | `state.db` (SQLite) persists `task_runs`, `execution_traces`, `gradient_records`, `pattern_records`, `workflow_candidates`, `benchmark_results`, `version_registry`, `promotion_records` across sessions. |
 | **Trajectory measurement** | Transcripts and usage telemetry. No comparison across runs of the same recipe. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, trace density, gradient yield. |
-| **Executable specification** | The model decides what counts as "good." | Recipes ship `verifiers/*.py` deterministic gates. `artifact_contract.yaml` declares `success_verifiers` + `outputs[]`. The verifier IS the executable spec. |
+| **Executable specification** | The model decides what counts as "good", unless you write hooks that enforce a check. | Recipes ship `verifiers/*.py` deterministic gates. `artifact_contract.yaml` declares `success_verifiers` + `outputs[]`. The verifier IS the executable spec. |
 | **Self-publishing** | Output stays in the session log. | Publisher node copies `synthesis.md` to canonical repo path + `git commit` under a `mini-ork@local` identity. The framework ships its own findings to durable storage. |
 | **Cross-cycle improvement** | Only what a person or the model writes into memory files. | Reflect → improve → eval → promote chain reads `execution_traces` history, extracts gradients via LLM, proposes `workflow_candidates`, benchmarks them, and promotes via `version_registry`. |
 | **Process model** | Single-process orchestration via tool-use protocol. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
-| **Reproducibility** | One run per prompt. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
+| **Reproducibility** | Sessions are kept and can be resumed, but two runs of the same prompt are not linked or compared. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
 
 The compose model is correct: Claude Code is the engine. mini-ork is the
 operating system that schedules engines from multiple families, persists

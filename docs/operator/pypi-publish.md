@@ -3,7 +3,8 @@
 `mini-ork` is set up to ship to PyPI on every `v*` tag, but the publisher is not
 registered yet: no version is on PyPI, and releases carry the wheel instead. When the
 first one is published, change the install commands in `README.md` and
-`docs/PYTHON-SDK.md`.
+`docs/PYTHON-SDK.md`, and the test that expects a wheel link in both
+(`test_the_docs_install_the_wheel_of_this_version`).
 Two paths exist, and one config (a repository tag) selects between them:
 
 | Tier | Who it is for | Credential | Where it runs |
