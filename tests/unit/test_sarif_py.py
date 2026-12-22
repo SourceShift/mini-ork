@@ -6,9 +6,9 @@ fingerprint (1), ``--sarif`` on ``fallbacks`` with unchanged exit codes (2), on
 contract (4). Existing-scanner regressions (5), the combined pytest gate (6) and
 ``make lint`` (7) are run by the verifier, not asserted here.
 
-The Action is parsed, not executed — its scripts need a runner and a checkout —
-but its structure, its env-only handling of ``args`` and the subcommands it names
-are all checked.
+The Action is mostly parsed, not executed: its structure, its env-only handling of
+``args`` and the subcommands it names are checked. The one step that runs Python is
+also executed, inside a hostile checkout.
 """
 from __future__ import annotations
 
@@ -383,3 +383,35 @@ def test_action_names_only_registered_subcommands():
     assert "mini_ork.verify.security_scan" in raw  # module form for security-scan
     for name in ("fallbacks", "certify", "eval-report"):
         assert re.search(r"\b%s\b" % re.escape(name), raw), name
+
+
+@pytest.mark.parametrize("command", ["fallbacks", "security-scan"])
+def test_action_never_executes_code_from_the_checkout_it_scans(tmp_path, command):
+    """On a pull request the working directory is the author's code, and both
+    ``python -`` and ``python -m`` put the working directory first on the import
+    path: a checked-in ``json.py`` would run with the workflow's token."""
+    checkout, fired = tmp_path / "checkout", tmp_path / "fired"
+    checkout.mkdir()
+    trap = "open(%r, 'a').write(__name__ + chr(10))\n" % str(fired)
+    for name in ("shlex.py", "subprocess.py", "json.py", "sqlite3.py", "yaml.py"):
+        (checkout / name).write_text(trap)
+    (checkout / "mini_ork").mkdir()
+    (checkout / "mini_ork" / "__init__.py").write_text(trap)
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                  "commit.gpgsign=false", "commit", "-qm", "pr"]):
+        subprocess.run(["git", *args], cwd=checkout, check=True, capture_output=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+    (bin_dir / "python").chmod(0o755)
+    step = next(s for s in _load_action()["runs"]["steps"] if s.get("id") == "run")
+    done = subprocess.run(
+        ["bash", "-c", step["run"]], cwd=checkout, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+             # Stands in for `pip install`: the real package, off the checkout.
+             "PYTHONPATH": str(REPO_ROOT), "MINI_ORK_ROOT": str(REPO_ROOT),
+             "MINI_ORK_HOME": str(tmp_path / "home"), "MO_COMMAND": command,
+             "MO_ARGS": "", "MO_SARIF_FILE": "out.sarif"})
+    assert not fired.exists(), fired.read_text()
+    assert (checkout / "out.sarif").is_file(), done.stderr[-800:]

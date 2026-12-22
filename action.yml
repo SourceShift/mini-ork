@@ -68,6 +68,10 @@ runs:
     # ``env: MO_ARGS`` and is split with shlex in Python, then exec'd as an
     # argv list — no shell parses it, so the args expression must never appear
     # inside a run script.
+    #
+    # The working directory is the checkout being scanned, which on a pull
+    # request is somebody else's code. ``-P`` keeps it off the import path, so a
+    # ``json.py`` or ``mini_ork/`` in that checkout is scanned, never executed.
     - name: Run ${{ inputs.command }}
       id: run
       shell: bash
@@ -79,7 +83,7 @@ runs:
         # installed wheel does not, so point the engine root at it.
         MINI_ORK_ROOT: ${{ github.action_path }}
       run: |
-        python - "$MO_COMMAND" <<'PY'
+        python -P - "$MO_COMMAND" <<'PY'
         import os
         import shlex
         import subprocess
@@ -90,17 +94,17 @@ runs:
         sarif_file = os.environ.get("MO_SARIF_FILE", "mini-ork.sarif")
 
         if command == "fallbacks":
-            argv = [sys.executable, "-m", "mini_ork.cli.main",
+            argv = [sys.executable, "-P", "-m", "mini_ork.cli.main",
                     "fallbacks", *args, "--sarif", sarif_file]
         elif command == "security-scan":
             # security-scan is not a registry subcommand; the module's main()
             # owns the flag set and the 0/1/3 exit codes.
-            argv = [sys.executable, "-m", "mini_ork.verify.security_scan",
+            argv = [sys.executable, "-P", "-m", "mini_ork.verify.security_scan",
                     *args, "--sarif", sarif_file]
         else:
             # Every other command runs through the registered dispatcher as
             # given; its exit code is the job's verdict.
-            argv = [sys.executable, "-m", "mini_ork.cli.main", command, *args]
+            argv = [sys.executable, "-P", "-m", "mini_ork.cli.main", command, *args]
 
         sys.exit(subprocess.run(argv).returncode)
         PY
