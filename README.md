@@ -30,8 +30,8 @@
 mini-ork turns a goal into a planned, executed, and **verified** run across a fleet of
 models: **classify → plan → execute → verify → reflect**. In `code-fix`, the main recipe for
 code changes, a pass has to rest on evidence rather than on a model's opinion of its own
-output: the test suite, a replay against the old code, and static checks. A separate reviewer model can veto a
-result but can never create a pass. What a run teaches can feed later runs; improving
+output: the test suite, a replay of those tests against the old code, and static checks. A
+separate reviewer model can veto a result but can never create a pass. What a run teaches can feed later runs; improving
 mini-ork itself is a separate loop, described under
 [Self-improvement, gated](#self-improvement-gated).
 
@@ -183,8 +183,8 @@ Cursor is manual for now: copy or clone the repository into
 `~/.cursor/plugins/local/mini-ork/`.
 
 The plugin's MCP server is **read-only** by default. Run control is a separate server you
-enable on purpose; it adds `list_recipes`, `start_run`, `run_status`, `wait_for_run`,
-`stop_run` and `certify`:
+enable on purpose. It adds 12 tools: start, watch and stop runs, run `certify`, list and
+draft recipes, and propose kickoffs and schedules that you then confirm:
 
 ~~~bash
 mini-ork hosts setup --control   # Claude Code, Codex and Gemini CLI, when on PATH
@@ -213,14 +213,17 @@ mini-ork run code-fix ./kickoff.md
 
 Before the real run, every role `code-fix` uses needs a working lane. By default those are
 Claude, Codex and MiniMax. With a single provider, point every role in
-`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. A run that needs
-a lane known to be unhealthy, such as one without its key, stops after planning, before
-any step of the recipe runs.
+`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. When a provider
+rejects its key or is out of quota, the run stops after planning, before any step of the
+recipe starts. A key that is not set at all only shows when a step needs that lane;
+`mini-ork doctor` finds it beforehand.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
-proves the fix. `code-fix` publishes only when a test fails on the old code and passes on
-the new code, so an edit that only touches documentation is not a good first run; the
+proves the fix. Give it a command that runs tests: `code-fix` then publishes only when a
+test fails on the old code and passes on the new code. With a command that only builds or
+lints there is nothing to replay, and that proof is recorded as `n/a`, which does not block
+publishing. An edit that only touches documentation is not a good first run either; the
 `docs` recipe is for those. Run artifacts land in `.mini-ork/runs/`, recorded
 state in `.mini-ork/state.db`. Review `.mini-ork/config/agents.yaml` to change which
 lane serves which role.
@@ -261,9 +264,10 @@ or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 ### Verification the agents cannot talk their way past
 
 In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs a
-tamper guard, the test suite, a base replay (a test must fail on the old code) and a
-mutation-adequacy check. In `code-fix` and `framework-edit`, a separate model lane writes blind tests from
-the kickoff before the implementer starts, and the implementer cannot edit them.
+tamper guard, the verification command, a base replay (when that command runs tests, one
+of them must fail on the old code) and a mutation-adequacy check. In both recipes a
+separate model lane writes blind tests from the kickoff before the implementer starts, and
+the implementer cannot edit them.
 
 Each other recipe brings its own checks, and they differ in strength. Some run the changed
 code: `recursive-self-improve` runs mini-ork's own test suite on it, and
@@ -368,6 +372,10 @@ mini-ork automations scheduler uninstall   # only if you installed the OS tick
 rm -rf ~/.cursor/plugins/local/mini-ork    # only if you copied the plugin into Cursor
 rm -rf ~/.local/share/mini-ork ~/.local/bin/mini-ork
 ~~~
+
+If `~/.local/bin` was not on your PATH, the installer added it in your shell profile, for
+example `~/.zshrc`. Delete the lines from `# >>> mini-ork PATH >>>` to
+`# <<< mini-ork PATH <<<`, unless other tools rely on them.
 
 If the wizard installed ContextNest, its checkout is in `~/.local/share/contextnest` by
 default; remove it separately.

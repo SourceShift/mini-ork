@@ -38,8 +38,9 @@ It takes a few seconds and costs nothing.
 
 [expected-output.md](expected-output.md) shows the output of a real dry run.
 
-`profile_status=needs_answers` is expected here. The kickoff names no command that proves
-the change worked, which is the reason a real run could not succeed either.
+`profile_status=needs_answers` is expected here. The kickoff has no `## Verification
+commands` section, and mini-ork does not take a command under another heading as the proof
+that a change worked.
 
 ## Troubleshooting
 

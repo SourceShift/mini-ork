@@ -116,9 +116,11 @@ public pack index: `mini-ork plugin install mini-ork-skills` (`docs/operator/plu
 
 The shipped server is read-only on purpose: a plugin that could start paid
 runs the moment it is installed is the same hole the GitHub Action closes by
-refusing `run` from a workflow input. Control (`list_recipes`, `start_run`,
-`run_status`, `wait_for_run`, `stop_run`, `certify`) is a second server you add
-by hand, with a name that says what it is:
+refusing `run` from a workflow input. Control is a second server you add by hand,
+with a name that says what it is. Its 12 tools are `list_recipes`, `start_run`,
+`run_status`, `wait_for_run`, `stop_run`, `certify`, `workspaces`, `recipe_guide`,
+`get_recipe_spec`, and three that only propose something for you to confirm:
+`draft_recipe`, `propose_automation` and `draft_kickoff`.
 
 ```bash
 mini-ork hosts setup --control       # adds mini-ork-control to every host found

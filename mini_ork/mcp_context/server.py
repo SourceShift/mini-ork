@@ -21,8 +21,8 @@ database):
   :func:`mini_ork.web.recipes.load_lanes`.
 
 When the server is started with ``--control`` (or env ``MO_MCP_CONTROL=1``)
-six more tools are added: ``list_recipes``, ``start_run``, ``run_status``,
-``wait_for_run``, ``stop_run``, ``certify``. These delegate to
+the tools in ``_CONTROL_TOOL_DEFS`` are added, among them ``start_run``,
+``stop_run`` and ``certify``. These delegate to
 :mod:`mini_ork.web.control` and the certify subprocess seam — they never
 write through the server's read-only ``StateDB`` handle.
 
@@ -1421,7 +1421,7 @@ def _call_tool(
       envelope can flip ``isError: true`` and the client sees a string
       message rather than an opaque internal exception.
 
-    When ``control=False`` (default) the six control tools are not just
+    When ``control=False`` (default) the control tools are not just
     rejected at dispatch — calling one returns ``{"error": "unknown tool"}``
     so a misconfigured client sees the same shape as any other missing
     tool, never a 401-style privilege error.
@@ -1558,7 +1558,7 @@ def serve(stdin=None, stdout=None, *, control: bool = False) -> int:
     Returns 0 on clean EOF. Malformed JSON lines are skipped (logged to
     stderr). Handler exceptions are converted to a `-32603` JSON-RPC
     error so a tool bug never kills the loop. The ``control`` keyword
-    enables the six write-capable tools — pass it from the CLI which
+    enables the control tools — pass it from the CLI which
     is the only place that should ever resolve the flag.
     """
     if stdin is None:

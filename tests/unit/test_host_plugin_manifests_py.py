@@ -224,3 +224,13 @@ def test_engine_skill_root_links_to_the_shipped_skills() -> None:
         assert (link / "SKILL.md").is_file(), name
     found = load_skills({"MINI_ORK_ROOT": str(REPO)})
     assert {"mini-ork", "wizard"} <= set(found), sorted(found)
+
+
+@pytest.mark.parametrize("doc", ["README.md", "docs/PYTHON-SDK.md"])
+def test_the_docs_install_the_wheel_of_this_version(doc: str) -> None:
+    """The download link carries the version twice and nothing else reminds the
+    releaser of it, so a release would leave readers installing the old one."""
+    links = re.findall(r"releases/download/v([\d.]+)/mini_ork-([\d.]+)-py3",
+                       (REPO / doc).read_text(encoding="utf-8"))
+    assert links and set(links) == {(__version__, __version__)}, (
+        f"{doc} installs {links}; bump it with mini_ork/version.py")
