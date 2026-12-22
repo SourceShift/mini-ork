@@ -119,9 +119,8 @@ mini-ork onboard                      # initialize the project
 mini-ork providers configure <lane>   # hidden prompt; keys never touch argv
 mini-ork doctor                       # dependencies, environment, provider preflight
 
-cp ~/.local/share/mini-ork/examples/01-hello-world/kickoff.md ./kickoff.md
-
-# Check the wiring first: no model calls, no spend.
+# Write kickoff.md for one small bug in a repository with a test suite, with the test
+# command under "## Verification commands". Then check the wiring: no model calls, no spend.
 MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md
 mini-ork validate
 
