@@ -326,9 +326,9 @@ def test_action_steps_run_upload_and_summarize():
     doc = _load_action()
     steps = doc["runs"]["steps"]
     uses = {step.get("uses") for step in steps}
-    # The major version is Dependabot's to move; the test pins the action, not it.
+    # The major version is Dependabot's to move; the test pins the actions, not it.
     assert any(str(u).startswith("actions/setup-python@v") for u in uses)
-    assert "github/codeql-action/upload-sarif@v3" in uses
+    assert any(str(u).startswith("github/codeql-action/upload-sarif@v") for u in uses)
 
     setup = next(s for s in steps if str(s.get("uses")).startswith("actions/setup-python@v"))
     with_ = setup.get("with") or {}
@@ -339,7 +339,7 @@ def test_action_steps_run_upload_and_summarize():
     assert any("--sarif" in run for run in scripts)
 
     upload = next(s for s in steps
-                  if s.get("uses") == "github/codeql-action/upload-sarif@v3")
+                  if str(s.get("uses")).startswith("github/codeql-action/upload-sarif@v"))
     assert "inputs.upload-sarif" in (upload.get("if") or "")
 
     summaries = [s for s in steps if "GITHUB_STEP_SUMMARY" in (s.get("run") or "")]
