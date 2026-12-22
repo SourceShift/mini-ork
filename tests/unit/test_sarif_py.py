@@ -385,6 +385,22 @@ def test_action_names_only_registered_subcommands():
         assert re.search(r"\b%s\b" % re.escape(name), raw), name
 
 
+def _run_action_step(tmp_path, checkout, command):
+    """The action's own run script, started in ``checkout`` as GitHub does."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+    (bin_dir / "python").chmod(0o755)
+    step = next(s for s in _load_action()["runs"]["steps"] if s.get("id") == "run")
+    return subprocess.run(
+        ["bash", "-c", step["run"]], cwd=checkout, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+             # Stands in for `pip install`: the real package, off the checkout.
+             "PYTHONPATH": str(REPO_ROOT), "MINI_ORK_ROOT": str(REPO_ROOT),
+             "MINI_ORK_HOME": str(tmp_path / "home"), "MO_COMMAND": command,
+             "MO_ARGS": "", "MO_SARIF_FILE": "out.sarif"})
+
+
 @pytest.mark.parametrize("command", ["fallbacks", "security-scan"])
 def test_action_never_executes_code_from_the_checkout_it_scans(tmp_path, command):
     """On a pull request the working directory is the author's code, and both
@@ -401,17 +417,15 @@ def test_action_never_executes_code_from_the_checkout_it_scans(tmp_path, command
                  ["-c", "user.name=t", "-c", "user.email=t@t", "-c",
                   "commit.gpgsign=false", "commit", "-qm", "pr"]):
         subprocess.run(["git", *args], cwd=checkout, check=True, capture_output=True)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
-    (bin_dir / "python").chmod(0o755)
-    step = next(s for s in _load_action()["runs"]["steps"] if s.get("id") == "run")
-    done = subprocess.run(
-        ["bash", "-c", step["run"]], cwd=checkout, capture_output=True, text=True,
-        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-             # Stands in for `pip install`: the real package, off the checkout.
-             "PYTHONPATH": str(REPO_ROOT), "MINI_ORK_ROOT": str(REPO_ROOT),
-             "MINI_ORK_HOME": str(tmp_path / "home"), "MO_COMMAND": command,
-             "MO_ARGS": "", "MO_SARIF_FILE": "out.sarif"})
+    done = _run_action_step(tmp_path, checkout, command)
     assert not fired.exists(), fired.read_text()
     assert (checkout / "out.sarif").is_file(), done.stderr[-800:]
+
+
+def test_action_never_uploads_a_report_it_did_not_write(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "out.sarif").write_text('{"planted": true}')
+    done = _run_action_step(tmp_path, checkout, "no-such-command")
+    assert done.returncode != 0
+    assert not (checkout / "out.sarif").exists()

@@ -93,6 +93,11 @@ runs:
         args = shlex.split(os.environ["MO_ARGS"])
         sarif_file = os.environ.get("MO_SARIF_FILE", "mini-ork.sarif")
 
+        # A report that is already in the checkout is not this scan's: left in
+        # place, it would be uploaded when the command writes none.
+        if os.path.isfile(sarif_file) or os.path.islink(sarif_file):
+            os.remove(sarif_file)
+
         if command == "fallbacks":
             argv = [sys.executable, "-P", "-m", "mini_ork.cli.main",
                     "fallbacks", *args, "--sarif", sarif_file]
