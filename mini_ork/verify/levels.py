@@ -253,10 +253,12 @@ _CONTRACT_EVIDENCE_EXCLUDE = {"verifier_test.json", "verifier_behavioral.json"}
 #   infra      sandbox/network/OOM                          → UNVERIFIED
 # FAIL-CLOSED: an absent or unrecognised value keeps the verdict a plain
 # boolean, so every existing verdict keeps today's meaning and only an explicit
-# ABSTAINING_KINDS member ever abstains. `infra` ships declared but
-# non-abstaining until a verifier can actually detect it.
+# ABSTAINING_KINDS member ever abstains. `infra` now abstains too: the detector
+# exists in `mini_ork.verify.pm.run_with_ram_slot`, which reports
+# `slot_kind="infra"` when a ram-slot denial outlasts its wait budget or a suite
+# is killed twice for memory. Neither is a verdict about the code.
 FAILURE_KINDS = ("code", "toolchain", "infra")
-ABSTAINING_KINDS = frozenset({"toolchain"})
+ABSTAINING_KINDS = frozenset({"toolchain", "infra"})
 # The executor's third node outcome: 0 pass / 1 refuted / 3 abstained. A
 # subprocess rc cannot collide — no verifier exits 3, and MO_BEHAV_ABSTAIN_EXIT
 # (the canonical verifier's own abstain rc) defaults to 1.

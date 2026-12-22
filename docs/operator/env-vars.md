@@ -43,6 +43,7 @@ verdict's `hidden_checks` detail and runs no trials instead of deriving a predic
 |---|---|---|
 | `MO_HIDDEN_CHECK_SECRET` | *(unset)* | HMAC key material for the hidden-check variants. This is the secure tier: set it in `secrets.local.sh`. |
 | `MO_HIDDEN_ALLOW_UNSECRETED` | *(unset)* | Simple-tier opt-in for a **predictable** key. Accepts `1`, `true`, `yes`, `on` (case-insensitive); any other value — and unset — leaves the layer fail-closed. When set, the key falls back to the run id (then the patch digest, when no run id is given), so the variants are predictable from the run id and `key_source` says so in the certificate. Prefer `MO_HIDDEN_CHECK_SECRET` wherever the run id is visible to the implementer. |
+| `MO_RAM_SLOT_WAIT_BUDGET_S` | `600` | Seconds `run_with_ram_slot` may spend waiting out RAM-slot denials before it reports `infra` (an abstention). A malformed or non-positive value uses the default. |
 
 ## Cost
 

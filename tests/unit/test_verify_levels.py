@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
 from mini_ork.cli import execute as ex
+from mini_ork.recovery import retry_hint
 from mini_ork.verify import levels as L
 from mini_ork.verify.behavioral import (
     PROVEN,
@@ -520,10 +521,31 @@ def test_abstained_kinds_scan_and_fail_closed_accessors(tmp_path):
 
     # accessors
     assert L.abstain_kind({"pass": False, "failure_kind": "toolchain"}) == "toolchain"
-    assert L.abstain_kind({"pass": False, "failure_kind": "infra"}) == ""   # declared, not abstaining
+    assert L.abstain_kind({"pass": False, "failure_kind": "infra"}) == "infra"  # ram-slot detector
     assert L.abstain_kind({"pass": False, "failure_kind": "weird"}) == ""   # unrecognised
     assert L.abstain_kind({"pass": False}) == ""                           # absent
     assert L.abstain_kind({"pass": True, "failure_kind": "toolchain"}) == ""  # never over a pass
+
+
+def test_infra_kind_abstains_and_never_refutes_for_repair():
+    """``infra`` is declared, abstaining, and excluded from repair routing.
+
+    ``run_with_ram_slot`` reports ``slot_kind="infra"`` when a ram-slot denial
+    outlasts its budget or a suite is killed twice for memory. That is not a
+    verdict about the code, so it must abstain rather than refute — and
+    ``retry_hint._verifier_failed`` must not send the node back for repair.
+    ``retry_hint`` and ``auto_repair`` already route through
+    ``levels.abstain_kind()``, so this proves the no-edit contract.
+    """
+    assert "infra" in L.FAILURE_KINDS
+    assert "infra" in L.ABSTAINING_KINDS
+    assert L.failure_kind({"failure_kind": "infra"}) == "infra"
+    assert L.abstain_kind({"pass": False, "failure_kind": "infra"}) == "infra"
+    assert L.abstain_kind({"pass": True, "failure_kind": "infra"}) == ""
+
+    assert retry_hint._verifier_failed(
+        {"pass": False, "failure_kind": "infra"}
+    ) is False
 
 
 def test_contract_required_but_no_evidence_abstains(tmp_path):

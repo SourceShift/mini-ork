@@ -48,6 +48,11 @@ The contract is one field. A verifier emits `"failure_kind": "toolchain"`
 into an abstention (`ABSTAINING_KINDS`), so the run is re-verified instead of
 charged to the implementer.
 
+`"failure_kind": "infra"` abstains the same way, for a suite the machine never
+let finish: a RAM-slot denial that outlasts `MO_RAM_SLOT_WAIT_BUDGET_S`, or two
+memory kills. `mini_ork.verify.pm.run_with_ram_slot` detects both from the
+suite's log. No shipped verifier calls it yet.
+
 ### The canonical abstain contract (envelope, not exit code)
 
 There are two ways to say "I did not judge the code", and they are the same

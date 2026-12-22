@@ -47,8 +47,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
+import time
 
 MANAGERS = ("pnpm", "yarn", "bun", "npm")
 
@@ -332,3 +335,197 @@ def run_logged(argv, evidence, *, cwd=None, env=None, shell=False, stream=None):
     except OSError:
         tail = ""
     return rc, tail
+
+
+# ── ram-slot aware suite runner (2026-12-04) ─────────────────────────────────
+# ram-sentinel (the macOS memory watchdog) admits jest through a slot gate and
+# reports the outcome on the suite's captured output, never via the exit code:
+# the usual command is a wrapper (`pnpm test`) that rewrites jest's 75/143 to 1,
+# so an rc of 1 says nothing about whether a test ran. A DENIED run never
+# started and a KILLED run grew past the memory cap, so neither is a verdict
+# about the code — it must never refute a patch. `run_with_ram_slot` is a drop-in
+# replacement for a bare ``subprocess.run(cmd, stdout=log)``: it scans the log for
+# the markers, waits out a denial within a bounded budget, retries once with the
+# suggested args after a memory kill, and reports ``slot_kind="infra"`` when it
+# gives up. Callers emit that as ``failure_kind``; ``levels.ABSTAINING_KINDS``
+# turns it into an abstention instead of a refutation.
+_RAM_SLOT_HEAD_LINES = 200
+_RAM_SLOT_TAIL_BYTES = 64 * 1024
+_RAM_SLOT_MAX_ATTEMPTS = 50
+_RAM_SLOT_WAIT_BUDGET_DEFAULT_S = 600.0
+_RAM_SLOT_RETRY_RE = re.compile(r"^RAM_SLOT_RETRY_AFTER=(\d+)\s*$", re.MULTILINE)
+_RAM_SLOT_TICKET_RE = re.compile(r"^RAM_SLOT_TICKET=(\S+)\s*$", re.MULTILINE)
+_RAM_SLOT_KILLED_RE = re.compile(r"^RAM_SLOT_KILLED=overrun\s*$", re.MULTILINE)
+_RAM_SLOT_SUGGESTED_RE = re.compile(r"^RAM_SLOT_SUGGESTED_ARGS=(.*)$", re.MULTILINE)
+
+
+def _ram_slot_wait_budget():
+    """Total wall budget for denial waits (default 600 s).
+
+    Same parsing as ``_certify_budget()`` in the code-fix verifier: a malformed
+    or non-positive value falls back to the default rather than raising, so a
+    typo in the environment can never break a suite run.
+    """
+    raw = os.environ.get("MO_RAM_SLOT_WAIT_BUDGET_S", "").strip()
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _RAM_SLOT_WAIT_BUDGET_DEFAULT_S
+    return value if value > 0 else _RAM_SLOT_WAIT_BUDGET_DEFAULT_S
+
+
+def _read_ram_slot_markers(path):
+    """The actionable ram-slot markers in ``path``, or ``{}``.
+
+    Scans the first :data:`_RAM_SLOT_HEAD_LINES` lines and the last
+    :data:`_RAM_SLOT_TAIL_BYTES` bytes, matching line-anchored markers only. A
+    mid-line imitation is noise, not a signal. Detection is marker-based on
+    purpose: a wrapper can rewrite jest's exit code, never its output.
+    """
+    head_parts = []
+    try:
+        with open(path, "rb") as fh:
+            for _ in range(_RAM_SLOT_HEAD_LINES):
+                line = fh.readline()
+                if not line:
+                    break
+                head_parts.append(line)
+            fh.seek(0, os.SEEK_END)
+            end = fh.tell()
+            fh.seek(max(0, end - _RAM_SLOT_TAIL_BYTES))
+            tail = fh.read()
+    except OSError:
+        return {}
+    head = b"".join(head_parts).decode("utf-8", "replace")
+    text = head + "\n" + tail.decode("utf-8", "replace")
+
+    if _RAM_SLOT_KILLED_RE.search(text):
+        suggested = _RAM_SLOT_SUGGESTED_RE.search(text)
+        return {
+            "killed": True,
+            "suggested_args": suggested.group(1).strip() if suggested else "",
+        }
+    retry = _RAM_SLOT_RETRY_RE.search(text)
+    if retry:
+        ticket = _RAM_SLOT_TICKET_RE.search(text)
+        return {
+            "retry_after": int(retry.group(1)),
+            "ticket": ticket.group(1) if ticket else "",
+        }
+    return {}
+
+
+def _init_ram_slot(slot, log):
+    """Populate ``slot`` on the first marker seen; no marker ever leaves it ``{}``."""
+    if not slot:
+        slot.update({
+            "waits": 0,
+            "waited_s": 0.0,
+            "killed": 0,
+            "extra_args": None,
+            "slot_kind": "",
+            "events_path": log + ".ram-slot.jsonl",
+        })
+    return slot
+
+
+def _append_ram_slot_event(path, event):
+    """Append one JSON event line; bookkeeping must never break the suite run."""
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def run_with_ram_slot(cmd, log, *, cwd=None, env=None, shell=True,
+                      budget_s=None, sleep=time.sleep, clock=time.monotonic):
+    """Run CMD into LOG, honouring ram-slot DENIED/KILLED markers. -> (rc, slot)
+
+    Spawns exactly like the code-fix verifier's ``run_suite()`` — stdout+stderr
+    into LOG opened ``"wb"`` — and never raises: an ``OSError`` on spawn returns
+    ``rc == -1``, as ``_per_test_outcomes()`` does.
+
+    With no marker ever seen, returns ``(rc, {})`` after exactly one attempt:
+    byte-identical to a bare spawn, the compatibility guarantee for callers.
+
+    A ``RAM_SLOT_RETRY_AFTER`` denial appends a ``denied`` event to
+    ``LOG + ".ram-slot.jsonl"`` and sleeps, while the remaining budget allows.
+    ``RAM_SLOT_KILLED=overrun`` appends a ``killed`` event and reruns once with
+    ``RAM_SLOT_EXTRA_ARGS`` set to the suggested args (after any inherited
+    value). A second kill, an over-budget denial, or the attempt cap reports
+    ``slot_kind = "infra"`` — an abstention, not a refutation.
+
+    ``budget_s`` defaults to ``MO_RAM_SLOT_WAIT_BUDGET_S`` (600.0 on a malformed
+    or non-positive value). ``sleep``/``clock`` are injectable so tests never
+    wait on the wall clock.
+    """
+    rc = -1
+    slot = {}
+    try:
+        budget = _ram_slot_wait_budget() if budget_s is None else float(budget_s)
+    except (TypeError, ValueError):
+        budget = _RAM_SLOT_WAIT_BUDGET_DEFAULT_S
+    start = clock()
+    attempt_env = env
+
+    try:
+        for attempt in range(1, _RAM_SLOT_MAX_ATTEMPTS + 1):
+            try:
+                with open(log, "wb") as fh:
+                    rc = subprocess.run(
+                        cmd, shell=shell, cwd=cwd, env=attempt_env,
+                        stdout=fh, stderr=subprocess.STDOUT,
+                    ).returncode
+            except OSError:
+                return -1, slot
+
+            markers = _read_ram_slot_markers(log)
+            if not markers:
+                return rc, slot
+
+            _init_ram_slot(slot, log)
+
+            if markers.get("killed"):
+                slot["killed"] += 1
+                suggested = markers.get("suggested_args") or ""
+                _append_ram_slot_event(slot["events_path"], {
+                    "ts": time.time(), "event": "killed", "rc": rc,
+                    "suggested_args": suggested,
+                })
+                if slot["killed"] > 1:
+                    slot["slot_kind"] = "infra"
+                    return rc, slot
+                # Copy: mutating the caller's env in place would leak the flag
+                # into every later run in the same process.
+                base = dict(env) if env is not None else dict(os.environ)
+                inherited = str(base.get("RAM_SLOT_EXTRA_ARGS") or "").strip()
+                merged = f"{inherited} {suggested}".strip() if inherited else suggested
+                base["RAM_SLOT_EXTRA_ARGS"] = merged
+                attempt_env = base
+                slot["extra_args"] = merged
+                continue
+
+            retry_after = markers["retry_after"]
+            ticket = markers.get("ticket") or ""
+            _append_ram_slot_event(slot["events_path"], {
+                "ts": time.time(), "event": "denied", "rc": rc,
+                "retry_after_s": retry_after, "ticket": ticket,
+            })
+            remaining = budget - (clock() - start)
+            if retry_after > remaining:
+                # Do not sleep past the budget: report infra instead.
+                slot["slot_kind"] = "infra"
+                return rc, slot
+            sys.stderr.write(
+                f"[ram-slot] denied, waiting {retry_after}s (ticket {ticket})\n")
+            slot["waits"] += 1
+            slot["waited_s"] += retry_after
+            sleep(retry_after)
+            if attempt >= _RAM_SLOT_MAX_ATTEMPTS:
+                slot["slot_kind"] = "infra"
+                return rc, slot
+    except Exception:  # noqa: BLE001 — hard contract: never raise at a verifier
+        return (rc if isinstance(rc, int) else -1), slot
+
+    return rc, slot
