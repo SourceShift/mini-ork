@@ -8,6 +8,8 @@ network, or a Rust toolchain.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -152,14 +154,41 @@ def test_the_secure_flag_leaves_the_client_in_the_secure_tier(tmp_path, monkeypa
         cn_client._auth_headers()
 
 
-def test_the_secure_flag_does_not_overwrite_a_config_but_says_so(tmp_path, monkeypatch):
+def _secure_install(tmp_path, monkeypatch, config: str | None) -> tuple[onboard.StepResult, Path]:
     home = tmp_path / ".mini-ork"
+    dest = home / "config" / "contextnest.yaml"
     monkeypatch.setenv("MINI_ORK_HOME", str(home))
-    (home / "config").mkdir(parents=True)
-    (home / "config" / "contextnest.yaml").write_text("tier: simple\n")
+    monkeypatch.setenv("CONTEXTNEST_INSTALL_DIR", str(tmp_path / "cn"))
+    if config is not None:
+        dest.parent.mkdir(parents=True)
+        dest.write_text(config, encoding="utf-8")
     plan = onboard.resolve_plan(["--with", "contextnest", "--secure", "--yes"], cwd=tmp_path)
-    assert "tier: secure" in onboard._write_contextnest_config(plan)
-    assert (home / "config" / "contextnest.yaml").read_text() == "tier: simple\n"
+    return onboard.install_contextnest(plan, _hooks()), dest
+
+
+@pytest.mark.parametrize("config", ["tier: simple\n", "base_url: http://127.0.0.1:1\n"])
+def test_the_secure_flag_reports_a_kept_config_that_is_not_secure(tmp_path, monkeypatch, config):
+    result, dest = _secure_install(tmp_path, monkeypatch, config)
+    assert result.status == "failed"
+    assert str(dest) in result.detail and "tier: secure" in result.detail
+    assert dest.read_text(encoding="utf-8") == config
+
+
+def test_the_secure_flag_accepts_a_kept_secure_config(tmp_path, monkeypatch):
+    result, dest = _secure_install(tmp_path, monkeypatch, 'tier: "secure"  # ours\n')
+    assert result.status == "ok" and f"kept {dest}" in result.detail
+
+
+@pytest.mark.parametrize("example", [None, "tier:   simple\n"])
+def test_the_secure_flag_reports_an_example_it_cannot_use(tmp_path, monkeypatch, example):
+    root = tmp_path / "root"
+    monkeypatch.setenv("MINI_ORK_ROOT", str(root))
+    if example is not None:
+        (root / "config").mkdir(parents=True)
+        (root / "config" / "contextnest.example.yaml").write_text(example, encoding="utf-8")
+    result, dest = _secure_install(tmp_path, monkeypatch, None)
+    assert result.status == "failed" and "contextnest.example.yaml" in result.detail
+    assert not dest.exists()
 
 
 def test_zed_is_skipped_with_the_exact_next_command(monkeypatch, tmp_path):
@@ -223,6 +252,26 @@ def test_json_mode_is_machine_readable(tmp_path, monkeypatch, capsys):
         "status": "ok",
         "detail": "python 3.11+, git",
     }
+
+
+def test_json_mode_keeps_step_output_off_stdout(tmp_path):
+    """The host setup prints a report, and git and cargo write straight to fd 1."""
+    script = (
+        "import subprocess, sys\n"
+        "from mini_ork.cli import onboard\n"
+        "def run(plan, hooks):\n"
+        "    print('from python')\n"
+        "    subprocess.run([sys.executable, '-c', \"print('from a child')\"], check=True)\n"
+        "    return [onboard.StepResult('prerequisites', 'ok', 'git')]\n"
+        "onboard.run = run\n"
+        "raise SystemExit(onboard.main(['--json', '--no-contextnest']))\n"
+    )
+    repo = Path(onboard.__file__).resolve().parents[2]
+    proc = subprocess.run([sys.executable, "-c", script], cwd=repo,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["steps"][0]["status"] == "ok"
+    assert "from python" in proc.stderr and "from a child" in proc.stderr
 
 
 def test_bad_arguments_exit_two(tmp_path):

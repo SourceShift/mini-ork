@@ -27,13 +27,14 @@ orchestration in :func:`run` takes a :class:`Hooks` object so tests can replace
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 
 CONTEXTNEST_REPO = "https://github.com/SourceShift/ContextNest.git"
 CONTEXTNEST_DIR_ENV = "CONTEXTNEST_INSTALL_DIR"
@@ -329,18 +330,31 @@ def install_contextnest(plan: Plan, hooks: Hooks) -> StepResult:
     if hooks.run(["cargo", "build", "--release"], target) != 0:
         return StepResult("contextnest", "failed", "cargo build failed; see the output above")
 
-    config_note = _write_contextnest_config(plan)
+    try:
+        config_note = _write_contextnest_config(plan)
+    except (OSError, ValueError) as exc:
+        return StepResult("contextnest", "failed", f"built in {target}, but {exc}")
     return StepResult("contextnest", "ok", f"built in {target}; start with `make cn-serve`{config_note}")
 
 
 def _write_contextnest_config(plan: Plan) -> str:
-    """Seed ``$MINI_ORK_HOME/config/contextnest.yaml`` from the shipped example."""
+    """Seed ``$MINI_ORK_HOME/config/contextnest.yaml`` from the shipped example.
+
+    Raises ValueError when ``--secure`` was asked for and the client would still
+    use the simple tier, which sends no token.
+    """
+    from mini_ork.cn_client import _load_yaml
+
     home = _mini_ork_home(plan.workspace)
     dest = home / "config" / "contextnest.yaml"
     if dest.exists():
-        return f"; kept {dest}: check that it says `tier: secure`" if plan.secure else ""
+        if plan.secure and _load_yaml(dest).get("tier") != "secure":
+            raise ValueError(f"{dest} was kept and does not say `tier: secure`; change that line")
+        return f"; kept {dest}"
     example = _mini_ork_root() / "config" / "contextnest.example.yaml"
     if not example.is_file():
+        if plan.secure:
+            raise ValueError(f"{example} is missing, so no secure config could be written to {dest}")
         return ""
     text = example.read_text(encoding="utf-8")
     note = f"; config seeded at {dest}"
@@ -455,6 +469,20 @@ def _results_json(results: Sequence[StepResult]) -> str:
     )
 
 
+@contextlib.contextmanager
+def _stdout_to_stderr() -> Iterator[None]:
+    """Send what the steps print, their child processes included, to stderr."""
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Parser for the IDE's CLI-action surface (see tests/unit/test_ide_pages_actions.py)."""
     parser = argparse.ArgumentParser(prog="mini-ork onboard", add_help=False)
@@ -487,7 +515,8 @@ def main(rest: list[str], root: str = "") -> int:
         return 2
 
     hooks = Hooks()
-    results = run(plan, hooks)
+    with _stdout_to_stderr() if plan.as_json else contextlib.nullcontext():
+        results = run(plan, hooks)
     if plan.as_json:
         print(_results_json(results))
     else:
