@@ -332,8 +332,8 @@ Most `self-improve` iterations so far failed or were rejected; its page has the 
 overall safety posture is in [docs/SAFETY.md](docs/SAFETY.md).
 
 > [!WARNING]
-> mini-ork can change itself without human review in four ways. None of them runs unless
-> you start it or switch it on:
+> mini-ork can change itself without human review. None of these paths runs unless you
+> start it or switch it on:
 >
 > - A recipe that commits its own edits, such as `code-fix`, run in a mini-ork checkout by
 >   you or by a loop, queue or schedule you switched on. When its checks and the reviewer
@@ -409,7 +409,7 @@ If the wizard installed ContextNest, its checkout is in `~/.local/share/contextn
 default; remove it separately.
 
 Project state lives in each project's `.mini-ork/`; delete it where you want it gone.
-Your source checkouts and git history are never touched.
+The steps above leave your source checkouts and git history alone.
 
 ## Requirements
 
@@ -418,8 +418,8 @@ Your source checkouts and git history are never touched.
 | OS | macOS, Linux, WSL. Native Windows: install Python 3.11, Git, jq, yq, and SQLite with `winget`, then run `py -3 .\scripts\full_install.py` |
 | Python | 3.11 or newer (CI tests 3.11 and 3.12) |
 | Git | required |
-| Docker | only for sandboxed verification (`certify`, Crucible) |
-| Rust | 1.80 or newer, only for ContextNest. The IDE is built in its own repository, which pins its own toolchain; see [docs/UI.md](docs/UI.md) |
+| Docker | Not needed for a plain `mini-ork run`. `certify` and Crucible need it, and so do the container options, such as the [Docker-based sandboxes](docs/operator/aio-sandbox.md) and the [Compose deployment](docs/operator/deploy.md) |
+| Rust | 1.80 or newer for ContextNest, which is optional. The IDE is built in its own repository, which pins its own toolchain; see [docs/UI.md](docs/UI.md) |
 | Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`. `codex_lens` writes the blind tests, and `code-fix` drops them when it is on the same model family as the implementer, so a single-provider run has none unless your kickoff brings its own check in an `## Independent check` section; the checks that decide the pass still run. A different family lowers the chance that both make the same mistake, but does not prove they are independent |
 
 ## Learn more
