@@ -414,6 +414,7 @@ def test_arm_diagnostic_checks_each_randomized_run_at_its_own_rate(tmp_path):
 
     leaked = next(r for r in runs if held("pattern", "pat-b", rate=0.3, run_id=r))
     _inject(db, leaked, "n", "pattern", "pat-b", held=0)
+    _inject(db, leaked, "n2", "pattern", "pat-b", held=1)
     assert [e["lesson"] for e in lo.arm_diagnostic(db)["missing_expected"]] == [
         "pattern:pat-b"]
 

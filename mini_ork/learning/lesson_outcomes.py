@@ -586,7 +586,7 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
         # Randomized runs are checked one by one, at the rate each recorded.
         per_run = con.execute(
             "SELECT i.source_kind, i.source_id, i.run_id, d.no_lesson, d.rate,"
-            " MAX(i.held_out)"
+            " SUM(i.held_out), COUNT(*)"
             " FROM lesson_injections i JOIN lesson_run_design d"
             " ON d.run_id = i.run_id"
             " GROUP BY i.source_kind, i.source_id, i.run_id"
@@ -623,14 +623,16 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
         elif (expected and not held and since_arm >= DEFAULT_MIN_N):
             missing.append({"lesson": key, "n": total, "since_arm": since_arm})
     broken: dict[tuple[str, str], int] = {}
-    for kind, ident, run_id, no_lesson, run_rate, was_held in per_run:
+    for kind, ident, run_id, no_lesson, run_rate, held, total in per_run:
         lesson = (str(kind), str(ident))
         if not _is_withholdable(*lesson):
             continue
-        out["held_rows"] += int(was_held or 0)
+        held = int(held or 0)
+        out["held_rows"] += held
         want = bool(no_lesson) or in_arm(*lesson, rate=run_rate, run_id=str(run_id))
-        if bool(was_held) != want:
-            key = (f"{kind}:{ident}", "held" if was_held else "shown")
+        # One node on the wrong side is enough: a run has one draw per lesson.
+        if held != (total if want else 0):
+            key = (f"{kind}:{ident}", "shown" if want else "held")
             broken[key] = broken.get(key, 0) + 1
     for (key, side), count in broken.items():
         if side == "held":
