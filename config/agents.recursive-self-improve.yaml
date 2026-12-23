@@ -35,7 +35,8 @@ lanes:
 
   # Heterogeneous-family lens lanes (must match workflow.yaml node.model_lane).
   minimax_lens: minimax      # perf lens — MiniMax-M3
-  kimi_lens: kimi            # correctness lens — Moonshot Kimi
+  # As in config/agents.yaml: DeepSeek until the Moonshot subscription is restored.
+  kimi_lens: deepseek_flash  # correctness lens
   codex_lens: codex          # arch + arxiv lens — OpenAI Codex wrapper
   opus_lens: opus            # synthesizer + final patch reviewer — Anthropic Opus
 

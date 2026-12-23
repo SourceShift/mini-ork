@@ -44,7 +44,7 @@ context.
 |---|---|---|---|
 | bottleneck_scanner | `planner` | sonnet (default) | Cheap planning, cached on stable scan output |
 | perf_lens | `minimax_lens` | MiniMax-M3 | Different family than reviewer (Opus) — keeps pairwise ρ low |
-| correctness_lens | `kimi_lens` | Moonshot Kimi | Strong on edge-case spotting |
+| correctness_lens | `kimi_lens` | DeepSeek (Moonshot Kimi when available) | Correctness voter |
 | arch_lens | `codex_lens` | OpenAI Codex | Strong on repo-level pattern recognition |
 | arxiv_research | `codex_lens` | OpenAI Codex | Reuses code-grounded lane to map papers to code locations |
 | opus_synthesizer | `opus_lens` | Anthropic Opus | Final ranking + patch-plan composition |

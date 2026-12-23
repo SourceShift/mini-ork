@@ -241,8 +241,8 @@ home has nothing to pick from.
 
 ```bash
 mini-ork init                      # once, in the project you are improving
-mini-ork apply --task-class code_fix \
-  --target recipes/code-fix/prompts/implementer.md --dry-run
+mini-ork apply --task-class code_fix --target-kind agent_prompt \
+  --target agent.implementer.prompt --dry-run
 ```
 
 Both flags that make this dangerous are off by default:
@@ -274,11 +274,12 @@ Between the two, the same steps can be run by hand:
 ```bash
 mini-ork reflect --dry-run                     # count the traces it would read, no model call
 mini-ork reflect                               # extract gradients and patterns from them
-mini-ork apply --task-class code_fix \
-  --target recipes/code-fix/prompts/implementer.md --dry-run
+mini-ork apply --task-class code_fix --target-kind agent_prompt \
+  --target agent.implementer.prompt --dry-run
 ```
 
-`apply` scores the strongest proposed change and decides; it writes only with
+The target is the name `reflect` stores, not a file path. `apply` scores the strongest
+proposed change by running probes, which costs money, and then decides; it writes only with
 `MO_APPLY_ENABLED=1` or `--enable`. The older `improve`, `eval` and `promote` commands are
 gone: they never promoted anything.
 

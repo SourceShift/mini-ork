@@ -22,9 +22,8 @@ reviewed the change and merged it as `c1632634`.
 
 Before relaunching, probe the lanes the recipe names. A lane whose account is out
 of quota or whose key is rejected ends the iteration at its first lens, so repoint
-it in the lane overlay (`config/agents.recursive-self-improve.yaml`). The overlay
-still sends `kimi_lens` to Moonshot; the main `config/agents.yaml` moved that seat to
-DeepSeek when the subscription lapsed.
+it in the lane overlay (`config/agents.recursive-self-improve.yaml`). `kimi_lens`
+points at DeepSeek for that reason.
 
 ## Quickstart
 
@@ -99,7 +98,7 @@ sees:
 | Lane | Model | Why this family |
 |---|---|---|
 | `minimax_lens` | MiniMax-M3 | Perf voter; lowest pairwise ρ with Opus per recent multi-judge studies |
-| `kimi_lens` | Moonshot Kimi | Correctness voter; strong on edge-case spotting |
+| `kimi_lens` | DeepSeek (Moonshot Kimi when available) | Correctness voter |
 | `codex_lens` | OpenAI Codex | Arch + arxiv voter; best repo-locality |
 | `opus_lens` | Anthropic Opus | Synthesizer; final ranking + patch composition |
 | `planner` | OpenAI Codex | Cheap planner for the bottleneck scan |
