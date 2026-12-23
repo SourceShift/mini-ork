@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
         # the sink is not wired on their channel.
         "arm": lo.arm_diagnostic(db),
         "no_lessons": lo.no_lesson_contrast(
-            db, min_n_value=lo_n, min_events_value=lo_events),
+            db, since_day=since_day, min_n_value=lo_n, min_events_value=lo_events),
         "min_n": lo_n,
         "min_events": lo_events,
         "unstable": summary["unstable"],

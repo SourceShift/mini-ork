@@ -571,11 +571,13 @@ def _write_learned_record(run_dir: str, node_id: str, node_type: str,
         # holdout: it is what makes the withheld slice measurable.
         if injected or reserved:
             try:
+                from mini_ork import context_assembler as _ca
                 from mini_ork.learning import ledger as _ledger
-                _run_id = os.environ.get("MINI_ORK_RUN_ID") or os.path.basename(
+                # The id the prompt's lessons were drawn with: any other one
+                # would file this node under an arm it was not in.
+                _run_id = _ca.lesson_run_id() or os.path.basename(
                     run_dir.rstrip(os.sep)
                 )
-                from mini_ork import context_assembler as _ca
                 _rate = _ca._lesson_holdout_rate()
                 if _rate > 0:
                     _ledger.record_run_design(

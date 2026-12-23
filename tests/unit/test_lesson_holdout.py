@@ -516,6 +516,23 @@ def test_a_no_lesson_run_is_shown_no_lesson_but_keeps_operator_rules(
     assert row == ("run", 1)
 
 
+def test_the_ledger_files_a_node_under_the_run_its_lessons_were_drawn_for(
+        db, run_dir, monkeypatch):
+    """A concurrent dispatch binds its run id beside the process environment."""
+    from mini_ork.context import run_context_scope
+    monkeypatch.setenv("MINI_ORK_RUN_ID", "someone-else")
+    with run_context_scope({"MINI_ORK_RUN_ID": "mine"}):
+        assert ca.lesson_run_id() == "mine"
+        execute_handlers._write_learned_record(
+            str(run_dir), "n1", "implementer", "fast", TC, attempt=1, block="b",
+            sources=[{"kind": "pattern", "id": "p1"}], run_id="mine")
+    con = sqlite3.connect(db)
+    ids = {t: {r for r, in con.execute(f"SELECT run_id FROM {t}")}
+           for t in ("lesson_run_design", "lesson_injections")}
+    con.close()
+    assert ids == {"lesson_run_design": {"mine"}, "lesson_injections": {"mine"}}
+
+
 def test_no_lesson_arm_can_be_turned_off(monkeypatch):
     run_id = _no_lesson_run()
     monkeypatch.setenv("MO_LESSON_NONE_RATE", "0")

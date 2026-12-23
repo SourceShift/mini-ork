@@ -155,6 +155,9 @@ _COLUMNS = (
     "failed", "attempts", "cost_usd", "resolved_at",
 )
 
+# Written by a person, not learned, and never withheld from a prompt.
+_OPERATOR_KINDS = frozenset({"preference", "steering"})
+
 
 # ── settings ───────────────────────────────────────────────────────────────
 
@@ -905,6 +908,7 @@ def _per_run(rows: Sequence[Mapping]) -> list[dict]:
 def no_lesson_contrast(
     db: str | None = None,
     *,
+    since_day: int | None = None,
     min_n_value: int | None = None,
     min_events_value: int | None = None,
 ) -> dict:
@@ -912,11 +916,13 @@ def no_lesson_contrast(
 
     The per-lesson contrast cannot answer this: the control run of one lesson
     still received the others. Both sides here are randomized runs in which at
-    least one lesson was on offer.
+    least one lesson was on offer. Operator rules are never withheld, so a run
+    that only had those is on neither side.
     """
     rows = [{**r, "arm": "held_out" if r["design"] == "none" else "delivered",
              "design": "run"}
-            for r in exposures(db) if r.get("design")]
+            for r in exposures(db, since_day=since_day)
+            if r.get("design") and r["source_kind"] not in _OPERATOR_KINDS]
     return _arm_from_rows(rows, min_n_value=min_n_value,
                           min_events_value=min_events_value)
 

@@ -378,6 +378,19 @@ def test_no_lesson_contrast_compares_runs_with_lessons_to_runs_without(tmp_path)
     out = lo.no_lesson_contrast(db, min_n_value=20, min_events_value=4)
     assert (out["n_delivered"], out["n_held_out"]) == (20, 20)
     assert out["status"] == "measured" and out["value"] == pytest.approx(0.8)
+    # Runs that only had operator rules had no lesson to show or hide.
+    for i in range(3):
+        for no_lesson in (False, True):
+            rid = "rules%d%d" % (i, no_lesson)
+            _design(db, rid, no_lesson=no_lesson)
+            _run(db, rid)
+            _attempt(db, rid, "n1", 1, "failure")
+            _inject(db, rid, "n1", "steering", "s1")
+            _inject(db, rid, "n1", "preference", "p1")
+    lo.resolve_finished(db)
+    assert lo.no_lesson_contrast(db, min_n_value=20, min_events_value=4) == out
+    later = max(r["outcome_day"] for r in lo.exposures(db)) + 1
+    assert lo.no_lesson_contrast(db, since_day=later)["n_delivered"] == 0
     # A run with no lessons at all is not evidence about one lesson.
     one = lo.clean_arm_contrast(db, kind="pattern", ident="pat-a",
                                 min_n_value=20, min_events_value=4)
