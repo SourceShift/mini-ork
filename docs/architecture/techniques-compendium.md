@@ -77,7 +77,7 @@ Stages recognised by the dispatcher (`bin/mini-ork:15`): `classify → plan → 
 
 ### A2. Model lanes and the router
 
-Seven model families via `lib/providers/cl_{opus,sonnet,codex,deepseek,glm,kimi,minimax}.sh`. Lane→role mapping in `config/agents.yaml`: `planner:sonnet, implementer:sonnet, reviewer:opus, verifier:sonnet, reflector:sonnet, decomposer:deepseek, brain:opus`. Heterogeneous-family lens lanes (`glm_lens, kimi_lens, codex_lens, opus_lens, minimax_lens`) each a distinct family to lower panel pairwise correlation (Rajan 2025). Budgets: per_epic $5, per_run $0.50, daily $50.
+Seven model families via `lib/providers/cl_{opus,sonnet,codex,deepseek,glm,kimi,minimax}.sh`. Lane→role mapping in `config/agents.yaml`: `planner:sonnet, implementer:sonnet, reviewer:opus, verifier:sonnet, reflector:sonnet, decomposer:deepseek, brain:opus`. Heterogeneous-family lens lanes (`glm_lens, kimi_lens, codex_lens, opus_lens, minimax_lens`) each a distinct family, as mini-ork's own proxy for reviewer independence (a design choice, not a measured result; see `docs/positioning/why-mini-ork.md`). Budgets: per_epic $5, per_run $0.50, daily $50.
 
 **Routing policy switch** `_mo_policy_route_lane` (`mini_ork/cli/execute.py`), env `MO_ROUTING_POLICY` default `learning_governed`. Policies: `workflow_default`, `frontier_only`, `cheap_only`, `static_hybrid`, `learning_governed`, `trace_governed` (escalate to frontier when `FAIL_COUNT>0`). Dry-run preserves recipe lanes.
 
@@ -136,7 +136,7 @@ A **gradient** is a *textual* improvement signal: `{gradient_id, target, signal,
 |---|---|---|
 | gate_registry | `lib/gate_registry.sh` | 8 gate types; safety gates unremovable; `gate_run_all` from verify. |
 | promotion_gate | `lib/promotion_gate.sh` | Reads `benchmark_results`+baseline → `promoted/rejected/quarantined(utility_delta≤0)/pending_human`. Synthesis-class conjunction gate needs **all 3**: panel ≥`MO_PROMOTE_SCORE_THRESHOLD=80`, CW-POR ≤0.3, ≥1 structural signal. Anti-Ouroboros (Zenil 2026). |
-| coalition_gate | `lib/coalition_gate.sh` | Abort when pairwise ρ ≥ `MO_RHO_THRESHOLD=0.25` (Rajan 2025) or family_count < lens_count (Bertalanič 2026). |
+| coalition_gate | `lib/coalition_gate.sh` | Abort when pairwise ρ ≥ `MO_RHO_THRESHOLD=0.25` (mini-ork's own default) or family_count < lens_count (Bertalanič 2026). |
 | citation_verifier_mechanical | `lib/citation_verifier_mechanical.sh` | Resolves `path:line` citations vs `MINI_ORK_ROOT`; `CITATION_UNDERCOVERED` below `MO_CITATION_COVERAGE_FLOOR=0.8`. Anti-wireheading: proves the validator read the file. |
 | adaptive_stability | `lib/adaptive_stability.sh` | Round-over-round verdict drift; HALT below `0.10`, never before 2 rounds, always by 5 (Hu 2025). |
 | circuit_breaker | `lib/circuit_breaker.sh` | Behavioural liveness: artifact-hash invariant + verdict-stuck + cost-burn-no-write, 2-of-3 majority; CLOSED/OPEN/HALF_OPEN, cooldown 1800s. |

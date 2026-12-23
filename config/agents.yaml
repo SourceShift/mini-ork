@@ -32,10 +32,11 @@ lanes:
   # Legacy aliases for backward-compat with v0.0-shape pipelines.
   worker_default: sonnet
   reviewer_default: opus
-  # v0.2-pt14 (D-047): heterogeneous-family lens lanes. Per Nasser 2026
-  # (arxiv:2601.05114) Krippendorff α=0.042 across same-family judges —
-  # multi-agent review only achieves Rajan 2025's submodularity gain when
-  # pairwise ρ stays low. Each lens lane maps to a DISTINCT model family
+  # v0.2-pt14 (D-047): heterogeneous-family lens lanes. Nasser 2026
+  # (arxiv:2601.05114) measured near-zero agreement (Krippendorff α=0.042)
+  # between nine LLM judges, so which model judges matters. That mixing
+  # families finds more is mini-ork's own assumption, not a measured result
+  # (docs/positioning/why-mini-ork.md). Each lens lane maps to a DISTINCT model family
   # so 4 named lenses (glm/kimi/codex/opus) actually run on 4 families,
   # not 3-of-4 collapsed to Sonnet via decomposer/spec_author/worker mapping.
   glm_lens: glm          # Zhipu GLM-5.1 (restored 2026-06-25 for the 5-family AWM audit; user explicitly wants GLM in the panel)
@@ -51,8 +52,8 @@ lanes:
   # session — produced 4 faithful/actionable/calibrated gradients on
   # the gradient_extract synthetic-trace test (Opus 4.7 cross-family
   # review: COMPETENT). Cost $0.31 / 46s / 56k input tokens / 1050 output.
-  # 5th distinct family further lowers pairwise ρ across the panel
-  # per Rajan 2025 submodularity argument. Recipes opt in via
+  # 5th distinct family, meant to lower pairwise ρ across the panel
+  # (not measured). Recipes opt in via
   # node.model_lane: minimax_lens (NOT auto-added to existing 4-lens
   # workflows — that's a per-recipe cost-budget decision).
   minimax_lens: minimax  # MiniMax (Anthropic-compatible gateway, M3)

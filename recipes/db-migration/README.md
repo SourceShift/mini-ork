@@ -98,5 +98,5 @@ into one stance:
   remembered → MiniMax at corner-case generation.
 
 These axes are intended to be low-redundancy: each lens looks for a different
-class of migration risk. That follows the Rajan 2025 design lesson that
-multi-agent review helps when detector patterns are low-correlation.
+class of migration risk. Whether five lenses beat several passes of one
+strong model has not been measured.

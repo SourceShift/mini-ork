@@ -9,11 +9,10 @@ description: >
   blog_post (which DRAFTS from a kickoff); this recipe POLISHES an
   existing draft.
 
-# Cross-family panel — per Rajan 2025 (arxiv:2511.16708) submodularity
-# proof and Nasser 2026 (arxiv:2601.05114) evaluative-fingerprints
-# finding, multi-lens reviews only catch additive gaps when pairwise
-# correlation is low. Each lens routes to a distinct model family via
-# config/agents.yaml.
+# Cross-family panel — LLM judges differ in how they rate the same text
+# (Nasser 2026, arxiv:2601.05114), and lenses that make the same mistakes
+# add little to each other. Each lens routes to a distinct model family via
+# config/agents.yaml; that is a design choice, not a measured gain.
 
 matches:
   keywords:

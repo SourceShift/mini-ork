@@ -19,8 +19,8 @@ nodes:
   - { name: tier1_compile, type: verifier, verifier_ref: verifiers/tier1-compile-typecheck.py, dispatch_mode: serial }
   - { name: tier2_unit, type: verifier, verifier_ref: verifiers/tier2-scoped-unit.py, dispatch_mode: serial }
   - { name: tier3_property, type: verifier, verifier_ref: verifiers/tier3-property-mutation.py, dispatch_mode: serial }
-  # tier4 fans into 4 distinct-family lens nodes — Rajan 2025 submodularity
-  # + Nasser 2026 cross-family α=0.042 require heterogeneous panels.
+  # tier4 fans into 4 distinct-family lens nodes, as a precaution against shared
+  # mistakes (a design choice; docs/positioning/why-mini-ork.md).
   # Standing directive 2026-06-12: no opus. Panel = glm + kimi + codex + minimax.
   # Each lens is bounded at 12 minutes (observed p95 ~8 min; one stalled seat
   # held a panel for 17). A killed lens is one missing report, not a failed

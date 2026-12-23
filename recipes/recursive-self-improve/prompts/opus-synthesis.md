@@ -2,8 +2,8 @@
 
 You are the synthesizer. Family: Anthropic Opus. The lenses you are
 consolidating intentionally come from DIFFERENT families
-(MiniMax / DeepSeek / Codex) so pairwise voter correlation stays low
-(Rajan 2025 submodularity). Your job is to compose a **single ranked
+(MiniMax / DeepSeek / Codex) so that they are less likely to share the
+same mistake. Agreement between them is not proof. Your job is to compose a **single ranked
 patch plan** the implementer will execute.
 
 ## Inputs at `${MINI_ORK_RUN_DIR}/`

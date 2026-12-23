@@ -1,11 +1,11 @@
-# Kickoff — blog post: heterogeneous-family multi-agent is the precondition
+# Kickoff — blog post: who is behind every reviewer?
 
 ## Topic
 
-Why "multi-agent review" is structurally circular when all agents share
-the same model family. Drawing from Nasser 2026 (arxiv:2601.05114) and
-Rajan 2025 (arxiv:2511.16708): same-family panels have Krippendorff α =
-0.042; submodularity gain requires pairwise ρ ≤ 0.25.
+Why "multi-agent review" can be circular when all agents share the same
+model family. Drawing from Nasser 2026 (arxiv:2601.05114), where nine LLM
+judges hardly agreed (Krippendorff α = 0.042), and Shehata 2026
+(arxiv:2604.27274), where swarms of related models put agreement above truth.
 
 ## Audience
 
@@ -23,9 +23,10 @@ blog.sourceshift.ai
 
 ## Key takeaways
 
-1. Same-family multi-agent collapses to coalition (Nasser 2026 α = 0.042).
-2. Rajan 2025 submodularity proof requires ρ ≤ 0.25 — heterogeneity is
-   the precondition, not an optimization.
+1. Which model judges matters: nine judges, near-zero agreement (Nasser 2026).
+2. A panel of related models can converge on agreement instead of truth
+   (Shehata 2026). Mixing families is a sensible precaution; nobody has
+   shown yet that it finds more bugs, and the post should say so.
 3. mini-ork's `config/agents.yaml` lens lanes route to 5 distinct families
    by construction.
 4. Detection test: list the model families behind every hunter + every

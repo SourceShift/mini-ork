@@ -105,7 +105,7 @@ question:
 | Sub-epic | Status | Commit | Deliverable |
 |---|---|---|---|
 | W1-A docs/positioning honesty patch | ✅ | `615d899` | `docs/positioning/why-mini-ork.md` "Self-evolution is class-restricted" section + 2-row taxonomy table + Zenil/Setlur/DeVilling citations |
-| W1-B coalition gate primitive | ✅ | `f7890a7` | `mini_ork/gates/coalition_gate.py::check_panel_coalition` — emits COALITION_ABORT when ρ ≥ MO_RHO_THRESHOLD (default 0.25) OR family_count < lens_count. Rajan 2025 + Bertalanič 2026 grounded |
+| W1-B coalition gate primitive | ✅ | `f7890a7` | `mini_ork/gates/coalition_gate.py::check_panel_coalition` — emits COALITION_ABORT when ρ ≥ MO_RHO_THRESHOLD (default 0.25) OR family_count < lens_count. The family count follows Bertalanič 2026; the ρ threshold is mini-ork's own default (Rajan 2025, which first motivated it, was reversed by its author in December 2026) |
 | W1-C CW-POR diagnostic primitive | ✅ | `33ba189` | `mini_ork/gates/cw_por.py::compute_cw_por` — orthogonal panel-health metric to Krippendorff α (Agarwal & Khanna 2025) |
 | W1-D selective-feedback conjunction | ✅ | `94d3cfe` | `mini_ork/gates/promotion_gate.py::mo_promote_synthesis_gate` — synthesis-class auto-promote requires panel_score + CW-POR + structural signal ALL three (Adapala 2025) |
 | W2-B adaptive stability detection | ✅ | `3dc65ca` | `mini_ork/gates/adaptive_stability.py::check_panel_stability` — round-over-round verdict drift drives HALT/CONTINUE between debate rounds (Hu et al 2025) |

@@ -84,9 +84,10 @@ and arbiter input size.
 
 ## Heterogeneity rationale
 
-Per Rajan 2025 (arxiv:2511.16708) + Nasser 2026 (arxiv:2601.05114):
-multi-lens reviews catch additive gaps only when pairwise correlation
-between lenses stays low. Each of the 5 structural lenses routes to a
+LLM judges differ in how they rate the same text (Nasser 2026,
+arxiv:2601.05114), and lenses that make the same mistakes add little to
+each other. Using different model families is mini-ork's way to keep them
+apart; it is a design choice, not a measured gain. Each of the 5 structural lenses routes to a
 DISTINCT model family by construction. The names of the lens roles
 (thesis/bridge/topic/entity/rhythm) are stable; the model mapping is
 governed by `config/agents.yaml`.

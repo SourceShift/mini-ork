@@ -3,10 +3,9 @@
 ## Topic
 
 What does the 2024-2026 literature say about heterogeneous-family
-multi-agent LLM review? Specifically: is the heterogeneity precondition
-actually load-bearing (per Rajan 2025 submodularity proof + Nasser
-2026 evaluative-fingerprints), or is "more agents" sufficient
-regardless of family mix?
+multi-agent LLM review? Specifically: does mixing model families find more
+real defects than several passes of one strong model? Take Rajan 2025
+(arxiv:2511.16708) into account: its fourth version reverses the first three.
 
 ## Definition of Done
 

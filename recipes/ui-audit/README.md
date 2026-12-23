@@ -87,6 +87,6 @@ quality axis has a different cognitive shape:
   generation.
 
 Routing each axis to a different family is a practical proxy for reducing
-cross-lens correlation. Rajan 2025 supports the low-correlation detector
-pattern; Nasser 2026 supports treating model/judge choice as a substantive
+cross-lens correlation. It is a design choice, not a measured
+gain; Nasser 2026 supports treating model/judge choice as a substantive
 source of evaluative disposition rather than an interchangeable detail.

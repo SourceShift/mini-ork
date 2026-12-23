@@ -4,9 +4,9 @@ description: >
   5-lens collaborative blog post drafting. Each lens contributes from a
   distinct perspective (editor / researcher / narrative-flow / audience-fit /
   counter-argument) routed to a DIFFERENT model family. Synthesizer composes
-  the final draft. Per Rajan 2025 / Nasser 2026 heterogeneous-family
-  principle: same-family panels collapse to coalition; cross-family panels
-  preserve perspective independence.
+  the final draft. Different families are used so that
+  the perspectives do not share one model's habits; that is a design choice,
+  not a measured gain.
 
 matches:
   keywords:

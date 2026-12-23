@@ -66,9 +66,10 @@ letting the cheapest sandbox tier silently carry a weaker boundary than the pric
   the workload. (lens-kimi: arXiv:2504.14760, arXiv:2507.17655; lens-opus §6 rec 4) —
   confidence **medium-high** (no study measures BYO-vs-brokered blast radius).
 - **"Verified delivery" must state its judge and its reliability.** Inter-judge agreement is
-  α = 0.042 and each additional lens is worth less than the last (+14.9 → +13.5 → +11.2 pp),
-  so a panel's verdict is a measurement of that panel, not of a shared property. (lens-kimi:
-  arXiv:2601.05114, arXiv:2511.16708) — confidence **medium** (single studies, not replicated).
+  α = 0.042, so a panel's verdict is a measurement of that panel, not of a shared property.
+  (lens-kimi: arXiv:2601.05114) — confidence **medium** (single study, not replicated). The
+  per-lens gains this point also cited (arXiv:2511.16708, versions 1-3) were withdrawn by
+  their author in version 4, December 2026.
 
 ---
 
@@ -711,7 +712,7 @@ checkbox in real procurement?
    paragraph.** *Supports:* Kimi arXiv:2611.24071, Opus rec 7. *Wrong if:* metered requires the
    vendor to see per-token spend, which reopens the visibility boundary and contradicts §2.3.
 8. **Publish the judge and the reliability of "verified delivery" — not just the verdict.**
-   *Supports:* Kimi arXiv:2601.05114 (α = 0.042), arXiv:2511.16708 (14.9 → 13.5 → 11.2 pp).
+   *Supports:* Kimi arXiv:2601.05114 (α = 0.042).
    *Wrong if:* customers demonstrably buy on price alone and ignore verification provenance
    (Opus rec 2's condition).
 
@@ -843,7 +844,7 @@ lens source. Repo paths are relative to the repository root (working tree,
 - Lu et al. 2026, retained-context billing — arXiv:2611.24071
 - Ghasemi et al. 2023, competition-based cloud pricing — arXiv:2309.11312
 - Nasser 2026, evaluative fingerprints — arXiv:2601.05114
-- Rajan 2025, CodeX-Verify — arXiv:2511.16708
+- Rajan 2025, CodeX-Verify — arXiv:2511.16708 (results reversed in version 4, December 2026)
 - Jarkas et al. 2025, container vulnerability taxonomy — DOI 10.1145/3715001
 - AWS Well-Architected SaaS Lens — https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/saas-lens.html ; SaaS Tenant Isolation Strategies — https://d1.awsstatic.com/whitepapers/saas-tenant-isolation-strategies.pdf
 

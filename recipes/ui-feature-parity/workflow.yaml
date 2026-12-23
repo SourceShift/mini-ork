@@ -11,9 +11,9 @@ description: >
 nodes:
   - { name: planner,           type: planner,    model_lane: planner,      prompt_ref: prompts/planner.md,     dispatch_mode: serial }
   # D-047: each lens routes to its NAMED family lane. glm (Zhipu) / minimax
-  # (MiniMax) / opus (Anthropic) are 3 distinct families → low-correlation
-  # detectors (Rajan 2025), so the union of their gap lists covers each
-  # single model's consistent blind spot. Opus doubles as the synthesizer
+  # (MiniMax) / opus (Anthropic) are 3 distinct families, so that
+  # the union of their gap lists is less likely to miss what one model
+  # consistently misses (a design choice, not measured). Opus doubles as the synthesizer
   # (strongest reasoner for the merge), but decorrelation lives at the lens tier.
   - { name: glm_lens,          type: researcher, model_lane: glm_lens,     prompt_ref: prompts/lens-glm.md,     dispatch_mode: parallel }
   - { name: minimax_lens,      type: researcher, model_lane: minimax_lens, prompt_ref: prompts/lens-minimax.md, dispatch_mode: parallel }

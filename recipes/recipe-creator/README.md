@@ -8,8 +8,8 @@ through a heterogeneous-panel + arbiter + verifier-smith pipeline.
 
 Recipe authoring is a small-N task — operators don't author recipes
 daily, so historical per-agent performance data is too sparse to defensibly
-pick "the best planner." Per Rajan 2025 / Shehata 2026, small-N tasks
-are where the consensus paradox bites hardest. So instead of picking the
+pick "the best planner." A panel of related models is no safe judge either:
+it can converge on agreement instead of truth (Shehata 2026). So instead of picking the
 best agent, this recipe **runs the framework on itself**: three drafters
 from three families propose independently, an opus arbiter scores them
 against an 8-item rubric, a verifier-smith mechanizes the chosen draft's

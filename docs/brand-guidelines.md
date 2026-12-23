@@ -204,7 +204,7 @@ mini-ork's voice is the one already in the README and positioning docs: **an exp
 | Trait | We Are | We Are Not |
 |-------|--------|------------|
 | Direct | "Pass/fail is an exit code, not an opinion." | "We help streamline your agentic workflows." |
-| Evidence-first | "ρ = 0.05–0.25 across 1–4 agents (Rajan 2025)." | "Studies show diversity improves results." |
+| Evidence-first | "Nine LLM judges, 3,240 ratings: α = 0.042 (Nasser 2026)." | "Studies show diversity improves results." |
 | Unhyped | "Self-evolution is class-restricted — don't oversell." | "Fully autonomous self-improving AI." |
 | Precise | "The coalition gate hard-blocks same-family degeneration." | "Smart routing keeps quality high." |
 | Confident | "This is the test we built mini-ork to pass." | "We think this might help, maybe." |

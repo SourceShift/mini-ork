@@ -4,7 +4,6 @@ description: >
   5-lens UI surface audit. Each lens audits a distinct quality axis
   (a11y / perf / visual-consistency / interaction / edge-cases) routed
   to a DIFFERENT model family. Synthesizer ranks findings by severity.
-  Per Rajan 2025 / Nasser 2026 heterogeneous-family principle.
 
 matches:
   keywords:

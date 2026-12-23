@@ -8,8 +8,8 @@ description: >
 nodes:
   - { name: planner,        type: planner,     model_lane: planner,      prompt_ref: prompts/planner.md,  dispatch_mode: serial }
   # v0.2-pt14 (D-047): each lens routes to its NAMED family lane for
-  # heterogeneous-family review. Rajan 2025 motivates low-correlation
-  # detectors; Nasser 2026 motivates treating judge disposition as real.
+  # heterogeneous-family review. Families are mini-ork's proxy for reviewers
+  # that do not share mistakes; Nasser 2026 shows judge disposition is real.
   # Was: 3 of 4 lenses collapsed to
   # Sonnet via decomposer/spec_author/worker mapping — coalition by
   # accident. Now: glm/kimi/codex/opus dispatch to 4 distinct families.

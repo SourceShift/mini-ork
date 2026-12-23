@@ -4,7 +4,7 @@ mini-ork ships 6 oracle-hardening primitives under `lib/` (v0.3-rc1):
 
 | Primitive | Library | Function | Closes failure mode |
 |---|---|---|---|
-| Coalition gate (W1-B) | `lib/coalition_gate.sh` | `mo_check_panel_coalition` | Same-family lens panel (Bertalanič 2026) + ρ ≥ 0.25 (Rajan 2025) |
+| Coalition gate (W1-B) | `lib/coalition_gate.sh` | `mo_check_panel_coalition` | Same-family lens panel (Bertalanič 2026), or lens correlation ρ ≥ 0.25 (mini-ork's own default) |
 | CW-POR (W1-C) | `lib/cw_por.sh` | `mo_compute_cw_por` | Authority-capture (Agarwal & Khanna 2025) — orthogonal to Krippendorff α |
 | Synthesis-promote (W1-D) | `lib/promotion_gate.sh` | `mo_promote_synthesis_gate` | Single-signal promotion of LLM-judged candidates (Adapala 2025) |
 | Adaptive stability (W2-B) | `lib/adaptive_stability.sh` | `mo_check_panel_stability` | Wasted compute on stabilized debate panels (Hu et al 2025) |
@@ -86,7 +86,9 @@ lane-to-family lookup, returns `verdict: panel_diverse | COALITION_ABORT |
 indeterminate`.
 
 Env knobs:
-- `MO_RHO_THRESHOLD` (default 0.25 — Rajan 2025 submodularity ceiling)
+- `MO_RHO_THRESHOLD` (default 0.25 — mini-ork's own conservative limit. Rajan 2025
+  motivated it, but its author reversed that result in December 2026; see
+  [why-mini-ork.md](../positioning/why-mini-ork.md))
 - `MO_FAMILY_DIVERSITY_GATE` (default `strict`; set `advisory` to
   warn-only without blocking)
 

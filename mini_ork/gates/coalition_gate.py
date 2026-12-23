@@ -99,7 +99,7 @@ def coalition_verdict(rho: float, rho_threshold: float, lens_count: int,
     parts = []
     if high_rho:
         parts.append(f"ρ={rho:.3f} >= {rho_threshold:.3f} "
-                     "(Rajan 2025 submodularity ceiling)")
+                     "(MO_RHO_THRESHOLD, the panel correlation limit)")
     if collision:
         parts.append(f"family_count={family_count} < lens_count={lens_count} "
                      "(Bertalanič 2026 family-diversity precondition violated)")

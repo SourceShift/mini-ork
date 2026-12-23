@@ -11,8 +11,8 @@ description: >
 
 nodes:
   # 4 parallel lenses — each routes to its named family lane for
-  # heterogeneous review. Rajan 2025 / Nasser 2026 motivate
-  # low-correlation detectors and judge-disposition realism.
+  # heterogeneous review. Families are mini-ork's proxy for reviewers
+  # that do not share mistakes; Nasser 2026 shows judge disposition is real.
   - { name: glm_lens,       type: researcher,  model_lane: glm_lens,     prompt_ref: prompts/lens-glm.md,    dispatch_mode: parallel }
   - { name: kimi_lens,      type: researcher,  model_lane: kimi_lens,    prompt_ref: prompts/lens-kimi.md,   dispatch_mode: parallel }
   - { name: codex_lens,     type: researcher,  model_lane: codex_lens,   prompt_ref: prompts/lens-codex.md,  dispatch_mode: parallel }

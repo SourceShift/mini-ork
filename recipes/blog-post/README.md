@@ -75,11 +75,10 @@ Runtime: 3-12 min wall-clock depending on lens dispatch parallelism.
 
 ## Heterogeneity rationale
 
-Per Rajan 2025 (arxiv:2511.16708) + Nasser 2026 (arxiv:2601.05114):
-multi-agent panels are most defensible when their detectors are low
-redundancy and their judges do not share the same evaluative disposition.
-Rajan reports low detector correlation in CodeX-Verify; Nasser reports
-near-zero agreement across LLM judges under the same rubric.
+Nasser 2026 (arxiv:2601.05114) reports near-zero agreement across LLM
+judges under the same rubric, so which model reads a draft matters. Using
+several model families is mini-ork's proxy for perspectives that do not
+share their mistakes; it is a design choice, not a measured gain.
 
 This recipe assigns each of the 5 perspective stances to a DISTINCT
 model family by construction. The names of the lens roles

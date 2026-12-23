@@ -7,9 +7,9 @@ description: >
   arbiter that emits applied_post.md + apply_log.md.
 
 # Each lens routes to a NAMED family lane (mirrors blog-post recipe's
-# v0.2-pt26 D-047 fix). Per Rajan 2025 + Nasser 2026, family diversity
-# is the precondition for multi-lens findings to be additive rather
-# than coalitional.
+# v0.2-pt26 D-047 fix). Family diversity is mini-ork's proxy
+# for lenses that do not share their mistakes; Nasser 2026 shows that
+# judges differ, not that mixing them finds more.
 nodes:
   - { name: planner,      type: planner,    model_lane: planner,      prompt_ref: prompts/planner.md,    dispatch_mode: serial }
   - { name: thesis,       type: researcher, model_lane: glm_lens,     prompt_ref: prompts/thesis.md,     dispatch_mode: parallel }

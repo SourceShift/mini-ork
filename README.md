@@ -216,13 +216,14 @@ mini-ork run code-fix ./kickoff.md
 
 Before the real run, every role `code-fix` uses needs a working lane. By default those are
 Claude, Codex and MiniMax. With a single provider, point every role in
-`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`. Lanes that call
+`.mini-ork/config/agents.yaml` at it, including `codex_lens` and `judge`; `code-fix` then
+runs without model-written blind tests (see [Model access](#requirements)). Lanes that call
 an Anthropic-style endpoint are probed first: when the provider rejects the key or is out
 of quota, the run stops after planning, before any step of the recipe starts. Lanes that
 use a command-line tool's own login, such as Codex, cannot be probed: the run warns and
-goes on, or stops if you set `MO_LANE_REQUIRE_VERIFICATION=1`. For OpenAI-compatible lanes
-only the presence of a key is checked. A key that is not set at all only shows when a step
-needs that lane; `mini-ork doctor` finds it beforehand.
+goes on, or stops if you set `MO_LANE_REQUIRE_VERIFICATION=1`. OpenAI-compatible
+lanes are not probed either. A key that is not set at all does not stop the run at the
+start: it only shows when a step needs that lane. `mini-ork doctor` finds it beforehand.
 
 Pick a small bug in a repository that has a test suite. The kickoff says what is wrong,
 which files may change, and, under `## Verification commands`, the test command that
@@ -282,9 +283,10 @@ old code and pass on the new code) and a mutation-adequacy check. A command that
 tests cannot be replayed, so such a run ends without a verdict and publishes nothing.
 
 In both recipes a separate model lane writes blind tests from the kickoff before the
-implementer starts, and a later edit to them is detected. In `framework-edit` such an edit fails the run, and the
-blind tests that were written have to pass. In `code-fix` the test result and a detected
-edit are only recorded by default and do not decide the pass.
+implementer starts, and a later edit to them is detected. In `framework-edit` such an edit
+fails the run, and the blind tests that were written have to pass. `code-fix` keeps the
+tests only when their author runs on another model family than the implementer; by default
+it records their result and any detected edit, and neither decides the pass.
 
 Each other recipe brings its own checks, and they differ in strength. Some run the
 changed code: `recursive-self-improve` runs mini-ork's own test suite on it, and
@@ -437,7 +439,7 @@ Your source checkouts and git history are never touched.
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
 | Rust 1.80+ | only for ContextNest and the IDE crate |
-| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`, which writes the blind tests. Putting `codex_lens` on another model family than the implementer lowers the chance that both make the same mistake, but does not prove they are independent |
+| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`. `codex_lens` writes the blind tests, and `code-fix` drops them when it is on the same model family as the implementer, so a single-provider run has none unless your kickoff brings its own check in an `## Independent check` section; the checks that decide the pass still run. A different family lowers the chance that both make the same mistake, but does not prove they are independent |
 
 ## Learn more
 

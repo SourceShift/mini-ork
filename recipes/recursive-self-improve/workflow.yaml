@@ -10,9 +10,9 @@ description: >
   verifiers gate progression. Cross-iteration learning is persisted
   via lib/pattern_store.sh + learning_record table.
 #
-# Lane diversity rationale: Rajan 2025 + Nasser 2026 — multi-agent
-# review is more defensible when detector patterns are low-correlation
-# and judge dispositions are not interchangeable. Distinct families:
+# Lane diversity rationale: judges are not interchangeable (Nasser 2026),
+# and different families are less likely to share a mistake (a design
+# choice, not a measured gain). Distinct families:
 # MiniMax (perf), DeepSeek (correctness; Moonshot Kimi when
 # available), OpenAI Codex (arch), Anthropic Opus (synthesis).
 

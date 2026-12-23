@@ -7,9 +7,9 @@ description: >
   dissent into a ranked research doc.
 
 # Each lens routes to its NAMED family lane (mirrors refactor-audit
-# v0.2-pt14 D-047 fix). Rajan 2025 supports low-correlation detector
-# patterns; Nasser 2026 supports treating judge/model choice as a real
-# evaluative disposition. Family diversity is the enforceable proxy here.
+# v0.2-pt14 D-047 fix). Nasser 2026 supports treating judge/model choice as
+# a real evaluative disposition. Family diversity is mini-ork's enforceable
+# proxy for reviewers that do not share mistakes, not a measured gain.
 nodes:
   - { name: planner,        type: planner,     model_lane: planner,       prompt_ref: prompts/planner.md,         dispatch_mode: serial }
   - { name: glm_lens,       type: researcher,  model_lane: glm_lens,      prompt_ref: prompts/lens-glm-web.md,    dispatch_mode: parallel }

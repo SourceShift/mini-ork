@@ -5,10 +5,9 @@ description: >
   DISTINCT model families (editor/researcher/narrative/audience/counter on
   glm/kimi/codex/opus/minimax), 1 synthesis pass composes the final draft.
 
-# 5-family panel — per Rajan 2025 + Nasser 2026 (arxiv:2511.16708 +
-# arxiv:2601.05114), low pairwise correlation is the precondition for
-# multi-agent review's submodularity gain. Same lens names map to distinct
-# model lanes via config/agents.yaml.
+# 5-family panel — the families are meant to keep the lenses' mistakes apart
+# (a design choice, not a measured gain; docs/positioning/why-mini-ork.md).
+# Same lens names map to distinct model lanes via config/agents.yaml.
 nodes:
   - { name: planner,         type: planner,    model_lane: planner,        prompt_ref: prompts/planner.md,           dispatch_mode: serial }
   - { name: editor_lens,     type: researcher, model_lane: glm_lens,       prompt_ref: prompts/lens-editor.md,       dispatch_mode: parallel }

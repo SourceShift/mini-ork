@@ -5,7 +5,7 @@ description: >
   risk axis (data-integrity / rollback-safety / perf-impact / business-logic
   compat / edge-case data) routed to a DIFFERENT model family. Synthesizer
   produces a migration plan with idempotent + reversible SQL + smoke
-  scripts. Per Rajan 2025 / Nasser 2026 heterogeneous-family principle.
+  scripts.
 
 matches:
   keywords:

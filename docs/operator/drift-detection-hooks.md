@@ -129,8 +129,9 @@ python3 scripts/readme_drift.py gatekeeper | jq .
 
 ### Layer 2b — 4-lens panel (`scripts/readme_drift.py panel`)
 
-Heterogeneous-family panel (Rajan 2025 submodularity precondition met by
-construction — see [docs/positioning/why-mini-ork.md](../positioning/why-mini-ork.md)):
+Panel of different model families, by configuration. That this finds more than one
+family would is a design choice, not a measured result — see
+[docs/positioning/why-mini-ork.md](../positioning/why-mini-ork.md):
 
 - **codex_lens** (OpenAI Codex): technical accuracy claims — numbers,
   paths, schema enums
