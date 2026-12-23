@@ -2,7 +2,7 @@
 
 Recursive self-improvement recipe for mini-ork. One iteration of this
 recipe scans the running mini-ork checkout for bottlenecks, runs three
-heterogeneous-family research lenses (minimax perf / kimi correctness /
+heterogeneous-family research lenses (minimax perf / deepseek correctness /
 codex architecture) plus an arXiv research lane, asks Opus to synthesize
 a ranked patch plan, then has Codex apply the top patch in a git
 worktree gated by three deterministic verifiers.
@@ -14,7 +14,7 @@ wall-clock-budgeted loop (3h soft cap, 5h hard cap).
 
 ```
 bottleneck_scanner ──┬─► perf_lens (minimax) ──┐
-                     ├─► correctness_lens (kimi) ─┤
+                     ├─► correctness_lens (deepseek) ─┤
                      ├─► arch_lens (codex) ───────┤
                      └─► arxiv_research (codex) ──┴─► opus_synthesizer (opus)
                                                        │

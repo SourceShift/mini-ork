@@ -61,7 +61,7 @@ bin/mini-ork self-improve --resume --soft-cap-hours 3 --hard-cap-hours 5
                                        │
                                        ▼
       bottleneck_lens ────┬─► perf_lens        (minimax) ─┐
-      (planner lane)      ├─► correctness_lens (kimi)     ─┤
+      (planner lane)      ├─► correctness_lens (deepseek) ─┤
                           ├─► arch_lens        (codex)    ─┤
                           └─► arxiv_lens       (codex)    ─┴─► opus_synthesizer (opus)
                                                                   │
@@ -142,7 +142,7 @@ sees:
 |---|---|---|
 | bottleneck_scanner | Codex | ~$0.20 |
 | perf_lens | MiniMax | ~$0.30 |
-| correctness_lens | Kimi | ~$0.20 |
+| correctness_lens | DeepSeek | not yet measured |
 | arch_lens | Codex | ~$0.40 |
 | arxiv_research | Codex + jina MCP | ~$0.30 |
 | opus_synthesizer | **Opus** | **$3-6** (dominant) |

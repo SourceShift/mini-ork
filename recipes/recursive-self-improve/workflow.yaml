@@ -3,7 +3,7 @@ task_class: recursive_self_improve
 description: >
   Recursive self-improvement loop for mini-ork itself. Per iteration:
   scan repo + run-DB + benchmark deltas for bottlenecks, dispatch
-  three heterogeneous-family research lenses (minimax perf, kimi
+  three heterogeneous-family research lenses (minimax perf, deepseek
   correctness, codex architecture), pull arXiv evidence via the
   research lane, opus synthesizes a ranked patch plan, codex
   implements the top patch inside a git worktree, deterministic
@@ -13,8 +13,8 @@ description: >
 # Lane diversity rationale: Rajan 2025 + Nasser 2026 — multi-agent
 # review is more defensible when detector patterns are low-correlation
 # and judge dispositions are not interchangeable. Distinct families:
-# MiniMax (perf), Moonshot
-# Kimi (correctness), OpenAI Codex (arch), Anthropic Opus (synthesis).
+# MiniMax (perf), DeepSeek (correctness; Moonshot Kimi when
+# available), OpenAI Codex (arch), Anthropic Opus (synthesis).
 
 nodes:
   # bottleneck_lens is dispatched as a researcher (not planner) so the

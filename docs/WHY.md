@@ -132,7 +132,7 @@ self-improvement loop has no approval prompt. See [SAFETY.md](SAFETY.md).)
 | Pillar | What you get |
 |---|---|
 | 🧩 **Orchestration core** | Full `run` lifecycle, keyword task classifier, planner with repair-on-bad-JSON, recovery DAG, a multi-epic scheduler, and a meta-policy conductor. |
-| 🔀 **Heterogeneous model dispatch** | BYO provider registry (5 kinds), 6 routing policies, role-aware fallback chains, per-provider throttle guards, and an owner-only secrets store. |
+| 🔀 **Heterogeneous model dispatch** | BYO provider registry, 6 routing policies, role-aware fallback chains, per-provider throttle guards, and an owner-only secrets store. |
 | 🛡️ **Runtime reliability** | Durable-DAG resume (resurrect a failed run at the step or turn), single-writer leases + fencing, idempotent tool receipts, and cost/deadline circuit breakers. |
 | ✅ **Verification & gates** | An extensible gate registry (deterministic verifiers, reviewer/human/budget/scope gates), evidence-cited grounded rejections, and promotion gated on measurable evidence. |
 | 🔁 **Self-improvement & learning** | Anti-Goodhart reward contract, cost-free bandit router, GRPO writeback, reflection pipeline, semantic long-term memory, and a closed apply loop. |
@@ -278,7 +278,8 @@ mini-ork apply --task-class code_fix --target-kind agent_prompt \
   --target agent.implementer.prompt --dry-run
 ```
 
-The target is the name `reflect` stores, not a file path. `apply` scores the strongest
+The target is the name `reflect` stores; `apply` finds the prompt file it stands for in the
+recipe, and stops if there is none. `apply` scores the strongest
 proposed change by running probes, which costs money, and then decides; it writes only with
 `MO_APPLY_ENABLED=1` or `--enable`. The older `improve`, `eval` and `promote` commands are
 gone: they never promoted anything.

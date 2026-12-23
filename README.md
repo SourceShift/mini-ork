@@ -286,13 +286,15 @@ implementer starts, and a later edit to them is detected. In `framework-edit` su
 blind tests that were written have to pass. In `code-fix` the test result and a detected
 edit are only recorded by default and do not decide the pass.
 
-Each other recipe brings its own checks, and they differ in strength. Some run the changed
-code: `recursive-self-improve` runs mini-ork's own test suite on it, and
-`recursive-validate-impl` runs compile and scoped unit checks. Audit, research and writing
-recipes check things like completeness, sources or report shape, which show that the
-artifact is complete, not that it is right. `procedure` can edit code too, but its check
-only grades the agent's step report; its changes stay uncommitted for you to review and
-test. Read a recipe's `verifiers/` folder to see what its pass means.
+Each other recipe brings its own checks, and they differ in strength. Some run the
+changed code: `recursive-self-improve` runs mini-ork's own test suite on it, and
+`recursive-validate-impl` runs compile and scoped unit checks, then property or mutation
+tests where the repo has them set up, and publishes only after a review panel of up to
+four model lanes approves the change. Audit, research and writing recipes check things
+like completeness, sources or report shape, which show that the artifact is complete,
+not that it is right. `procedure` can edit code too, but its check only grades the
+agent's step report; its changes stay uncommitted for you to review and test. Read a
+recipe's `verifiers/` folder to see what its pass means.
 
 The publisher's gate chain refuses anything that did not pass, and a reviewer model may
 veto a result but can never create a pass.

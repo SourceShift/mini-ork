@@ -2325,10 +2325,11 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.write("\n")
 
     target_file = target
-    if target_name.startswith("harness."):
-        # A harness target names a recipe node, not a file: resolve it to the
-        # node's prompt exactly as auto_sweep does, or the probe scorer gets an
-        # unresolvable path and measures nothing (quarantine by default).
+    if target_name.startswith(("harness.", "agent.")):
+        # Both forms are names reflect stores, not files: resolve them to the
+        # recipe's prompt exactly as auto_sweep does. Left as is, the probe
+        # scorer gets an unresolvable path and measures nothing, and a promote
+        # would write a new file with that literal name in the current directory.
         target_file = _prompt_file_for(_recipe_dir_for(task_class), target_name)
         if not target_file:
             sys.stderr.write(f"apply: {target_name}: no prompt file in recipe\n")

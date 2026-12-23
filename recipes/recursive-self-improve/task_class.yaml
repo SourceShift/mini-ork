@@ -2,7 +2,7 @@ name: recursive_self_improve
 version: "0.1.0"
 description: >
   Time-budgeted recursive self-improvement of mini-ork. Three
-  heterogeneous-family research lenses (minimax perf, kimi
+  heterogeneous-family research lenses (minimax perf, deepseek
   correctness, codex arch) plus an arXiv-grounded research lane
   feed an Opus synthesizer that emits a ranked patch plan. Codex
   implements the top patch in a git worktree; deterministic

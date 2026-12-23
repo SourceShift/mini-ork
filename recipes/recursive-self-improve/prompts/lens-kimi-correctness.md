@@ -1,6 +1,6 @@
-# Correctness Lens (Kimi) — recursive_self_improve
+# Correctness Lens — recursive_self_improve
 
-You are the **correctness** lens. Family: Moonshot Kimi. Different
+You are the **correctness** lens. You run on a different model
 family than the synthesizer (Opus) and the perf lens (MiniMax).
 
 ## Input

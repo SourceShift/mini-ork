@@ -472,6 +472,35 @@ def test_apply_run_harness_target_lower_cost_promotes(
     assert "harness-cost-regression" not in rationale
 
 
+@pytest.mark.parametrize("target", [
+    "agent.implementer.prompt", "harness.fw-edit.implementer"])
+def test_main_resolves_a_stored_target_name_to_the_prompt_file(
+    harness_db, harness_recipe, harness_env, monkeypatch, target,
+):
+    """The command line takes the same names the unattended sweep takes."""
+    harness_env.setenv("MINI_ORK_ROOT", str(harness_recipe.parent.parent))
+    seen = {}
+    monkeypatch.setattr(
+        ap, "apply_run",
+        lambda tc, kind, name, path="", db=None: seen.update(
+            name=name, path=path) or 0)
+    assert ap.main(["--task-class", "fw_edit", "--target", target]) == 0
+    assert seen["name"] == target
+    assert Path(seen["path"]).samefile(
+        harness_recipe / "prompts" / "implementer.md")
+
+
+def test_main_refuses_an_agent_target_without_a_prompt_file(
+    harness_db, harness_recipe, harness_env, monkeypatch, capsys,
+):
+    harness_env.setenv("MINI_ORK_ROOT", str(harness_recipe.parent.parent))
+    monkeypatch.setattr(
+        ap, "apply_run", lambda *a, **k: pytest.fail("nothing to apply to"))
+    assert ap.main(
+        ["--task-class", "fw_edit", "--target", "agent.ghost.prompt"]) == 2
+    assert "no prompt file" in capsys.readouterr().err
+
+
 def test_apply_run_harness_target_higher_cost_quarantines(
     harness_db, harness_recipe, harness_env, monkeypatch,
 ):

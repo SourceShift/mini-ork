@@ -2,7 +2,7 @@
 
 You are the synthesizer. Family: Anthropic Opus. The lenses you are
 consolidating intentionally come from DIFFERENT families
-(MiniMax / Kimi / Codex) so pairwise voter correlation stays low
+(MiniMax / DeepSeek / Codex) so pairwise voter correlation stays low
 (Rajan 2025 submodularity). Your job is to compose a **single ranked
 patch plan** the implementer will execute.
 
@@ -15,8 +15,8 @@ suffix stripped:
 - `lens-bottleneck.md` — bottleneck lens (replaces what an earlier
   iteration called `bottleneck-scan.md`).
 - `lens-perf.md` — perf lens (minimax).
-- `lens-correctness.md` — correctness lens (kimi). May be absent if
-  the kimi lane errored — fall back to perf + arch + arxiv inputs.
+- `lens-correctness.md` — correctness lens (deepseek). May be absent
+  if that lane errored — fall back to perf + arch + arxiv inputs.
 - `lens-arch.md` — arch lens (codex).
 - `lens-arxiv.md` — arXiv evidence (replaces what an earlier iteration
   called `arxiv-refs.md` / `arxiv-research.md`).
@@ -79,7 +79,7 @@ say so and the outer loop will terminate after this iteration.
 
 ## Provenance footer
 
-- Lenses consumed: minimax / kimi / codex
+- Lenses consumed: minimax / deepseek / codex
 - Synthesizer family: opus
 - arXiv papers cited: <count>
 - Cross-iteration learnings applied: <count> rows from

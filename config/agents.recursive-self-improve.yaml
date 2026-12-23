@@ -6,7 +6,7 @@
 # points at the run-specific home.
 #
 # Diversity rationale: synthesizer is Opus (Anthropic). Researchers run on
-# MiniMax (perf), Moonshot Kimi (correctness), and OpenAI Codex (arch + arxiv).
+# MiniMax (perf), DeepSeek (correctness), and OpenAI Codex (arch + arxiv).
 # Avoid GLM here because (a) the default `reviewer` lane already maps to opus
 # and (b) GLM as a research voter on patches that may later add Anthropic
 # adapters introduces a subtle conflict-of-interest under the same provider

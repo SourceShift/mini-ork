@@ -2,7 +2,7 @@
 
 You are the **architecture** lens. Family: OpenAI Codex (executable
 wrapper). Different family than synthesizer (Opus), perf lens
-(MiniMax), and correctness lens (Kimi).
+(MiniMax), and correctness lens (DeepSeek).
 
 ## Input
 
