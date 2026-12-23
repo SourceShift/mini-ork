@@ -155,9 +155,6 @@ _COLUMNS = (
     "failed", "attempts", "cost_usd", "resolved_at",
 )
 
-# Written by a person, not learned, and never withheld from a prompt.
-_OPERATOR_KINDS = frozenset({"preference", "steering"})
-
 
 # ── settings ───────────────────────────────────────────────────────────────
 
@@ -608,7 +605,10 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
     out["status"] = "measured"
     out["rate"] = rate
     out["arm_start"] = int(arm_start) if arm_start is not None else None
-    out["lessons"] = len(rows)
+    held_lessons = {(str(r[0]), str(r[1])) for r in rows if r[3]}
+    held_lessons |= {(str(r[0]), str(r[1])) for r in per_run if r[5]}
+    out["held_lessons"] = len(held_lessons)
+    out["lessons"] = len({(str(r[0]), str(r[1])) for r in [*rows, *per_run]})
     inconsistent: list[dict] = []
     missing: list[dict] = []
     for kind, ident, total, held, since_arm in rows:
@@ -618,8 +618,6 @@ def arm_diagnostic(db: str | None = None, *, sample: int = 10) -> dict:
         key = f"{kind}:{ident}"
         expected = in_arm(str(kind), str(ident))
         out["held_rows"] += held
-        if held:
-            out["held_lessons"] += 1
         if held and not expected:
             inconsistent.append({"lesson": key, "held": held, "n": total})
         elif (expected and not held and since_arm >= DEFAULT_MIN_N):
@@ -917,12 +915,15 @@ def no_lesson_contrast(
     The per-lesson contrast cannot answer this: the control run of one lesson
     still received the others. Both sides here are randomized runs in which at
     least one lesson was on offer. Operator rules are never withheld, so a run
-    that only had those is on neither side.
+    that only had those is on neither side. A run counts on the side it was
+    drawn into, also when chance withheld each of its lessons one by one: moving
+    it would sort runs by how many lessons they were offered.
     """
     rows = [{**r, "arm": "held_out" if r["design"] == "none" else "delivered",
              "design": "run"}
             for r in exposures(db, since_day=since_day)
-            if r.get("design") and r["source_kind"] not in _OPERATOR_KINDS]
+            if r.get("design")
+            and _is_withholdable(r["source_kind"], str(r["source_id"]))]
     return _arm_from_rows(rows, min_n_value=min_n_value,
                           min_events_value=min_events_value)
 

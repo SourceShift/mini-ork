@@ -1191,7 +1191,7 @@ def withhold(pack: dict, *, reserve: bool = True,
     withheld = [
         item_id for item_id, kind in item_kinds(pack).items()
         if kind in _WITHHOLDABLE_KINDS
-        and _lesson_held_out("context_v2", item_id, run_id)
+        and _lesson_held_out("context_v2", item_id, run_id or None)
     ]
     if not withheld:
         return pack, []

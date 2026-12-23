@@ -387,6 +387,7 @@ def test_no_lesson_contrast_compares_runs_with_lessons_to_runs_without(tmp_path)
             _attempt(db, rid, "n1", 1, "failure")
             _inject(db, rid, "n1", "steering", "s1")
             _inject(db, rid, "n1", "preference", "p1")
+            _inject(db, rid, "n1", "context_v2", "c:1")
     lo.resolve_finished(db)
     assert lo.no_lesson_contrast(db, min_n_value=20, min_events_value=4) == out
     later = max(r["outcome_day"] for r in lo.exposures(db)) + 1
@@ -408,6 +409,7 @@ def test_arm_diagnostic_checks_each_randomized_run_at_its_own_rate(tmp_path):
     _inject(db, runs[0], "n", "steering", "s1")
     clean = lo.arm_diagnostic(db)
     assert clean["randomized_runs"] == 60 and clean["held_rows"] > 5
+    assert (clean["lessons"], clean["held_lessons"]) == (2, 1)
     assert clean["inconsistent_count"] == clean["missing_expected_count"] == 0
 
     leaked = next(r for r in runs if held("pattern", "pat-b", rate=0.3, run_id=r))

@@ -689,6 +689,17 @@ def _bind_v2_pack(monkeypatch, pack: dict, arm_mode: str = "v2") -> None:
     monkeypatch.setattr(cv, "pack_for_run", lambda run_dir, **kw: pack)
 
 
+def test_v2_draws_for_the_run_directory_when_no_run_id_is_set(monkeypatch):
+    """The other blocks and the ledger do, and a run has one draw."""
+    (held,) = _in_arm_pack_ids("t:dir", 1)
+    (kept,) = _out_of_arm_pack_ids("t:dir", 1)
+    _bind_v2_pack(monkeypatch, _v2_pack([held, kept], []))
+    monkeypatch.delenv("MINI_ORK_RUN_ID", raising=False)
+    monkeypatch.setenv("MINI_ORK_RUN_DIR", f"/tmp/{V2_RUN}")
+    text = cv.node_block(f"/tmp/{V2_RUN}", "implementer", "", sources=[])
+    assert "[%s]" % held not in text and "[%s]" % kept in text
+
+
 def test_v2_node_block_withholds_in_arm_items_and_never_a_constraint(monkeypatch):
     """A theme/finding the arm reserves is absent from the block and present
     on the out-param as ``held_out``; a kickoff constraint always survives —
