@@ -234,8 +234,8 @@ Only the `probe` scorer can promote. `mock` and `gepa` are deterministic placeho
 that fabricate a utility and never promote; they exist for tests. With no measurement
 there is no promote.
 
-Probe sets live at `recipes/<recipe>/probes/*.md` — `code-fix` and `obs-smoke` ship them
-today, so those are the task classes you can build on. You also need an initialized
+Probe sets live at `recipes/<recipe>/probes/*.md` — `code-fix`, `framework-edit` and
+`obs-smoke` ship them today, so those are the task classes you can build on. You also need an initialized
 project (`pattern_records` is created by `mini-ork init`), because a run against a bare
 home has nothing to pick from.
 

@@ -34,22 +34,26 @@ This is the test we built mini-ork to pass.
 
 ## What mini-ork adds on top of a per-session agent framework
 
-Claude Code's new dynamic-workflow agents are a remarkable engineering
-achievement at the per-session level: a model that decomposes its own task,
-spawns sub-agents, integrates results, and writes a final report. We built
-mini-ork on top of Claude Code (it's how researchers/reviewers actually
-dispatch), so this section is not "vs" — it's "what does mini-ork add."
+Claude Code's dynamic-workflow agents work well inside one session: a model
+decomposes its own task, spawns sub-agents, integrates results, and writes a
+final report. mini-ork works one level up. It drives several agent engines (the
+Claude CLI, the Codex CLI, opencode and direct API lanes), and one run may use
+more than one of them. The table compares a Claude Code session on its own with
+what mini-ork adds around it.
 
 | Axis | Claude Code dynamic workflow | mini-ork |
 |---|---|---|
-| **Agent diversity** | Sub-agents are Anthropic models by default. Another family needs a gateway, and nothing asks for a second one. | `config/agents.yaml` maps lanes to GLM / Codex / Opus / DeepSeek / MiniMax. Heterogeneity by configuration. |
+| **Agent diversity** | Sub-agents are Anthropic models by default. Another family needs a gateway, and nothing asks for a second one. | The shipped lane map is mostly Anthropic too: `sonnet` or `opus` for planning, implementing, reviewing and publishing. What mini-ork adds is that a recipe pins other families to single nodes (`model_lane`), and a gate can check that a panel did not collapse to one family. |
 | **State persistence** | Session transcripts and free-form memory notes. No structured record of runs, verdicts or lessons. | `state.db` (SQLite) persists `task_runs`, `execution_traces`, `gradient_records`, `pattern_records`, `workflow_candidates`, `benchmark_results`, `version_registry`, `promotion_records` across sessions. |
 | **Trajectory measurement** | Transcripts and usage telemetry. Comparing runs of the same workflow is left to you. | `mini-ork metrics --recipe X --since EPOCH` queries the substrate and emits cross-cycle trajectory: cost trend, wall-time trend, trace density, gradient yield. |
 | **Executable specification** | The model decides what counts as "good", unless you write hooks that enforce a check. | Recipes ship `verifiers/*.py` deterministic gates. `artifact_contract.yaml` declares `success_verifiers` + `outputs[]`. The verifier IS the executable spec. |
-| **Self-publishing** | Output stays in the session log. | Publisher node copies `synthesis.md` to canonical repo path + `git commit` under a `mini-ork@local` identity. The framework ships its own findings to durable storage. |
+| **Self-publishing** | The session edits files, and commits when you ask it to. | A publisher node runs only after the gates pass. For audit recipes it copies `synthesis.md` to a fixed path in the repo and commits it as `mini-ork@local`. |
 | **Cross-cycle improvement** | Memory files and skills that a person or the model writes. | `mini-ork reflect` extracts gradients and patterns from `execution_traces`. `mini-ork apply` turns one into a `workflow_candidates` row, scores it on frozen probes, and promotes or quarantines it; `version_registry` keeps the rollback pointer. Promoting is off by default. |
-| **Process model** | Single-process orchestration via tool-use protocol. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
-| **Reproducibility** | Sessions are kept and can be resumed, but two runs of the same prompt are not linked or compared. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
+| **Process model** | One session starts its sub-agents and collects their results. | The Python runtime starts each node's agent CLI as its own OS process, with a scoped environment and a real timeout. |
+| **Run history** | Sessions are kept and can be resumed, but two runs of the same prompt are not linked or compared. | `state.db` captures the full run lineage. A second run of the same kickoff can still differ: models sample, and routing explores. |
+
+The Claude Code column describes its defaults as of December 2026; check its own
+documentation for the current state.
 
 The two compose: Claude Code is one of the engines. mini-ork is the operating
 system that schedules engines from several families, persists their work,
@@ -63,7 +67,7 @@ compares runs, and gates changes to itself.
 # config/agents.yaml — lane assignment
 lanes:
   researcher: sonnet
-  reviewer: opus               # cross-family arbiter
+  reviewer: opus               # final verdict
   decomposer: deepseek         # different family
   # recipe-specific lanes:
   glm_lens: glm                # Zhipu
@@ -94,7 +98,8 @@ mini-ork metrics --recipe refactor-audit | head
 ```
 
 `state.db` is the substrate. The framework can answer: "what did the audit
-cycle from 3 days ago find that today's didn't?" — a per-session framework cannot.
+cycle from 3 days ago find that today's didn't?" A tool that keeps no record across
+sessions has nothing to answer that from.
 
 ### 3. Executable specification gate
 
@@ -106,20 +111,20 @@ recipes/refactor-audit/
 ```
 
 `mini-ork verify` runs the recipe's verifier scripts. Pass/fail is mechanical,
-not LLM-judged. Closes Zietsman 2026's structural-circularity gap.
+not LLM-judged. This is the executable check that Zietsman 2026 says model-on-model
+review lacks.
 
 ### 4. Self-publishing under mini-ork@local identity
 
 ```
-$ git log --author="mini-ork" --oneline
-e96b5cb audit(refactor-audit): publish synthesis from run-1780298691-99474
-43ed037 audit(refactor-audit): publish synthesis from run-1780241430-30697
-cf33521 audit(refactor-audit): publish synthesis from run-1780239183-75632
+$ git log --author=mini-ork@local --oneline -3 -- docs/refactor/synthesis-refactor-audit.md
+18bb3186 audit(refactor-audit): publish synthesis from review-t1-certificate-20261029-110750
+2a7e2a9f audit(refactor-audit): publish synthesis from review-t1-kernel-hole-3-20261029-110750
+15e37622 audit(refactor-audit): publish synthesis from review-t1-collapse-floor-breaker-20261029-110750
 ```
 
-Three real auto-commits, real synthesis content; the latest one is at
-`docs/refactor/synthesis-refactor-audit.md`.
-The framework ships its own findings.
+These are commits mini-ork made itself (October 2026); the file they wrote is
+[`docs/refactor/synthesis-refactor-audit.md`](../refactor/synthesis-refactor-audit.md).
 
 ### 5. Cross-DF metric trajectory
 
