@@ -41,4 +41,4 @@ justifies it with cited evidence.
 
 - `python3 -m pytest -q` (the Python runtime is the only runtime; the
   pre-2026-07 bash `tests/run-all.sh` is retired).
-- Plus the `benchmark_results` delta rollup (`mini-ork eval`).
+- Plus the change in `benchmark_results` for the task class, if it has any.

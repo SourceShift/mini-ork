@@ -293,8 +293,10 @@ code. Audit, research and writing recipes mostly check that the artifact is comp
 does not show that it is right. Read a recipe's `verifiers/` folder to see what its pass
 means.
 
-The publisher's gate chain refuses anything that did not pass, and a reviewer model may
-veto a result but can never create a pass.
+By default the publisher's gate chain refuses anything that did not pass, and a reviewer
+model may veto a result but can never create a pass. The one exception is a recorded waiver:
+a named person can let a run that ended without a verdict publish, with a reason and an
+expiry date. It does not change the verdict, and it cannot cover a refuted result.
 
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
 UNVERIFIED when it cannot prove either way. The oracle it was ported from was measured on
@@ -416,7 +418,7 @@ Your source checkouts and git history are never touched.
 | Python | 3.11 or newer (CI tests 3.11 and 3.12) |
 | Git | required |
 | Docker | only for sandboxed verification (`certify`, Crucible) |
-| Rust 1.80+ | only for ContextNest and the IDE crate |
+| Rust | 1.80 or newer, only for ContextNest. The IDE is built in its own repository, which pins its own toolchain; see [docs/UI.md](docs/UI.md) |
 | Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`. `codex_lens` writes the blind tests, and `code-fix` drops them when it is on the same model family as the implementer, so a single-provider run has none unless your kickoff brings its own check in an `## Independent check` section; the checks that decide the pass still run. A different family lowers the chance that both make the same mistake, but does not prove they are independent |
 
 ## Learn more

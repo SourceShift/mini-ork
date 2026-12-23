@@ -749,7 +749,7 @@ Set its master knob to `0`, for one run or in `config/secrets.local.sh`:
 ```bash
 MO_ASSAY_RELATIONS=0 MO_ASSAY_DIFFERENTIAL=0 mini-ork certify ...      # oracle terms
 MO_SUITE_ADEQUACY=0 MO_LEVEL_VECTOR=0 mini-ork run code-fix kickoff.md # code-fix gates
-MO_PROMOTION_GATE_HACKABILITY=0 mini-ork promote --candidate <id>     # promotion consumer
+MO_PROMOTION_GATE_HACKABILITY=0 mini-ork apply --task-class <name> --target <target>  # promotion consumer
 MO_ORACLE_INTEGRITY=0 MO_JUDGE_VALIDITY=0 MO_REWARD_EVIDENCE_PAIRING=0 MO_VERIFIER_MUTATION=0 MO_ASSAY_DISCRIMINATION=0 MO_ASSAY_HIDDEN=0 mini-ork certify ...  # 2026-10 review opt-outs
 MO_FLAKE_REGISTRY=0 MO_CHANGED_LINES=0 MO_SUITE_ADEQUACY_POLYGLOT=0 MO_EDIT_GUARD=0 mini-ork run code-fix kickoff.md  # 2026-12 shadow instruments
 MO_ATTEST=0 mini-ork run code-fix kickoff.md                      # signed verdicts off
