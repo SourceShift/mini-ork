@@ -19,6 +19,22 @@ support all three, and mini-ork's own data shows them.
 
 Per-paper notes are in [`lit-2026-12/`](lit-2026-12/).
 
+## What was built (2026-12-23)
+
+"Unmeasured" means that nobody has shown yet that the change helps in mini-ork.
+
+| # | On `main` | Default | What is known so far |
+|---|---|---|---|
+| 1 | Spec-test check before the implementer (`6662fae6`), two judges `MO_SPEC_JUDGES` (`586e3fe5`) | check on, judges off | Numbers under item 1 |
+| 2 | The prompts ask for the regression test the verifier demands, and the mutant audit stops early (`83527fef`) | on | Old and new verifier gave the same verdicts on 6 patches with a one-hour limit: 4 of 5 correct ones accepted, the wrong one refused. The new one took 22 minutes instead of 37. The prompt change is unmeasured |
+| 2 | Scoring the shadow checks and a larger patch set (steps 3 and 4) | not built | Needs hours on an idle machine |
+| 3 | Holdout drawn per run and lesson, 5% of runs without lessons, results saved by every reflect pass (`3a6a1ab9`) | on | No effect to report yet: a comparison needs 30 runs on each side. Step 3 mostly existed; the 18 directives of step 4 were already gone |
+| 4 | The implementer can stop with a reason and evidence (`7b7236e0`, `4acfc36b`) | on | Unmeasured |
+| 5, 8 | Three rules in the `code-fix` and `framework-edit` implementer prompts (`7b7236e0`) | on | Unmeasured |
+| 6 | `make worktree-conflicts` (`fffba2db`) | run by hand; a landing also warns | The first run found 17 of 22 live branches in conflict with `main` |
+| 7 | Second scoring before a promotion, `MO_APPLY_CONFIRM` (`8db45734`) | off | Unmeasured; can double the cost of a promotion |
+| 9 | Retry from a clean tree, `MO_REVISE_FRESH_TREE` (`272a1ef5`) | off | Unmeasured; `mini-ork metrics revise` compares the two sides |
+
 ## Do first
 
 ### 1. Test the spec tests before the implementer starts
@@ -143,4 +159,4 @@ Item 5 is the cheapest. Items 5 and 8 should go through item 7's test, because p
 - Most effects were measured on public benchmarks with other harnesses. Treat the sizes as reasons to test, not forecasts.
 - Many papers are weeks-old preprints; several effects rest on one model or a few runs.
 - Papers were chosen by title from search results, so relevant ones may be missing.
-- Items 1-9 are proposals. None has been built or tested in mini-ork.
+- The items are written as they were proposed on 2026-12-22. "What was built" says what exists now.
