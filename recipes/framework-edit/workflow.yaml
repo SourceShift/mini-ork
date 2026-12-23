@@ -26,7 +26,7 @@ nodes:
     prompt_ref: prompts/prior-art-lens.md
     dispatch_mode: parallel
 
-  # Blind spec tests: a second model (GLM, not the implementer's DeepSeek)
+  # Blind spec tests: a second model lane (not the implementer's)
   # writes pytest files from the KICKOFF alone, before any implementation
   # exists. Serial + upstream of the implementer is what makes them blind:
   # the author cannot see a change that has not been made yet.

@@ -32,11 +32,10 @@ lanes:
   # Legacy aliases for backward-compat with v0.0-shape pipelines.
   worker_default: sonnet
   reviewer_default: opus
-  # v0.2-pt14 (D-047): heterogeneous-family lens lanes. Nasser 2026
-  # (arxiv:2601.05114) measured near-zero agreement (Krippendorff α=0.042)
-  # between nine LLM judges, so which model judges matters. That mixing
-  # families finds more is mini-ork's own assumption, not a measured result
-  # (docs/positioning/why-mini-ork.md). Each lens lane maps to a DISTINCT model family
+  # v0.2-pt14 (D-047): heterogeneous-family lens lanes. Nasser 2026 (arxiv:2601.05114)
+  # measured near-zero agreement (α=0.042) between nine LLM judges. That mixing families
+  # finds more is mini-ork's own assumption, not measured (docs/positioning/why-mini-ork.md).
+  # Each lens lane maps to a DISTINCT model family
   # so 4 named lenses (glm/kimi/codex/opus) actually run on 4 families,
   # not 3-of-4 collapsed to Sonnet via decomposer/spec_author/worker mapping.
   glm_lens: glm          # Zhipu GLM-5.1 (restored 2026-06-25 for the 5-family AWM audit; user explicitly wants GLM in the panel)

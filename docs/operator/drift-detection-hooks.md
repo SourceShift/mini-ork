@@ -135,7 +135,7 @@ family would is a design choice, not a measured result — see
 
 - **codex_lens** (OpenAI Codex): technical accuracy claims — numbers,
   paths, schema enums
-- **kimi_lens** (Moonshot): narrative consistency — does the architecture
+- **kimi_lens** (DeepSeek for now, see `config/agents.yaml`): narrative consistency — does the architecture
   diagram match the recipe table, does v0.3 status match the Roadmap
   pointer
 - **minimax_lens** (MiniMax): comparison-table fairness — is the vs-Claude-Code

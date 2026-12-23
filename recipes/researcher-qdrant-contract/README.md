@@ -95,7 +95,7 @@ researcher repo.
 
 ## Diverges From
 
-- `recipes/framework-edit`: code-edit recipe with 9 nodes, no PG/Qdrant domain.
+- `recipes/framework-edit`: code-edit recipe, no PG/Qdrant domain.
 - `recipes/recipe-creator`: meta-recipe that authors recipes; this is a domain
   recipe that remediates a specific repo.
 - `recipes/code-fix`: general bug-fix recipe without the four-lens contract

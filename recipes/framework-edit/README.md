@@ -1,91 +1,59 @@
 # framework-edit
 
-Routine recipe for verifier-gated edits to mini-ork itself.
+Makes one change to mini-ork itself and leaves a diff for a person to review. It does
+not apply the diff to your checkout and does not commit it.
 
-It proposes a unified diff and verdict for human review. It does not apply the
-diff, commit it, or run a meta-recipe selection panel.
+```bash
+mini-ork run framework-edit kickoff.md
+```
 
-## Topology
+## How it works
 
 ```text
-planner -> [code_impact_lens, prior_art_lens] -> implementer
-                                                -> [static_check_verifier, test_verifier]
-                                                -> reviewer
-                                                -> publisher
+planner -> code_impact_lens, prior_art_lens ------------> implementer
+        -> spec_test_author -> spec_test_preflight ----->
 
-reviewer/static_check_verifier/test_verifier -> rollback on failure
+implementer -> static_check_verifier, test_verifier,
+               kickoff_contract_verifier, spec_test_verifier
+            -> reviewer -> publisher
 ```
 
-The recipe has exactly 9 nodes:
+A failed check, or a reviewer who asks for changes, sends its findings back to the
+implementer for up to two rounds. If the check still fails after that, `rollback` runs.
 
-1. `planner`
-2. `code_impact_lens`
-3. `prior_art_lens`
-4. `implementer`
-5. `static_check_verifier`
-6. `test_verifier`
-7. `reviewer`
-8. `publisher`
-9. `rollback`
+[`workflow.yaml`](workflow.yaml) holds the exact nodes, edges and model lanes; which model
+a lane runs on is set in `config/agents.yaml`.
 
-## Model Lanes
+## What has to pass
 
-The LLM-dispatching lanes intentionally span four model families:
+| Check | What it does |
+|---|---|
+| `static_check_verifier` | Static checks on the changed files |
+| `test_verifier` | Applies the diff to a copy of the repo and runs tests there |
+| `kickoff_contract_verifier` | Runs what the kickoff itself declared: its required artifacts and its measurement command. A kickoff that declares neither passes unchanged |
+| `spec_test_verifier` | Runs the blind spec tests against the change, and fails when one of them was edited or removed after their author finished |
+| `reviewer` | A model reads the diff and the check results. It can block the change, but it cannot turn a failed check into a pass |
 
-- `code_impact_lens`: `kimi_lens`
-- `prior_art_lens`: `codex_lens`
-- `implementer`: `minimax_lens`
-- `reviewer`: `opus_lens`
+The blind spec tests are written from the kickoff alone, by another model lane than the
+implementer's, before the implementer starts. `spec_test_preflight` first runs them on the
+unchanged code and sends them back to their author once if a test is broken in itself.
 
-Verifier, publisher, rollback, and decomposer lanes are operational lanes and
-are not counted as research-family diversity.
+## What you get
 
-## Artifacts
+In the run folder (`${MINI_ORK_RUN_DIR}`):
 
-Required run-local artifacts:
+- `framework-edit.diff`: the proposed change
+- `verdict.json`: `files_changed`, `tests_pass`, `static_pass` and `pass`
 
-- `${MINI_ORK_RUN_DIR}/framework-edit.diff`
-- `${MINI_ORK_RUN_DIR}/verdict.json`
+Read the diff, then apply it yourself. When a run fails, the diff, the verdict, the lens
+reports and the logs stay in the run folder, and the isolated worktree is discarded.
 
-`verdict.json` must use:
+`mini-ork rsi-cycle` uses this recipe as one step and can merge its result; see
+[docs/operator/rsi-cycle.md](../../docs/operator/rsi-cycle.md).
 
-```json
-{ "files_changed": 0, "tests_pass": false, "static_pass": false, "pass": false }
-```
+## Compared with other recipes
 
-## Smoke Shape vs Real Publish
-
-For smoke-shape validation, `artifact_contract.yaml` defines
-`publish_modes.smoke_shape.outputs: []`. This prevents a structural recipe test
-from promoting or committing anything.
-
-For a real framework-edit run, `publish_modes.real_publish.outputs` lists the
-two run-local review artifacts. These are still not source-code destinations;
-the operator reviews the diff and applies it manually if desired.
-
-## Rollback Strategy
-
-`rollback_strategy: keep_run_artifacts_discard_worktree`.
-
-On verifier or reviewer failure, the recipe keeps diff, verdict, lens, and log
-artifacts under the run directory, then abandons the isolated worktree. This is
-aligned to the artifact contract: evidence is preserved, but no patch is
-applied to main.
-
-## Diverges From
-
-- `recipes/code-fix`: same routine patch pattern, but this recipe adds two
-  research lenses and framework-specific blast-radius policy.
-- `recipes/recursive-self-improve`: not the same DAG. This draft omits
-  recursive iteration, arXiv research, synthesis, learning persistence, and
-  autonomous patch promotion.
-- Current `recipes/framework-edit`: intentionally diverges. The existing
-  canonical recipe has an 11-node shape with `opus_arbiter`, `verifier_smith`,
-  `recipe_validator`, and a `codex_implementer`; this draft follows the v2
-  binding 9-node routine code-edit shape and uses `implementer` on `minimax_lens`.
-
-## Verifiers
-
-This drafter candidate ships stub verifier scripts only. They are executable
-and define structured JSON output shape, but the downstream selected recipe
-should replace them with full checks before publication.
+- [`code-fix`](../code-fix/README.md) fixes a bug in any repository and commits the result
+  when its checks pass.
+- [`recursive-self-improve`](../recursive-self-improve/README.md) looks for the next thing
+  to improve by itself and repeats.

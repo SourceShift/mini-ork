@@ -61,7 +61,8 @@ The installer:
 - puts `mini-ork` on your PATH in `~/.local/bin`,
 - offers the first-run wizard when it is running on a terminal.
 
-From an existing checkout, the same install:
+To install from your own checkout instead, clone it and run `make install` (skip the clone
+if you already have one):
 
 ~~~bash
 git clone --recurse-submodules https://github.com/SourceShift/mini-ork.git
@@ -280,8 +281,9 @@ and at least one of its tests has to fail on the old code and pass on the new co
 command that runs no tests leaves nothing to replay: that run ends without a verdict and
 publishes nothing. Static checks and a tamper guard run as well.
 
-`framework-edit` relies on blind tests: a separate step writes them from the kickoff before
-the implementer starts, and the change has to pass the ones that were written.
+Both `code-fix` and `framework-edit` have a separate step write blind tests from the
+kickoff before the implementer starts. In `framework-edit` the change has to pass the ones
+that were written. In `code-fix` their result is recorded and does not decide the pass.
 
 Other instruments, such as mutation checks, apply only to some changes or only record what
 they saw. [docs/architecture/verification-stack.md](docs/architecture/verification-stack.md)
