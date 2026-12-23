@@ -294,9 +294,10 @@ does not show that it is right. Read a recipe's `verifiers/` folder to see what 
 means.
 
 By default the publisher's gate chain refuses anything that did not pass, and a reviewer
-model may veto a result but can never create a pass. The one exception is a recorded waiver:
-a named person can let a run that ended without a verdict publish, with a reason and an
-expiry date. It does not change the verdict, and it cannot cover a refuted result.
+model may veto a result but can never create a pass. An operator can relax the gates on
+purpose, with a recorded waiver or an environment switch; see the
+[waiver register](docs/architecture/verification-stack.md) and the
+[feature flags](docs/operator/feature-flags.md).
 
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
 UNVERIFIED when it cannot prove either way. The oracle it was ported from was measured on
