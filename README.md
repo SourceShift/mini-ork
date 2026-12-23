@@ -230,9 +230,13 @@ proves the fix. Give it a command that runs tests: `code-fix` then publishes onl
 test fails on the old code and passes on the new code. With a command that only builds or
 lints there is nothing to replay: the run ends without a verdict and publishes nothing. An
 edit that only touches documentation is not a good first run either; the
-`docs` recipe is for those. Run artifacts land in `.mini-ork/runs/`, recorded
-state in `.mini-ork/state.db`. Review `.mini-ork/config/agents.yaml` to change which
-lane serves which role.
+`docs` recipe is for those.
+
+When the checks and the reviewer pass, `code-fix` commits the fix to the branch you have
+checked out. To review it first, add `--workspace worktree`: the change then stays on its
+own branch in a separate worktree. (The Keep or Reject step in the video above belongs to
+the IDE.) Run artifacts land in `.mini-ork/runs/`, recorded state in `.mini-ork/state.db`.
+Review `.mini-ork/config/agents.yaml` to change which lane serves which role.
 
 ### Prove a fix in one command
 
@@ -264,9 +268,9 @@ Try `bash examples/certify-demo/demo.sh`.
 
 The GIF at the top of this page is the run loop. Learning, repair and self-improvement
 are the three loops around it, and each uses verification differently. A repaired run has to
-pass its recipe's checks again. A learned change has to pass a measured gate before it is
-promoted. The learning loop only drops rewards that the verifier results contradict. The
-repair loop diagnoses a failed run, then tries another lane, an infrastructure retry, a
+pass its recipe's checks again. A code change to mini-ork itself has to pass the gates of
+the command that made it. The learning loop drops rewards that the verifier results
+contradict, and uses a lesson only when several separate runs support it. The repair loop diagnoses a failed run, then tries another lane, an infrastructure retry, a
 re-verify or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### What a pass rests on
@@ -325,12 +329,16 @@ runs the `recursive-self-improve` recipe (scan, lenses, synthesis, implement, ga
 quarantines the result ([docs/operator/rsi-cycle.md](docs/operator/rsi-cycle.md)). Two more
 recipes support that work: `rsi-technique-review` reads the literature and proposes
 techniques to build, and `goal-loop` runs waves of fixes toward a goal in whichever
-repository you point it at, including this one. A learned change must pass a non-regression
-gate on frozen probes against a blind-rerun control arm, and every promoted version keeps a
+repository you point it at, including this one.
+
+Each path has its own gates. `self-improve` runs three fixed checks, one of them mini-ork's
+own test suite, and a patch critic. `rsi-cycle` runs its own list of gates and two critics.
+The apply loop, which rewrites prompts and workflows, has to pass a non-regression gate on
+frozen probes against a blind-rerun control arm, and every version it promotes keeps a
 rollback pointer. When that gate would promote a candidate, a hackability audit and a
 verifier audit also run on it. By default they only record what they would have done;
-`MO_PROMOTION_GUARDS=enforce` lets them block the promotion. The apply loop that rewrites prompts unattended ships **off by default** (see
-the warning at the end of this section).
+`MO_PROMOTION_GUARDS=enforce` lets them block the promotion. The apply loop ships
+**off by default** (see the warning at the end of this section).
 
 `framework-edit` is the most-run recipe. `self-improve` runs rarely: on 2026-10-23 one
 iteration found, implemented and validated a fix to its own loop, and a person reviewed it
