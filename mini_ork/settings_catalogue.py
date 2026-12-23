@@ -182,7 +182,8 @@ ENGINE_SETTINGS: tuple[Setting, ...] = (
         name="MO_LESSON_OUTCOME_MIN_EVENTS",
         label="Lesson outcome minimum events",
         group="Context & memory",
-        effect="Non-clean run-nodes an arm needs before any rate is compared with another arm.",
+        effect="Non-clean results an arm needs before any rate is compared with another arm: "
+               "runs for shown against withheld lessons, run-nodes elsewhere.",
         default="20",
         kind="count",
         read_at="mini_ork/learning/lesson_outcomes.py",

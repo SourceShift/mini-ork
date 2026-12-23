@@ -878,7 +878,7 @@ def clean_arm_contrast(
     run (``lesson_run_design``) and counts one observation per run. Its power comes entirely from the arm being
     full: with the withheld slice at a handful of nodes it returns
     ``insufficient_held_out`` and a ``None`` p, and it starts reporting by
-    itself the day the arm reaches ``MIN_N`` nodes with ``MIN_EVENTS``
+    itself the day the arm reaches ``MIN_N`` runs with ``MIN_EVENTS``
     non-clean events — no code change, no config change.
     """
     rows = [r for r in exposures(db, kind=kind, ident=ident, since_day=since_day)
