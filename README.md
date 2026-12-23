@@ -420,7 +420,7 @@ The steps above leave your source checkouts and git history alone.
 | Git | required |
 | Docker | Not needed for a plain `mini-ork run`. `certify` and Crucible need it, and so do the container options, such as the [Docker-based sandboxes](docs/operator/aio-sandbox.md) and the [Compose deployment](docs/operator/deploy.md) |
 | Rust | 1.80 or newer for ContextNest, which is optional. The IDE is built in its own repository, which pins its own toolchain; see [docs/UI.md](docs/UI.md) |
-| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`. `codex_lens` writes the blind tests, and `code-fix` drops them when it is on the same model family as the implementer, so a single-provider run has none unless your kickoff brings its own check in an `## Independent check` section; the checks that decide the pass still run. A different family lowers the chance that both make the same mistake, but does not prove they are independent |
+| Model access | At least one provider lane for real runs; dry runs need none. `code-fix` uses several providers by default. With a single one, point every role in `.mini-ork/config/agents.yaml` at it, including `judge` and `codex_lens`. `codex_lens` writes the blind tests, and `code-fix` drops them when it is on the same model family as the implementer, so a single-provider run has none unless your kickoff brings its own check in an `## Independent check` section; the checks that decide the pass still run. That a different family makes fewer of the same mistakes is a design assumption that mini-ork has not measured |
 
 ## Learn more
 
