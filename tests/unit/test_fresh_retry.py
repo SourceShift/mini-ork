@@ -209,6 +209,24 @@ def test_a_reset_that_goes_wrong_leaves_the_failed_attempt_whole(
     assert entry["reset"] is False and "kept the failed attempt" in entry["why"]
 
 
+def test_a_reset_that_cannot_be_undone_stops_the_round(repo, tmp_path, fresh, monkeypatch):
+    """The next attempt must not be told that its last edits are in place."""
+    run = _run_dir(tmp_path)
+    fr.remember(str(repo), str(run), "run-1")
+    _failed_attempt(repo)
+
+    def broken(target, have, want, index):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fr, "_write_tree_over", broken)
+    with pytest.raises(fr.TreeDamaged, match="refs/mini-ork/retry/run-1/round-1"):
+        fr.start_round(str(run), "run-1", 1)
+    entry = _records(run)[0]
+    assert entry["reset"] is False and "so did undoing it" in entry["why"]
+    saved = _git(repo, "show", "refs/mini-ork/retry/run-1/round-1:a.py")
+    assert saved == "x = 'wrong'\n"
+
+
 @pytest.mark.parametrize("fail_at", ["summary", "index"])
 def test_a_failure_after_the_files_are_back_undoes_the_reset(
         repo, tmp_path, fresh, monkeypatch, fail_at):

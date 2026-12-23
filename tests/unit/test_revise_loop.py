@@ -304,6 +304,20 @@ def test_a_fresh_round_starts_over_with_the_findings(tmp_path, monkeypatch):
     assert (tmp_path / "target" / "a.py").read_text() == "x = 2\n"
 
 
+def test_a_damaged_tree_ends_the_run_instead_of_another_attempt(
+        tmp_path, monkeypatch, capsys):
+    def damaged(*_a, **_kw):
+        raise ex.fresh_retry.TreeDamaged("saved as refs/mini-ork/retry/r/round-1")
+
+    monkeypatch.setattr(ex.fresh_retry, "start_round", damaged)
+    rc, state, _run_dir = _run(
+        tmp_path, monkeypatch, workflow=_base_workflow(),
+        reviewer_verdicts=["needs_revision", "pass"])
+    assert rc != 0
+    assert state["implementer"] == 1
+    assert "refs/mini-ork/retry/r/round-1" in capsys.readouterr().err
+
+
 def test_the_comparison_arm_runs_exactly_as_with_the_flag_off(tmp_path, monkeypatch):
     prompts = {}
     for name, flag in (("off", "off"), ("held", "on")):

@@ -43,6 +43,11 @@ _IDENTITY = {"GIT_AUTHOR_NAME": "mini-ork", "GIT_AUTHOR_EMAIL": "mini-ork@localh
              "GIT_COMMITTER_NAME": "mini-ork", "GIT_COMMITTER_EMAIL": "mini-ork@localhost"}
 
 
+class TreeDamaged(Exception):
+    """A reset failed and could not be undone: the working tree is neither the
+    failed attempt nor the tree before it, so no attempt may build on it."""
+
+
 def arm(run_id: str) -> str:
     """``off`` (default), ``fresh`` or ``continue``; fixed for a run id."""
     if context_env("MO_REVISE_FRESH_TREE", "off").strip().lower() not in ("on", "1", "true"):
@@ -201,13 +206,15 @@ def start_round(run_dir: str, run_id: str, round_no: int, *,
     so putting the tree back cannot undo work that nothing would redo.
 
     Any problem means False with the failed attempt still in place, which is
-    exactly the round that runs today.
+    exactly the round that runs today. The one exception is a reset that failed
+    and could not be undone: ``TreeDamaged``, and the round must not run.
     """
     which = arm(run_id)
     if which == "off" or not run_dir:
         return False
     entry = {"arm": which, "node": node, "round": round_no, "eligible": False,
              "reset": False, "why": ""}
+    damaged = None
     try:
         before = None
         path = os.path.join(run_dir, BEFORE_FILE)
@@ -222,6 +229,8 @@ def start_round(run_dir: str, run_id: str, round_no: int, *,
             if which == "fresh":
                 entry["saved"] = _reset(before, run_dir, run_id, round_no)
                 entry["reset"] = True
+    except TreeDamaged as exc:
+        damaged, entry["why"] = exc, str(exc)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError,
             subprocess.CalledProcessError) as exc:
         entry["why"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -231,6 +240,8 @@ def start_round(run_dir: str, run_id: str, round_no: int, *,
         _record(run_dir, entry)
     except (OSError, ValueError) as exc:
         print(f"  [warn] fresh-retry: arm not recorded: {exc}", file=sys.stderr)
+    if damaged:
+        raise damaged
     return entry["reset"]
 
 
@@ -270,8 +281,13 @@ def _reset(before: dict, run_dir: str, run_id: str, round_no: int) -> str:
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         # Half a reset is worse than none: the implementer would be told to
         # build on work that is partly gone.
-        _write_tree_over(target, _snapshot(target, scratch), failed, scratch)
-        if has_summary:
-            shutil.copy2(kept, summary)
+        try:
+            _write_tree_over(target, _snapshot(target, scratch), failed, scratch)
+            if has_summary:
+                shutil.copy2(kept, summary)
+        except (OSError, subprocess.CalledProcessError) as worse:
+            raise TreeDamaged(
+                f"the reset failed ({exc}) and so did undoing it ({worse}); the "
+                f"rejected attempt is saved as {ref} in {target}") from worse
         raise RuntimeError(f"the tree did not come back ({exc}); kept the failed attempt") from exc
     return ref

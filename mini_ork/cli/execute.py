@@ -2236,14 +2236,21 @@ def main(argv=None, *, root=None, dispatch_fn=None) -> int:
                     _scope = target if _private else ""
                     _fresh_tree = False
                     if fields_by_id[target][1] == "implementer":
-                        _fresh_tree = fresh_retry.start_round(
-                            live_run_dir, run_id, round_no, node=target,
-                            alone=all(
-                                n == target or f[1] == "rollback"
-                                or f[1] != "implementer" and (
-                                    n in reset_ids
-                                    or target in _control_descendants(n))
-                                for n, f in fields_by_id.items()))
+                        try:
+                            _fresh_tree = fresh_retry.start_round(
+                                live_run_dir, run_id, round_no, node=target,
+                                alone=all(
+                                    n == target or f[1] == "rollback"
+                                    or f[1] != "implementer" and (
+                                        n in reset_ids
+                                        or target in _control_descendants(n))
+                                    for n, f in fields_by_id.items()))
+                        except fresh_retry.TreeDamaged as exc:
+                            # No round on a tree nobody can describe: the
+                            # findings stand and the run ends failed.
+                            print(f"[revise] {target} not re-run: {exc}",
+                                  file=sys.stderr)
+                            continue
                     elif _private:
                         # This round changes what the implementer starts from.
                         fresh_retry.forget(live_run_dir)
