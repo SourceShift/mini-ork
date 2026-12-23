@@ -268,87 +268,64 @@ Try `bash examples/certify-demo/demo.sh`.
 <p align="center"><sub>Four loops around one engine, from the <a href="https://miniork.dev/">walkthrough</a> (sample data) · <a href="https://miniork.dev/media/mini-ork-loops.mp4">full-quality video</a>.</sub></p>
 
 The GIF at the top of this page is the run loop. Learning, repair and self-improvement
-are the three loops around it, and each uses verification differently. A repaired run has to
-pass its recipe's checks again. A code change to mini-ork itself has to pass the gates of
-the command that made it. The learning loop drops rewards that the verifier results
-contradict, and uses a lesson only when several separate runs support it. The repair loop diagnoses a failed run, then tries another lane, an infrastructure retry, a
+are the three loops around it. A repaired run has to pass its recipe's checks again, and
+a code change to mini-ork itself has to pass the gates of the command that made it. The
+repair loop diagnoses a failed run, then tries another lane, an infrastructure retry, a
 re-verify or a revision ([docs/ECOSYSTEM.md](docs/ECOSYSTEM.md)).
 
 ### What a pass rests on
 
-In `code-fix` and `framework-edit`, verdicts rest on execution evidence. `code-fix` runs
-static checks (types, silent fallbacks, security, dependencies), a tamper guard, the
-verification command, a base replay (at least one of that command's tests must fail on the
-old code and pass on the new code) and a mutation-adequacy check. A command that runs no
-tests cannot be replayed, so such a run ends without a verdict and publishes nothing.
+In `code-fix`, a pass rests on running the code. Your verification command has to succeed,
+and at least one of its tests has to fail on the old code and pass on the new code. A
+command that runs no tests leaves nothing to replay: that run ends without a verdict and
+publishes nothing. Static checks and a tamper guard run as well.
 
-In both recipes a separate model lane writes blind tests from the kickoff before the
-implementer starts, and a later edit to them is detected. In `framework-edit` such an edit
-fails the run, and the blind tests that were written have to pass. `code-fix` keeps the
-tests only when their author runs on another model family than the implementer; by default
-it records their result and any detected edit, and neither decides the pass.
+`framework-edit` relies on blind tests: a separate step writes them from the kickoff before
+the implementer starts, and the change has to pass the ones that were written.
 
-Each other recipe brings its own checks, and they differ in strength. Some run the
-changed code: `recursive-self-improve` runs mini-ork's own test suite on it, and
-`recursive-validate-impl` runs compile and scoped unit checks, then property or mutation
-tests where the repo has them set up, and publishes only after a review panel of up to
-four model lanes approves the change. Audit, research and writing recipes check things
-like completeness, sources or report shape, which show that the artifact is complete,
-not that it is right. `procedure` can edit code too, but its check only grades the
-agent's step report; its changes stay uncommitted for you to review and test. Read a
-recipe's `verifiers/` folder to see what its pass means.
+Other instruments, such as mutation checks, apply only to some changes or only record what
+they saw. [docs/architecture/verification-stack.md](docs/architecture/verification-stack.md)
+lists where each one runs and whether it decides or only records.
+
+Every other recipe brings its own checks, and they differ in strength. Some run the changed
+code. Audit, research and writing recipes mostly check that the artifact is complete, which
+does not show that it is right. Read a recipe's `verifiers/` folder to see what its pass
+means.
 
 The publisher's gate chain refuses anything that did not pass, and a reviewer model may
 veto a result but can never create a pass.
+
 `certify` applies the same stance to one change and answers PROVEN, REFUTED, or
 UNVERIFIED when it cannot prove either way. The oracle it was ported from was measured on
 an adversarial SWE-bench corpus: in its second version, 21 of 21 PROVEN verdicts were
 correct with 0 false completions, over the first 86 instances of the re-run. On three
 external repositories `certify` itself got 5 of 6 verdicts right and abstained on the
 sixth, after a first pass of 4 of 6. Both samples are small; the method, the misses and
-the limits are in [docs/RESULTS.md](docs/RESULTS.md), the mechanisms in
-[docs/architecture/verification-stack.md](docs/architecture/verification-stack.md).
+the limits are in [docs/RESULTS.md](docs/RESULTS.md).
 
 ### Learning from past runs
 
-After every run the traces become a process reward per node. A positive reward is dropped
-when the run's verifier results contradict it; a run with no verifier evidence keeps its
-reward. From there the loop fans out: per-lane advantages the router learns from (GRPO),
-textual gradients the reflection step mines into lessons, and a conflict check before any
-lesson is written. By default a lesson reaches a prompt only when several separate runs
-support it and its text passed the guardrails. That shows the lesson comes from past runs,
-not that it helps. To measure whether it helps, a holdout keeps some lessons out of some
-prompts; there is not enough held-out data yet to report an effect. Planner, researcher,
-implementer and reviewer prompts carry the lessons, and an injection ledger records exactly
-what each node received. Raw gradients stay out of prompts unless you opt in, and learned
-routing still decides a small minority of routes. Lifecycle and status:
+After a run, mini-ork scores its nodes from their traces and drops a positive score that
+the run's verifier results contradict. The scores feed the model router, and a reflection
+step turns traces into lessons. By default a lesson reaches a later prompt only when
+several separate runs support it. That shows where the lesson comes from, not that it
+helps: there is not enough held-out data yet to report an effect. A ledger records which
+lessons each node received. Lifecycle and status:
 [docs/LEARNING-LOOP-LIFECYCLE.md](docs/LEARNING-LOOP-LIFECYCLE.md).
 
 ### Self-improvement, gated
 
-mini-ork edits mini-ork through the same recipe graph. `framework-edit` makes verified
-self-edits with blind spec tests. Two commands drive larger work: `mini-ork self-improve`
-runs the `recursive-self-improve` recipe (scan, lenses, synthesis, implement, gates), and
-`mini-ork rsi-cycle` finds one gap, has a `framework-edit` run fix it, and merges or
-quarantines the result ([docs/operator/rsi-cycle.md](docs/operator/rsi-cycle.md)). Two more
-recipes support that work: `rsi-technique-review` reads the literature and proposes
-techniques to build, and `goal-loop` runs waves of fixes toward a goal in whichever
-repository you point it at, including this one.
+mini-ork can work on its own code and prompts. Each path has its own gates:
 
-Each path has its own gates. `self-improve` runs three fixed checks, one of them mini-ork's
-own test suite, and a patch critic. `rsi-cycle` runs its own list of gates and two critics.
-The apply loop, which rewrites prompts and workflows, has to pass a non-regression gate on
-frozen probes against a blind-rerun control arm, and every version it promotes keeps a
-rollback pointer. When that gate would promote a candidate, a hackability audit and a
-verifier audit also run on it. By default they only record what they would have done;
-`MO_PROMOTION_GUARDS=enforce` lets them block the promotion. The apply loop ships
-**off by default** (see the warning at the end of this section).
+| Path | What it does | Gates and limits |
+|---|---|---|
+| `framework-edit` recipe | Makes one change to mini-ork and leaves a diff for review | [recipe](recipes/framework-edit/README.md) |
+| `mini-ork rsi-cycle` | Finds one gap, has a `framework-edit` run fix it, then merges or quarantines the result | [docs/operator/rsi-cycle.md](docs/operator/rsi-cycle.md) |
+| `mini-ork self-improve` | Repeats scan, review, synthesis and implementation until a time or cost cap | [docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md) |
+| `mini-ork apply` | Rewrites prompts and workflows; off by default | [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended) |
 
-`framework-edit` is the most-run recipe. `self-improve` runs rarely: on 2026-10-23 one
-iteration found, implemented and validated a fix to its own loop, and a person reviewed it
-before it was merged; most earlier iterations failed or were rejected
-([docs/RECURSIVE-SELF-IMPROVE.md](docs/RECURSIVE-SELF-IMPROVE.md) has the counts). See also
-[docs/SAFETY.md](docs/SAFETY.md) and [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+Most `self-improve` iterations so far failed or were rejected; its page has the counts. The
+overall safety posture is in [docs/SAFETY.md](docs/SAFETY.md).
 
 > [!WARNING]
 > mini-ork can change itself without human review in four ways. None of them runs unless
