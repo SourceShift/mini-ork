@@ -101,7 +101,7 @@ Then prove the wiring **before** spending anything on a model:
 # The example kickoff ships with the install (installer: ~/.local/share/mini-ork)
 # or the clone (./examples). Use whichever exists.
 cp <mini-ork>/examples/01-hello-world/kickoff.md ./kickoff.md
-mini-ork validate --recipe code-fix          # static checks, each with a Fix: hint
+mini-ork validate --recipe code-fix          # checks with Fix: hints; sends each provider it can probe a one-token request
 MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md   # no model call, no spend
 ```
 

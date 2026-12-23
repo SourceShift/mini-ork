@@ -206,10 +206,9 @@ mini-ork onboard                      # initialize the project
 mini-ork providers configure <lane>   # once per provider; hidden prompt, keys never touch argv
 mini-ork doctor                       # preflight with a verdict; ends with one Next: command
 
-# Write kickoff.md for one small bug (see below), then check the wiring:
-# no model calls, no spend.
-MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md
-mini-ork validate
+# Write kickoff.md for one small bug (see below), then check the wiring.
+MINI_ORK_DRY_RUN=1 mini-ork run code-fix ./kickoff.md   # no model calls, no spend
+mini-ork validate   # static checks, and a one-token test request to each provider it can probe
 
 # Then run it for real.
 mini-ork run code-fix ./kickoff.md
@@ -356,7 +355,7 @@ overall safety posture is in [docs/SAFETY.md](docs/SAFETY.md).
 |---|---|
 | `mini-ork run <recipe> <kickoff.md>` | Run one recipe end to end |
 | `mini-ork doctor` | Check dependencies, environment, provider preflight |
-| `mini-ork validate` | Static pre-run checks with `Fix:` hints |
+| `mini-ork validate` | Pre-run checks with `Fix:` hints: static checks, and a one-token test request to each provider it can probe (`MO_LANE_PROBE=0` skips the request) |
 | `mini-ork providers status <lane>` | Show credential presence and source (never values) |
 | `mini-ork serve` | Local HTTP API on `127.0.0.1:7090`; the graphical UI is the separate [IDE](docs/UI.md) |
 | `mini-ork garden` | Drift detection: collisions, orphans, stale runs |
