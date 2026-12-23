@@ -335,13 +335,13 @@ overall safety posture is in [docs/SAFETY.md](docs/SAFETY.md).
 > mini-ork can change itself without human review in four ways. None of them runs unless
 > you start it or switch it on:
 >
-> - A recipe that commits its own edits, such as `code-fix`, started by you or by
->   `goal-loop` in a mini-ork checkout. When its checks and the reviewer model pass, the fix
->   is committed to the branch checked out there. Run it with `--workspace worktree` to
->   review the change before it is merged. A run started from the checkout that mini-ork
->   itself runs from is refused unless you set `MO_ALLOW_FRAMEWORK_CWD=1`. `framework-edit`
->   on its own does not commit: it leaves a diff in the run folder for you to review and
->   apply.
+> - A recipe that commits its own edits, such as `code-fix`, run in a mini-ork checkout by
+>   you or by a loop, queue or schedule you switched on. When its checks and the reviewer
+>   model pass, the fix is committed to the branch checked out there. Run it with
+>   `--workspace worktree` to review the change before it is merged. A run started from the
+>   checkout that mini-ork itself runs from is refused unless you set
+>   `MO_ALLOW_FRAMEWORK_CWD=1`. `framework-edit` on its own does not commit: it leaves a
+>   diff in the run folder for you to review and apply.
 > - The apply loop rewrites its own prompts and workflows and promotes the change. Unattended
 >   it needs both `MO_APPLY_ENABLED=1` and `MO_AUTO_APPLY=1`. Its blast radius, caps and
 >   rollbacks are in [docs/WHY.md](docs/WHY.md#warning-this-system-modifies-itself-unattended).
