@@ -129,8 +129,47 @@ def guard_attributes(attrs) -> None:
         )
 
 
-def _truthy(value: str | None) -> bool:
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+# Run status -> OTLP status code. The vocabulary is measured from the primary
+# state.db: published 1180, failed 1140, superseded 204, reviewing 10,
+# classified 9, executing 7, planned 7, not_needed 1. Only genuine failures are
+# ERROR; `superseded` and `not_needed` are terminal-but-not-failed, which is why
+# they must not be folded into either bucket by accident.
+_ERROR_STATUSES = frozenset({"failed", "rolled_back", "failure"})
+# Anything not listed is treated as OK and keeps its raw value in
+# mini-ork.status, so a new status is visible rather than silently reclassified.
+_OK_STATUSES = frozenset(
+    {
+        "published",
+        "superseded",
+        "reviewing",
+        "classified",
+        "executing",
+        "planned",
+        "not_needed",
+        "success",
+        "completed",
+    }
+)
+
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+_OFF_VALUES = frozenset({"0", "false", "no", "off", ""})
+
+
+def _flag_state(value: str | None) -> bool:
+    """Strict on/off parse for an operator flag.
+
+    A typo must not silently disable telemetry: ``MO_PHOENIX=enable`` or
+    ``TRUE1`` are not "off", they are unparseable, and the caller reports them.
+    """
+    text = "" if value is None else str(value).strip().lower()
+    if text in _ON_VALUES:
+        return True
+    if text in _OFF_VALUES:
+        return False
+    raise ValueError(
+        f"unrecognized on/off value {value!r} — use one of "
+        "1/0, true/false, yes/no, on/off"
+    )
 
 
 class VaultUnavailable(RuntimeError):
@@ -175,7 +214,7 @@ def phoenix_endpoint(environment=None) -> str | None:
     backend with an unusable endpoint raises: telemetry must fail closed and
     say why rather than export into the void.
     """
-    if not _truthy(_env_get(environment, "MO_PHOENIX")):
+    if not _flag_state(_env_get(environment, "MO_PHOENIX")):
         return None
     raw = (_env_get(environment, "MO_PHOENIX_ENDPOINT") or DEFAULT_PHOENIX_ENDPOINT).strip()
     parts = urllib.parse.urlsplit(raw)
@@ -205,6 +244,39 @@ def _iso_to_ns(iso: str | None) -> int:
         return 0
 
 
+def known_statuses() -> frozenset[str]:
+    """Every status this exporter classifies explicitly.
+
+    Tests use it to keep the mapping in step with the vocabulary the database
+    actually contains, so a newly introduced status shows up as a failing test
+    rather than being silently bucketed as OK.
+    """
+    return _ERROR_STATUSES | _OK_STATUSES
+
+
+def _status_code(status: str | None) -> int:
+    """Map a run/node status to an OTLP code (see _ERROR_STATUSES)."""
+    return ERROR if (status or "") in _ERROR_STATUSES else OK
+
+
+def _safe_text(key: str, value) -> str:
+    """Reject a string value carrying control characters or line separators.
+
+    Attributes are IDs, slugs, model names and statuses — never prose. A value
+    containing a newline, NUL or a Unicode line separator means something
+    unstructured has leaked into an attribute, so it is refused rather than
+    exported. The offending value is never echoed; only its key and class.
+    """
+    text = str(value)
+    for ch in text:
+        if ch < " " or ch == "\x7f" or ch in ("\u2028", "\u2029"):
+            raise PrivacyError(
+                f"otel_export: attribute {key!r} contains a control character "
+                "(U+%04X) — attributes may not carry free text" % ord(ch)
+            )
+    return text
+
+
 def _attr(key: str, value):
     if isinstance(value, bool):
         v = {"boolValue": value}
@@ -213,7 +285,7 @@ def _attr(key: str, value):
     elif isinstance(value, float):
         v = {"doubleValue": value}
     else:
-        v = {"stringValue": str(value)}
+        v = {"stringValue": _safe_text(key, value)}
     return {"key": key, "value": v}
 
 
@@ -269,7 +341,7 @@ def _plan_task_ids(plan_path: str | None) -> list[str]:
     return ids
 
 
-def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
+def _llm_call_spans(db_path, task_run_id, trace_id, parent):
     """llm_call spans for a run, parented onto agent spans by node name."""
     spans = []
     try:
@@ -283,7 +355,14 @@ def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_pare
         return spans
     for c in calls:
         node = (_get(c, "feature_name", "") or "").split(":")[-1]
-        parent = agent_by_node.get(node, fallback_parent)
+        # Parent straight to the run. Matching `feature_name`'s suffix against
+        # agent node names was measured at 19 of 3201 calls (0.6%) over the
+        # primary state.db — those names are lane names (minimax_lens,
+        # codex_lens, glm_lens, planner) and the agent nodes are node types
+        # (classify, plan, researcher, implementer). The match rate is noise, so
+        # the join is removed rather than kept as a fragile coincidence.
+        # dispatch_id is empty on every row and traceparent has no counterpart
+        # column in execution_traces, so there is no genuine key either.
         c_end = _iso_to_ns(_get(c, "ts"))
         c_start = c_end - int(_get(c, "duration_ms", 0) or 0) * 1_000_000
         prompt_tokens = int(_get(c, "input_tokens", 0) or 0)
@@ -306,7 +385,7 @@ def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_pare
             _span(
                 trace_id, _hex_id(f"{task_run_id}/llm/{c['id']}", 8),
                 f"llm_call {node}", c_start, c_end, attrs,
-                ERROR if _get(c, "status") == "failed" else OK,
+                _status_code(_get(c, "status")),
                 parent=parent,
             )
         )
@@ -340,7 +419,7 @@ def _tool_entries(raw) -> list[str]:
     return names
 
 
-def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
+def _tool_spans(db_path, task_run_id, trace_id, parent):
     """tool spans from BOTH tool sources.
 
     ``tool_receipts`` is the structured source but is empty in practice, and
@@ -383,8 +462,8 @@ def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
             _span(
                 trace_id, _hex_id(f"{task_run_id}/tool/{r['receipt_id']}", 8),
                 f"tool {_get(r, 'tool_name', '')}", t_end, t_end, attrs,
-                ERROR if _get(r, "status") == "failed" else OK,
-                parent=agent_by_node.get(node, fallback_parent),
+                _status_code(_get(r, "status")),
+                parent=parent,
             )
         )
 
@@ -395,7 +474,6 @@ def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
         tid = _get(t, "trace_id") or ""
         node = tid.split("-")[1] if tid.count("-") >= 3 else tid
         t_ns = _iso_to_ns(_get(t, "created_at"))
-        parent = agent_by_node.get(node, fallback_parent)
         for index, name in enumerate(names):
             spans.append(
                 _span(
@@ -487,14 +565,11 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
             )
         )
 
-    # agent spans, keyed by node name (tr-<node>-<ts>-<pid>) so tool receipts
-    # and llm_calls can parent onto them via the node suffix.
-    agent_by_node: dict[str, str] = {}
+    # agent spans — one per execution trace, all children of the run.
     for t in traces:
         tid = _get(t, "trace_id") or ""
         span_id = _hex_id(f"{task_run_id}/{tid}", 8)
         node = tid.split("-")[1] if tid.count("-") >= 3 else tid
-        agent_by_node.setdefault(node, span_id)
         t_end = _iso_to_ns(_get(t, "created_at"))
         t_start = t_end - int(_get(t, "duration_ms", 0) or 0) * 1_000_000
         spans.append(
@@ -513,12 +588,8 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
             )
         )
 
-    spans.extend(
-        _tool_spans(db_path, task_run_id, trace_id, agent_by_node, run_span_id)
-    )
-    spans.extend(
-        _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, run_span_id)
-    )
+    spans.extend(_tool_spans(db_path, task_run_id, trace_id, run_span_id))
+    spans.extend(_llm_call_spans(db_path, task_run_id, trace_id, run_span_id))
 
     return {
         "resourceSpans": [
@@ -728,13 +799,16 @@ def _selected_backend(environment=None) -> str | None:
     path, never when ``MO_OTEL_EXPORT=0``.
     """
     try:
-        if _truthy(_env_get(environment, "MO_PHOENIX", loud=True)):
+        if _flag_state(_env_get(environment, "MO_PHOENIX", loud=True)):
             return BACKEND_PHOENIX
     except VaultUnavailable as exc:
         print(
             f"otel_export: vault unavailable — no export ({exc})",
             file=sys.stderr,
         )
+        return None
+    except ValueError as exc:
+        print(f"otel_export: MO_PHOENIX — {exc}", file=sys.stderr)
         return None
     if _credentials(environment) is not None:
         return BACKEND_LANGFUSE

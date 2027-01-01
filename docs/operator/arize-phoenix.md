@@ -14,20 +14,42 @@ A span tree per run, shaped for OpenInference:
 
 ```
 run  <run id>              openinference.span.kind = CHAIN
-  task   <plan step>       CHAIN   leaf — one per plan decomposition step
+  task   <plan step>       CHAIN   one per plan decomposition step
   agent  <node>            AGENT   one per execution_trace
-    tool   <tool name>     TOOL    when the run recorded one
-    llm_call <node>        LLM     one per llm_calls row
+  tool   <tool name>       TOOL    when the run recorded one
+  llm_call <node>          LLM     one per llm_calls row
 ```
 
-**Why task spans are leaves.** A plan step cannot be tied to an execution node:
-decomposition entries carry only `id` / `node_type` / `description` /
-`depends_on`, `execution_traces` has no node column (the node is parsed out of
-`tr-<node>-<ts>-<pid>`), and `node_type` repeats — a real plan has two
-`researcher` and two `implementer` steps for one node name. Parenting an agent
-onto a step would invent an attribution the data does not support, so agents
-hang off the run and task spans stay leaves. An `llm_call` parents to its agent
-when the node names match, and to the run otherwise — never to a task.
+**Everything hangs off the run, and that is deliberate.** Three joins were
+looked for and none exists:
+
+- *step to agent*: decomposition entries carry only `id` / `node_type` /
+  `description` / `depends_on`; `execution_traces` has no node column (the node
+  is parsed out of `tr-<node>-<ts>-<pid>`) and `node_type` repeats — a real plan
+  has two `researcher` and two `implementer` steps for one node name.
+- *llm_call to agent*: matching the `feature_name` suffix against agent node
+  names resolves on **19 of 3201 calls (0.6%)** over the primary database,
+  because those names are lane names (`minimax_lens`, `codex_lens`, `glm_lens`,
+  `planner`) while the agent nodes are node types (`classify`, `plan`,
+  `researcher`, `implementer`). That rate is noise.
+- *dispatch/trace correlation*: `llm_calls.dispatch_id` is empty on all 3201
+  rows, and `traceparent` is populated on 2707 of them but has no counterpart
+  column in `execution_traces` to join against.
+
+A tree that guesses its own structure reads as evidence, which is worse than a
+flatter tree that is true. If a genuine join is added to the schema later, this
+section and the fallback test are what to change.
+
+**Status mapping.** Only genuine failures are ERROR:
+
+| status | OTLP code |
+|---|---|
+| `failed`, `rolled_back`, `failure` | ERROR (2) |
+| `published`, `superseded`, `reviewing`, `classified`, `executing`, `planned`, `not_needed`, `success`, `completed` | OK (1) |
+| anything unrecognised | OK (1), with the raw value kept in `mini-ork.status` so it stays visible |
+
+`superseded` and `not_needed` are terminal but not failures, which is why they
+are listed explicitly rather than falling through.
 
 The root is named `run`, not `session`: `task_runs` carries no session id
 (`mini_orch_sessions` is job/epic-scoped with no run link). The one real
@@ -35,7 +57,11 @@ session id is `llm_calls.session_id`, and it is emitted per call on the LLM
 span as `langfuse.session.id`.
 
 Attributes are limited to an explicit allowlist: model name, prompt/completion
-token counts, total cost, tool name, statuses, ids and durations.
+token counts, total cost, tool name, statuses, ids and durations. The guard is
+enforced twice — the key must be on `ALLOWED_ATTRIBUTE_KEYS`, and every string
+value is rejected if it carries a control character or a Unicode line separator
+(U+2028/U+2029), because a value like that means unstructured text has leaked
+into an attribute. Neither check trusts the other.
 **Prompts, completions, file contents, environment variables, API keys and
 filesystem paths are never exported.** `guard_attributes()` enforces this at
 build time and `tests/test_otel_export.py` fails if a new key appears without

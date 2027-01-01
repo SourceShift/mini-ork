@@ -16,10 +16,13 @@ from mini_ork.otel_export import (
     ALLOWED_ATTRIBUTE_KEYS,
     DEFAULT_PHOENIX_ENDPOINT,
     PrivacyError,
+    _attr,
+    _status_code,
     build_payload,
     export,
     export_after_run,
     guard_attributes,
+    known_statuses,
     phoenix_endpoint,
     to_protobuf,
 )
@@ -80,9 +83,13 @@ def db(tmp_path):
     con.executemany(
         "INSERT INTO llm_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         [
-            (1, RUN_ID, "mini-ork:researcher", "claude-opus-4-7", 1200, 340, 0.30,
+            # feature_name carries LANE names in real data (minimax_lens,
+            # codex_lens, glm_lens, planner), not node names. The fixture uses
+            # the real vocabulary so it cannot manufacture a join that
+            # production does not have.
+            (1, RUN_ID, "mini-ork:codex_lens", "claude-opus-4-7", 1200, 340, 0.30,
              24000, "success", "sess-aaa", "2023-11-14T22:13:54.000Z", SECRET_KEY),
-            (2, RUN_ID, "mini-ork:reviewer", "glm-4.7", 800, 120, 0.12,
+            (2, RUN_ID, "mini-ork:glm_lens", "glm-4.7", 800, 120, 0.12,
              8000, "failed", None, "2023-11-14T22:14:24.000Z", None),
         ],
     )
@@ -146,9 +153,10 @@ def test_span_tree_shape(db):
     assert agents["agent reviewer"]["status"]["code"] == 2  # failure -> ERROR
 
     llm = {s["name"]: s for s in spans if s["name"].startswith("llm_call ")}
-    assert llm["llm_call researcher"]["parentSpanId"] == agents["agent researcher"]["spanId"]
-    assert llm["llm_call reviewer"]["parentSpanId"] == agents["agent reviewer"]["spanId"]
-    assert _attrs(llm["llm_call researcher"])["openinference.span.kind"]["stringValue"] == "LLM"
+    # lane names never match node names, so both fall back to the run
+    assert llm["llm_call codex_lens"]["parentSpanId"] == root["spanId"]
+    assert llm["llm_call glm_lens"]["parentSpanId"] == root["spanId"]
+    assert _attrs(llm["llm_call codex_lens"])["openinference.span.kind"]["stringValue"] == "LLM"
 
 
 def test_tool_spans(db):
@@ -160,8 +168,7 @@ def test_tool_spans(db):
     assert attrs["tool.name"]["stringValue"] == "read_file"
     assert attrs["openinference.span.kind"]["stringValue"] == "TOOL"
     assert attrs["mini-ork.attempt"]["intValue"] == "1"
-    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
-    assert tt["parentSpanId"] == agents["agent researcher"]["spanId"]
+    assert tt["parentSpanId"] == spans[0]["spanId"]  # run root, not a guessed agent
     assert tools["tool run_tests"]["status"]["code"] == 2
 
 
@@ -193,10 +200,9 @@ def test_tool_calls_column_is_a_second_source(db):
     assert SECRET_PATH not in blob
     assert SECRET_PROMPT not in blob
 
-    # a tool_calls span parents to the agent that produced it
-    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
+    # a tool_calls span parents to the run
     read = next(s for s in spans if s["name"] == "tool Read")
-    assert read["parentSpanId"] == agents["agent reviewer"]["spanId"]
+    assert read["parentSpanId"] == spans[0]["spanId"]
 
 
 def test_double_encoded_empty_tool_calls_yields_none(db):
@@ -275,15 +281,27 @@ def test_agent_and_llm_parents_are_the_run_span(db):
     for s in spans:
         if s["name"].startswith("agent "):
             assert s["parentSpanId"] == root["spanId"]
-    # llm spans still nest under their agent when one exists
-    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
-    call = next(s for s in spans if s["name"] == "llm_call researcher")
-    assert call["parentSpanId"] == agents["agent researcher"]["spanId"]
+
+    # llm_calls.name carries lane names that do not intersect agent node names
+    # (measured 19/3201 in the primary db), so every llm span parents to the
+    # run. A fixture that matched would be manufacturing the join.
+    for s in spans:
+        if s["name"].startswith("llm_call "):
+            assert s["parentSpanId"] == root["spanId"], s["name"]
+
+
+def test_llm_spans_fall_back_to_root_when_no_agent_matches(db):
+    """Explicit fallback test: lane vocabulary never silently joins an agent."""
+    spans = _spans(build_payload(db, RUN_ID))
+    root = spans[0]
+    llm = [s for s in spans if s["name"].startswith("llm_call ")]
+    assert len(llm) == 2
+    assert all(s["parentSpanId"] == root["spanId"] for s in llm)
 
 
 def test_llm_call_attributes(db):
     spans = _spans(build_payload(db, RUN_ID))
-    call = next(s for s in spans if s["name"] == "llm_call researcher")
+    call = next(s for s in spans if s["name"] == "llm_call codex_lens")
     attrs = _attrs(call)
     assert attrs["llm.model_name"]["stringValue"] == "claude-opus-4-7"
     assert attrs["llm.token_count.prompt"]["intValue"] == "1200"
@@ -332,6 +350,34 @@ def test_guard_rejects_unknown_key():
         guard_attributes([{"key": "llm.prompt", "value": {"stringValue": "hi"}}])
 
 
+def test_control_characters_are_rejected_not_exported():
+    """No value may carry free text: a newline/NUL/line-separator in an
+    attribute means unstructured data leaked in, so it is refused."""
+    for bad in ("ok\nmore", "ok\rmore", "ok\x00more", "ok\u2028more"):
+        with pytest.raises(PrivacyError):
+            _attr("mini-ork.status", bad)
+
+
+def test_ordinary_values_still_pass():
+    assert _attr("llm.model_name", "claude-opus-5-6")["value"]["stringValue"] == "claude-opus-5-6"
+    assert _attr("tool.name", "read_file")["value"]["stringValue"] == "read_file"
+
+
+def test_status_vocabulary_maps_against_the_measured_set():
+    """The mapping must cover the statuses the database actually contains."""
+    measured = {
+        "published", "failed", "superseded", "reviewing",
+        "classified", "executing", "planned", "not_needed",
+    }
+    assert measured <= known_statuses()
+    for status in measured - {"failed"}:
+        assert _status_code(status) == 1  # OK
+    assert _status_code("failed") == 2
+    assert _status_code("rolled_back") == 2
+    # an unknown status is not silently reclassified as an error
+    assert _status_code("something_new") == 1
+
+
 # ── Phoenix backend selection ────────────────────────────────────────────────
 
 
@@ -359,6 +405,25 @@ def test_phoenix_bad_endpoint_fails_closed():
         phoenix_endpoint({"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "localhost:6006"})
     with pytest.raises(ValueError):
         phoenix_endpoint({"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "ftp://x/y"})
+
+
+@pytest.mark.parametrize("typo", ["enable", "1x", "TRUE1", "yess", "on!"])
+def test_typoed_flag_is_loud_not_silently_off(typo, db, monkeypatch, capsys):
+    """MO_PHOENIX=enable used to read as 'off' and quietly disable telemetry."""
+    monkeypatch.setenv("MO_PHOENIX", typo)
+    assert export(RUN_ID, db, dry_run=False) == 0
+    err = capsys.readouterr().err
+    assert "MO_PHOENIX" in err and "unrecognized" in err
+
+
+def test_typoed_flag_raises_from_the_resolver():
+    with pytest.raises(ValueError):
+        phoenix_endpoint({"MO_PHOENIX": "enable"})
+
+
+@pytest.mark.parametrize("off", ["0", "false", "no", "off", ""])
+def test_explicit_off_values_are_quiet(off):
+    assert phoenix_endpoint({"MO_PHOENIX": off}) is None
 
 
 def test_export_reports_bad_phoenix_endpoint(db, monkeypatch, capsys):
