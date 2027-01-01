@@ -89,6 +89,22 @@ def test_dryrun_makes_no_model_call_and_costs_nothing():
     assert rc in (0, 1)
 
 
+def test_zero_cost_skip_is_emitted_on_stdout(monkeypatch):
+    """The pre-push hook runs the gatekeeper with stderr=DEVNULL and reads only
+    stdout. A skip written to stderr is invisible to it, so the decision must
+    land on stdout like every other verdict."""
+    monkeypatch.setattr(rd, "load_secrets", lambda: None)
+    monkeypatch.setattr(rd, "git", lambda *a, **k: "" if a[:1] == ("rev-parse",) else "scripts/x.py")
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = rd.gatekeeper()
+    assert rc == 1
+    payload = json.loads(out.getvalue().strip().splitlines()[-1])
+    assert payload["verdict"] == "PANEL_SKIP"
+    assert payload["cost_estimate_usd"] == 0
+    assert err.getvalue() == ""
+
+
 def test_dryrun_skips_when_readme_is_untouched(monkeypatch):
     monkeypatch.setattr(rd, "git", lambda *a, **k: "" if a[:1] == ("rev-parse",) else "scripts/x.py")
     out, err = io.StringIO(), io.StringIO()

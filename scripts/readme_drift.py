@@ -190,6 +190,34 @@ def gatekeeper() -> int:
     except Exception:  # noqa: BLE001 — any unreadable store is "can't decide"
         return _gatekeeper_fail_open("secret store unreadable")
 
+    upstream = "origin/main" if git("rev-parse", "origin/main").strip() else "HEAD~1"
+    changed_all = git("diff", "--name-only", f"{upstream}...HEAD").splitlines()
+
+    # $0 decisions first. A diff that does not touch the README cannot change a
+    # claim inside it, so asking a paid router is waste; and a panel whose lenses
+    # have no subject on the page cannot measure anything.
+    if readme_rel() not in changed_all:
+        emit(
+            {
+                "verdict": "PANEL_SKIP",
+                "reason": "README.md not in this diff — no claim in it can drift",
+                "cost_estimate_usd": 0,
+            }
+        )
+        return 1
+    live = live_lenses()
+    if len(live) < 2:
+        emit(
+            {
+                "verdict": "PANEL_SKIP",
+                "reason": f"only {len(live)} live lens(es) after target check: {live}",
+                "cost_estimate_usd": 0,
+            }
+        )
+        return 1
+    # Only now does deciding need a provider. The $0 checks above are answered
+    # from the diff and the README itself, so an unset key must not turn a
+    # decidable skip into a fail-open error.
     if not os.environ.get("MINIMAX_API_KEY"):
         _write_stderr(
             {
@@ -200,31 +228,6 @@ def gatekeeper() -> int:
         )
         return 2
 
-    upstream = "origin/main" if git("rev-parse", "origin/main").strip() else "HEAD~1"
-    changed_all = git("diff", "--name-only", f"{upstream}...HEAD").splitlines()
-
-    # $0 decisions first. A diff that does not touch the README cannot change a
-    # claim inside it, so asking a paid router is waste; and a panel whose lenses
-    # have no subject on the page cannot measure anything.
-    if readme_rel() not in changed_all:
-        _write_stderr(
-            {
-                "verdict": "PANEL_SKIP",
-                "reason": "README.md not in this diff — no claim in it can drift",
-                "cost_estimate_usd": 0,
-            }
-        )
-        return 1
-    live = live_lenses()
-    if len(live) < 2:
-        _write_stderr(
-            {
-                "verdict": "PANEL_SKIP",
-                "reason": f"only {len(live)} live lens(es) after target check: {live}",
-                "cost_estimate_usd": 0,
-            }
-        )
-        return 1
     changed = changed_all[:50]
     readme_stat = git("diff", "--stat", f"{upstream}...HEAD", "--", str(readme_path())).strip().splitlines()
     roadmap_stat = git("diff", "--stat", f"{upstream}...HEAD", "--", "ROADMAP.md").strip().splitlines()
