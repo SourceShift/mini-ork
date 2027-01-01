@@ -34,7 +34,11 @@ RUN_ID = "run-1700000000-12345"
 # exporter could plausibly read by accident.
 SECRET_PROMPT = "PROMPT-MUST-NOT-LEAK tell me a secret"
 SECRET_PATH = "/Users/admin/private/customer-list.csv"
-SECRET_KEY = "sk-live-abcdef0123456789"
+# A fixture, not a credential: this value exists so the redaction test can plant
+# something key-shaped in a column the exporter reads and prove it does not reach
+# a span. gitleaks matches the `sk-live-` shape, so it is silenced here and only
+# here rather than by a repo-wide allowlist that would also hide a real key.
+SECRET_KEY = "sk-live-abcdef0123456789"  # gitleaks:allow
 SECRET_TOOL_OUTPUT = '{"stdout": "PROMPT-MUST-NOT-LEAK"}'
 
 
