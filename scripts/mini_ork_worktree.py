@@ -794,6 +794,90 @@ def _prereview(wt: str) -> str:
     return ""
 
 
+# Every commit pushed to main must be authored AND committed by ONE operator
+# identity. Author and committer are separate slots and a rebase rewrites only
+# the second, which is how four commits landed correctly authored and wrongly
+# committed.
+#
+# The identity is NOT hardcoded here: this repo is public and an operator's
+# personal address is exactly what the merge scrubber refuses to publish. It is
+# read from the environment first (the same GIT_* vars the merge needs anyway),
+# then from local git config, which is never committed.
+def expected_identity(wt: str | None = None) -> tuple[str, str] | None:
+    """The identity every pushed commit must carry, or None when undeclared."""
+    name = os.environ.get("MO_IDENTITY_NAME", "").strip()
+    email = os.environ.get("MO_IDENTITY_EMAIL", "").strip()
+    if not (name and email):
+        args = ["-C", wt] if wt else []
+        name = name or git(*args, "config", "--get", "mo.identity.name",
+                           check=False, capture=True).stdout.strip()
+        email = email or git(*args, "config", "--get", "mo.identity.email",
+                             check=False, capture=True).stdout.strip()
+    if not (name and email):
+        return None
+    return name, email
+
+
+def commits_with_wrong_identity(wt: str, rng: str = "origin/main..HEAD") -> list[str]:
+    """Commits in the push range whose author or committer is not the operator.
+
+    The range is exactly what ``git push origin HEAD:main`` sends, taken AFTER
+    the rebase so it describes the commits that would actually land.
+    """
+    ident = expected_identity(wt)
+    if ident is None:
+        return []
+    want = f"{ident[0]} <{ident[1]}>"
+    out = git("-C", wt, "log", "--format=%h%x1f%an <%ae>%x1f%cn <%ce>", rng,
+              capture=True, check=False).stdout.strip()
+    wrong = []
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) != 3:
+            continue
+        sha, author, committer = parts
+        if author != want or committer != want:
+            wrong.append(f"{sha}  author={author}  committer={committer}")
+    return wrong
+
+
+def identity_refusal(wrong: list[str], ident: tuple[str, str]) -> str:
+    """The operator-facing message. Returned separately so tests can pin it."""
+    name, email = ident
+    # die() prefixes "[mo-worktree] ", so this string must not repeat it.
+    return (
+        f"identity guard: REFUSING to push to main — "
+        f"{len(wrong)} commit(s) in origin/main..HEAD are not authored AND "
+        f"committed by {name} <{email}>:\n"
+        + "\n".join(f"    {line}" for line in wrong)
+        + "\n\n  Nothing was pushed. Author and committer are separate slots, and"
+          "\n  the rebase rewrites only the committer — so the identity has to"
+          "\n  cover the WHOLE merge command, not just your `git commit`:"
+        f"\n\n    export GIT_AUTHOR_NAME='{name}'"
+        f"\n    export GIT_AUTHOR_EMAIL='{email}'"
+        f"\n    export GIT_COMMITTER_NAME='{name}'"
+        f"\n    export GIT_COMMITTER_EMAIL='{email}'"
+        "\n    make worktree-merge SLUG=<slug>"
+        "\n\n  Do not edit git config. Do not rewrite history to repair this."
+    )
+
+
+def _identity_guard(wt: str) -> None:
+    """Refuse the push when any commit in range carries the wrong identity."""
+    if os.environ.get("MO_SKIP_IDENTITY_GUARD") == "1":
+        return
+    ident = expected_identity(wt)
+    if ident is None:
+        print("[mo-worktree] identity guard: no operator identity declared "
+              "(set MO_IDENTITY_NAME/MO_IDENTITY_EMAIL, or `git config "
+              "mo.identity.name` / `mo.identity.email` locally) — check skipped",
+              file=sys.stderr)
+        return
+    wrong = commits_with_wrong_identity(wt)
+    if wrong:
+        die(identity_refusal(wrong, ident))
+
+
 def _push_env(reviewed: str) -> dict:
     """The in-lock push's environment.
 
@@ -918,6 +1002,10 @@ def merge_worktree(args: list[str]) -> None:
             # must be approved again; a clean rebase leaves the patch-id alone.
             if high_risk:
                 _risk_guard(wt, slug)
+            # After the rebase and before anything leaves the machine: the
+            # rebase re-created these commits, so this is the one moment the
+            # push range is final. Refuses the whole push; never rewrites.
+            _identity_guard(wt)
             push = git("-C", wt, "push", "origin", "HEAD:main",
                        check=False, capture=True, env=push_env)
             if push.returncode == 0:
