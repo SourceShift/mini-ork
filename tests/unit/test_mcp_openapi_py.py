@@ -911,6 +911,75 @@ def test_mcp_test_json_iserror_still_exits_1(home, api_server, pybin):
     assert parsed and parsed[-1]["call"]["isError"] is True, result.stdout
 
 
+def test_child_stop_joins_its_pump_threads_before_closing_pipes():
+    """stop() must join every pump: closing a pipe under a blocked reader races
+    interpreter shutdown and aborts (``_enter_buffered_busy``, SIGABRT -6)."""
+    from mini_ork.dispatch.mcp_probe import _Child
+
+    joined: list[tuple[str, float | None]] = []
+
+    class _RecordingThread:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def is_alive(self) -> bool:
+            return True
+
+        def join(self, timeout: float | None = None) -> None:
+            joined.append((self.name, timeout))
+
+    class _DeadProc:
+        stdin = None
+        stdout = None
+        stderr = None
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    child = object.__new__(_Child)
+    child.proc = _DeadProc()
+    child._threads = [_RecordingThread("stdout"), _RecordingThread("stderr")]
+
+    child.stop()
+
+    assert [name for name, _ in joined] == ["stdout", "stderr"]
+    assert all(timeout == 5 for _, timeout in joined)
+
+
+def test_stop_leaves_no_live_pump_after_a_timed_out_chatty_probe():
+    """After a deadline miss on a chatty server, stop() must leave no daemon
+    pump alive holding a buffered-pipe lock."""
+    from mini_ork.dispatch.mcp_probe import McpProbeError, _Child
+
+    script = (
+        "import json, sys\n"
+        "sys.stdin.readline()\n"
+        "sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': "
+        "{'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, "
+        "'serverInfo': {'name': 'chatty', 'version': '1'}}}) + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "while True:\n"
+        "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', "
+        "'method': 'notifications/progress', 'params': {}}) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    child = _Child([sys.executable, "-c", script], dict(os.environ))
+    try:
+        with pytest.raises(McpProbeError) as excinfo:
+            child.request(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                2,
+                0.5,
+            )
+        assert "no response to request id 2" in str(excinfo.value)
+    finally:
+        child.stop()
+    assert [thread.is_alive() for thread in child._threads] == [False, False]
+
+
 def test_probe_request_deadline_bounds_chatty_server(home, pybin):
     """A server that streams notifications without ever answering must time out."""
     script = (

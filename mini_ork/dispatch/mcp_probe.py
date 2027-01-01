@@ -99,6 +99,10 @@ class _Child:
                     sink.append(line)
                 else:
                     sink.put(line)
+        except (OSError, ValueError):
+            # The pipe was closed underneath us during teardown. The finally
+            # block still signals EOF, so the reader sees a clean end.
+            pass
         finally:
             if not isinstance(sink, list):
                 sink.put(None)
@@ -173,6 +177,15 @@ class _Child:
         else:
             with suppress(subprocess.TimeoutExpired):
                 self.proc.wait(timeout=5)
+        # The pumps below are daemon threads blocked in read() on the same
+        # buffered streams this method closes. Closing under a blocked reader
+        # races interpreter shutdown: CPython then finalises a BufferedReader
+        # whose lock a daemon thread still holds and aborts
+        # ("_enter_buffered_busy ... at interpreter shutdown", SIGABRT -6,
+        # observed once in CI as the chatty-server flake). The child is dead,
+        # so the pipes are at EOF: join the pumps first, then close.
+        for thread in self._threads:
+            thread.join(timeout=5)
         for stream in (self.proc.stdout, self.proc.stderr):
             if stream is not None:
                 with suppress(OSError, ValueError):
