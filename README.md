@@ -352,6 +352,36 @@ overall safety posture is in [docs/SAFETY.md](docs/SAFETY.md).
 > - `mini-ork self-improve --auto-merge` merges each successful iteration into the branch you
 >   have checked out.
 
+### Trace a run locally (Arize Phoenix)
+
+Every run leaves a span tree in `state.db`. You can send it to a
+[self-hosted Arize Phoenix](docs/operator/arize-phoenix.md) and read it in a
+UI — no account, no API key, nothing leaves the machine.
+
+```bash
+# 1. Phoenix, locally (UI on http://localhost:6006)
+docker run -d --name mo-phoenix -p 6006:6006 \
+  -e PHOENIX_ENABLE_AUTH=False arizephoenix/phoenix:latest
+
+# 2. Off by default. Turn the backend on only when you want it.
+export MO_PHOENIX=1
+export MO_PHOENIX_ENDPOINT=http://localhost:6006      # default
+
+# 3. Export a run you already have — no new run, no spend
+python3 -m mini_ork.otel_export <run_id> --db .mini-ork/state.db --backend phoenix
+```
+
+The tree is `session -> task -> agent -> tool / llm_call`, with
+OpenInference span kinds and attributes limited to ids, model name, token
+counts, cost, tool names and statuses. Prompts, completions, file contents,
+environment variables and paths are never exported — an explicit allowlist
+enforced by `guard_attributes()` and a test.
+
+With `MO_PHOENIX` unset the hook returns before touching the database, so
+tracing costs nothing when you are not using it. Full guide, the protobuf
+detail and a troubleshooting table:
+[docs/operator/arize-phoenix.md](docs/operator/arize-phoenix.md).
+
 ## Everyday commands
 
 | Command | Does |

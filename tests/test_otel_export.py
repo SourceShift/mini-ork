@@ -1,4 +1,5 @@
-"""Tests for mini_ork.otel_export — span tree shape, ID validity, env gating."""
+"""Tests for mini_ork.otel_export — span tree, OpenInference attrs, privacy,
+Phoenix backend selection, and the OTLP/protobuf encoder."""
 
 import json
 import re
@@ -12,11 +13,25 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mini_ork.otel_export import (
+    ALLOWED_ATTRIBUTE_KEYS,
+    DEFAULT_PHOENIX_ENDPOINT,
+    PrivacyError,
     build_payload,
     export,
+    export_after_run,
+    guard_attributes,
+    phoenix_endpoint,
+    to_protobuf,
 )
 
 RUN_ID = "run-1700000000-12345"
+
+# Values that must never reach a span attribute, planted in columns this
+# exporter could plausibly read by accident.
+SECRET_PROMPT = "PROMPT-MUST-NOT-LEAK tell me a secret"
+SECRET_PATH = "/Users/admin/private/customer-list.csv"
+SECRET_KEY = "sk-live-abcdef0123456789"
+SECRET_TOOL_OUTPUT = '{"stdout": "PROMPT-MUST-NOT-LEAK"}'
 
 
 @pytest.fixture()
@@ -27,35 +42,57 @@ def db(tmp_path):
         """
         CREATE TABLE task_runs (
           id TEXT PRIMARY KEY, task_class TEXT, recipe TEXT, status TEXT,
-          cost_usd REAL, created_at INTEGER, updated_at INTEGER, ended_at INTEGER
+          cost_usd REAL, created_at INTEGER, updated_at INTEGER, ended_at INTEGER,
+          plan_path TEXT, kickoff_copy TEXT
         );
         CREATE TABLE execution_traces (
           trace_id TEXT PRIMARY KEY, run_id TEXT, task_class TEXT,
-          cost_usd REAL, duration_ms INTEGER, status TEXT, created_at TEXT
+          cost_usd REAL, duration_ms INTEGER, status TEXT, created_at TEXT,
+          files_read TEXT, files_written TEXT
         );
         CREATE TABLE llm_calls (
           id INTEGER PRIMARY KEY, run_id TEXT, feature_name TEXT, model_id TEXT,
           input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL,
-          duration_ms INTEGER, status TEXT, session_id TEXT, ts TEXT
+          duration_ms INTEGER, status TEXT, session_id TEXT, ts TEXT,
+          metadata_json TEXT
+        );
+        CREATE TABLE tool_receipts (
+          receipt_id TEXT PRIMARY KEY, run_id TEXT, node_id TEXT, attempt INTEGER,
+          tool_name TEXT, input_hash TEXT, idempotent INTEGER, output_json TEXT,
+          status TEXT, created_at TEXT
         );
         """
     )
     con.execute(
-        "INSERT INTO task_runs VALUES (?,?,?,?,?,?,?,?)",
-        (RUN_ID, "obs_smoke", "obs-smoke", "published", 0.42, 1700000000, 1700000100, 1700000100),
+        "INSERT INTO task_runs VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (RUN_ID, "obs_smoke", "obs-smoke", "published", 0.42,
+         1700000000, 1700000100, 1700000100, None, SECRET_PROMPT),
     )
     con.executemany(
-        "INSERT INTO execution_traces VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO execution_traces VALUES (?,?,?,?,?,?,?,?,?)",
         [
-            ("tr-researcher-1700000010-1", RUN_ID, "obs_smoke", 0.30, 25000, "success", "2023-11-14T22:13:55.000Z"),
-            ("tr-reviewer-1700000040-1", RUN_ID, "obs_smoke", 0.12, 9000, "failure", "2023-11-14T22:14:25.000Z"),
+            ("tr-researcher-1700000010-1", RUN_ID, "obs_smoke", 0.30, 25000,
+             "success", "2023-11-14T22:13:55.000Z", SECRET_PATH, SECRET_PATH),
+            ("tr-reviewer-1700000040-1", RUN_ID, "obs_smoke", 0.12, 9000,
+             "failure", "2023-11-14T22:14:25.000Z", "", ""),
         ],
     )
     con.executemany(
-        "INSERT INTO llm_calls VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO llm_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         [
-            (1, RUN_ID, "mini-ork:researcher", "claude-opus-4-7", 1200, 340, 0.30, 24000, "success", "sess-aaa", "2023-11-14T22:13:54.000Z"),
-            (2, RUN_ID, "mini-ork:reviewer", "glm-4.7", 800, 120, 0.12, 8000, "failed", None, "2023-11-14T22:14:24.000Z"),
+            (1, RUN_ID, "mini-ork:researcher", "claude-opus-4-7", 1200, 340, 0.30,
+             24000, "success", "sess-aaa", "2023-11-14T22:13:54.000Z", SECRET_KEY),
+            (2, RUN_ID, "mini-ork:reviewer", "glm-4.7", 800, 120, 0.12,
+             8000, "failed", None, "2023-11-14T22:14:24.000Z", None),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO tool_receipts VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("rcpt-1", RUN_ID, "researcher", 1, "read_file", "abc123", 1,
+             SECRET_TOOL_OUTPUT, "success", "2023-11-14T22:13:55.000Z"),
+            ("rcpt-2", RUN_ID, "researcher", 2, "run_tests", "def456", 0,
+             "", "failed", "2023-11-14T22:13:56.000Z"),
         ],
     )
     con.commit()
@@ -63,39 +100,93 @@ def db(tmp_path):
     return str(path)
 
 
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for name in ("MO_PHOENIX", "MO_PHOENIX_ENDPOINT", "MO_OTEL_EXPORT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+
+
 def _spans(payload):
     return payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
 
 
+def _attrs(span):
+    return {a["key"]: a["value"] for a in span["attributes"]}
+
+
+# ── span tree ────────────────────────────────────────────────────────────────
+
+
 def test_span_tree_shape(db):
     spans = _spans(build_payload(db, RUN_ID))
-    assert len(spans) == 5  # root + 2 agents + 2 llm_calls
+    # session + 1 task + 2 agents + 2 tools + 2 llm_calls
+    assert len(spans) == 8
 
     root = spans[0]
-    assert root["name"] == f"task_run {RUN_ID}"
+    assert root["name"] == f"session {RUN_ID}"
     assert "parentSpanId" not in root
     assert re.fullmatch(r"[0-9a-f]{32}", root["traceId"])
     assert re.fullmatch(r"[0-9a-f]{16}", root["spanId"])
+    assert _attrs(root)["openinference.span.kind"]["stringValue"] == "CHAIN"
+
+    tasks = [s for s in spans if s["name"].startswith("task ")]
+    assert len(tasks) == 1
+    assert tasks[0]["parentSpanId"] == root["spanId"]
 
     agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
     assert set(agents) == {"agent researcher", "agent reviewer"}
     for a in agents.values():
-        assert a["parentSpanId"] == root["spanId"]
+        assert a["parentSpanId"] == tasks[0]["spanId"]
         assert a["traceId"] == root["traceId"]
+        assert _attrs(a)["openinference.span.kind"]["stringValue"] == "AGENT"
     assert agents["agent reviewer"]["status"]["code"] == 2  # failure -> ERROR
 
     llm = {s["name"]: s for s in spans if s["name"].startswith("llm_call ")}
     assert llm["llm_call researcher"]["parentSpanId"] == agents["agent researcher"]["spanId"]
     assert llm["llm_call reviewer"]["parentSpanId"] == agents["agent reviewer"]["spanId"]
+    assert _attrs(llm["llm_call researcher"])["openinference.span.kind"]["stringValue"] == "LLM"
+
+
+def test_tool_spans(db):
+    spans = _spans(build_payload(db, RUN_ID))
+    tools = {s["name"]: s for s in spans if s["name"].startswith("tool ")}
+    assert set(tools) == {"tool read_file", "tool run_tests"}
+    tt = tools["tool read_file"]
+    attrs = _attrs(tt)
+    assert attrs["tool.name"]["stringValue"] == "read_file"
+    assert attrs["openinference.span.kind"]["stringValue"] == "TOOL"
+    assert attrs["mini-ork.attempt"]["intValue"] == "1"
+    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
+    assert tt["parentSpanId"] == agents["agent researcher"]["spanId"]
+    assert tools["tool run_tests"]["status"]["code"] == 2
+
+
+def test_task_spans_come_from_plan(db, tmp_path):
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"decomposition": [{"id": "step-a"}, {"id": "step-b"}]}))
+    con = sqlite3.connect(db)
+    con.execute("UPDATE task_runs SET plan_path = ? WHERE id = ?", (str(plan), RUN_ID))
+    con.commit()
+    con.close()
+
+    spans = _spans(build_payload(db, RUN_ID))
+    tasks = sorted(s["name"] for s in spans if s["name"].startswith("task "))
+    assert tasks == ["task step-a", "task step-b"]
+    session = spans[0]
+    for t in (s for s in spans if s["name"].startswith("task ")):
+        assert t["parentSpanId"] == session["spanId"]
 
 
 def test_llm_call_attributes(db):
     spans = _spans(build_payload(db, RUN_ID))
     call = next(s for s in spans if s["name"] == "llm_call researcher")
-    attrs = {a["key"]: a["value"] for a in call["attributes"]}
+    attrs = _attrs(call)
     assert attrs["llm.model_name"]["stringValue"] == "claude-opus-4-7"
     assert attrs["llm.token_count.prompt"]["intValue"] == "1200"
     assert attrs["llm.token_count.completion"]["intValue"] == "340"
+    assert attrs["llm.token_count.total"]["intValue"] == "1540"
     assert attrs["llm.usage.total_cost_usd"]["doubleValue"] == 0.30
     assert attrs["langfuse.session.id"]["stringValue"] == "sess-aaa"
     # timestamps: end - duration == start
@@ -113,9 +204,84 @@ def test_unknown_run_exits(db):
         build_payload(db, "run-does-not-exist")
 
 
-def test_live_mode_is_noop_without_creds(db, monkeypatch, capsys):
-    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
-    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+# ── privacy ──────────────────────────────────────────────────────────────────
+
+
+def test_no_secrets_or_paths_in_any_span(db):
+    """The fixture DB plants a prompt, a $HOME path, an API key and tool output
+    in columns the exporter reads. None may appear anywhere in the payload."""
+    blob = json.dumps(build_payload(db, RUN_ID))
+    for secret in (SECRET_PROMPT, SECRET_PATH, SECRET_KEY, "PROMPT-MUST-NOT-LEAK"):
+        assert secret not in blob, f"leaked into span payload: {secret!r}"
+    assert "/Users/" not in blob
+    assert "sk-live" not in blob
+
+
+def test_every_emitted_key_is_allowlisted(db):
+    for span in _spans(build_payload(db, RUN_ID)):
+        for attr in span["attributes"]:
+            assert attr["key"] in ALLOWED_ATTRIBUTE_KEYS, attr["key"]
+
+
+def test_guard_rejects_unknown_key():
+    with pytest.raises(PrivacyError):
+        guard_attributes([{"key": "llm.prompt", "value": {"stringValue": "hi"}}])
+
+
+# ── Phoenix backend selection ────────────────────────────────────────────────
+
+
+def test_phoenix_off_by_default():
+    assert phoenix_endpoint({}) is None
+
+
+def test_phoenix_default_endpoint(monkeypatch):
+    env = {"MO_PHOENIX": "1"}
+    assert phoenix_endpoint(env) == DEFAULT_PHOENIX_ENDPOINT + "/v1/traces"
+
+
+def test_phoenix_custom_endpoint_normalised(monkeypatch):
+    assert phoenix_endpoint(
+        {"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "http://phoenix.internal:6006"}
+    ) == "http://phoenix.internal:6006/v1/traces"
+    # an endpoint that already names the traces path is not doubled
+    assert phoenix_endpoint(
+        {"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "http://localhost:6006/v1/traces"}
+    ) == "http://localhost:6006/v1/traces"
+
+
+def test_phoenix_bad_endpoint_fails_closed():
+    with pytest.raises(ValueError):
+        phoenix_endpoint({"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "localhost:6006"})
+    with pytest.raises(ValueError):
+        phoenix_endpoint({"MO_PHOENIX": "1", "MO_PHOENIX_ENDPOINT": "ftp://x/y"})
+
+
+def test_export_reports_bad_phoenix_endpoint(db, monkeypatch, capsys):
+    monkeypatch.setenv("MO_PHOENIX", "1")
+    monkeypatch.setenv("MO_PHOENIX_ENDPOINT", "not-a-url")
+    assert export(RUN_ID, db, dry_run=False) == 2
+    assert "MO_PHOENIX_ENDPOINT" in capsys.readouterr().err
+
+
+# ── zero overhead + existing behaviour ───────────────────────────────────────
+
+
+def test_export_after_run_is_noop_and_touches_no_db(monkeypatch, tmp_path):
+    """With neither backend configured the hook must return immediately, before
+    any database access — a nonexistent path proves it never opened one."""
+    monkeypatch.setenv("MO_OTEL_EXPORT", "0")
+    missing = str(tmp_path / "does-not-exist.db")
+    assert export_after_run(RUN_ID, missing) is False
+
+
+def test_export_after_run_off_without_flags(monkeypatch, tmp_path):
+    missing = str(tmp_path / "does-not-exist.db")
+    # no MO_PHOENIX and no Langfuse creds -> off, and still no DB read
+    assert export_after_run(RUN_ID, missing) is False
+
+
+def test_live_mode_is_noop_without_creds(db, capsys):
     assert export(RUN_ID, db, dry_run=False) == 0
     assert "no-op" in capsys.readouterr().err
 
@@ -129,4 +295,43 @@ def test_cli_dry_run_emits_valid_otlp_json(db):
     assert out.returncode == 0
     payload = json.loads(out.stdout)
     assert payload["resourceSpans"][0]["resource"]["attributes"][0]["key"] == "service.name"
-    assert len(_spans(payload)) == 5
+    assert len(_spans(payload)) == 8
+
+
+# ── OTLP/protobuf encoder ────────────────────────────────────────────────────
+
+
+def test_protobuf_encodes_the_same_spans(db):
+    payload = build_payload(db, RUN_ID)
+    raw = to_protobuf(payload)
+    assert isinstance(raw, bytes) and len(raw) > 0
+    # ExportTraceServiceRequest.resource_spans is field 1, wire type 2
+    assert raw[0] == 0x0A
+    # every span name appears verbatim in the length-delimited payload
+    for span in _spans(payload):
+        assert span["name"].encode() in raw
+    # ids are real bytes, not hex text
+    assert b"11111111" not in raw[:64]
+
+
+def test_protobuf_negative_int_and_doubles_do_not_raise(db):
+    payload = {
+        "resourceSpans": [{
+            "resource": {"attributes": []},
+            "scopeSpans": [{"scope": {"name": "t"}, "spans": [{
+                "traceId": "0" * 32, "spanId": "1" * 16, "name": "s", "kind": 1,
+                "startTimeUnixNano": "0", "endTimeUnixNano": "1",
+                "attributes": [
+                    {"key": "llm.token_count.prompt",
+                     "value": {"intValue": "-5"}},
+                    {"key": "llm.usage.total_cost_usd",
+                     "value": {"doubleValue": 0.5}},
+                    {"key": "mini-ork.status",
+                     "value": {"stringValue": "ok"}},
+                ],
+                "status": {"code": 1},
+            }]}],
+        }]
+    }
+    raw = to_protobuf(payload)
+    assert raw[0] == 0x0A

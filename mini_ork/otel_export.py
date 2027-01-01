@@ -1,24 +1,52 @@
-"""Minimal Langfuse OTLP exporter (docs/architecture/otel-langfuse.md).
+"""OTLP trace exporter — Langfuse (cloud) or Arize Phoenix (local).
 
-Builds an OTel span tree for one task_run from state.db and POSTs it as
-OTLP/JSON to a Langfuse OTLP endpoint. Stdlib only — no opentelemetry-sdk.
+Builds an OTel span tree for one task_run from state.db and POSTs it as OTLP
+to either a Langfuse OTLP endpoint (OTLP/JSON, HTTP basic auth) or a
+self-hosted Arize Phoenix (OTLP/protobuf, no auth). Stdlib only — no
+opentelemetry-sdk, no protobuf runtime.
 
-Span tree:  task_run (root) -> agent (one per execution_trace) -> llm_call.
+Span tree (OpenInference-shaped):
+
+    session   (the run)              openinference.span.kind = CHAIN
+      task    (plan step, or one)    openinference.span.kind = CHAIN
+        agent (one execution_trace)  openinference.span.kind = AGENT
+          tool (one tool_receipt)    openinference.span.kind = TOOL
+          llm_call (one llm_calls)   openinference.span.kind = LLM
 
 Env gating (telemetry never leaves the host without opt-in):
-  LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY   required for live export
-  LANGFUSE_OTLP_ENDPOINT                      default: Langfuse Cloud
-  MO_OTEL_EXPORT=0                            opt out of the post-run export
+
+  Langfuse (cloud, opt-in by keys):
+    LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY   required for live export
+    LANGFUSE_OTLP_ENDPOINT                      default: Langfuse Cloud
+
+  Phoenix (local, opt-in by flag):
+    MO_PHOENIX=1                                enables the Phoenix backend
+    MO_PHOENIX_ENDPOINT                         default: http://localhost:6006
+
+  MO_OTEL_EXPORT=0                              opt out of the post-run export
+
+Phoenix is OFF unless MO_PHOENIX is truthy, and then a bad or missing endpoint
+is a loud failure (stderr + non-zero exit from the CLI), never a silent drop.
+With both backends unconfigured the post-run hook returns immediately: no
+socket, no span building, no database read.
 
 Keys resolve through the vault chain (environment / owner-only
 secrets.local.sh for the simple tier; a sops / command / openbao backend for
-the secure tier). See docs/architecture/otel-langfuse.md.
+the secure tier). See docs/architecture/otel-langfuse.md and
+docs/operator/arize-phoenix.md.
+
+Privacy: span attributes come from an explicit allowlist
+(ALLOWED_ATTRIBUTE_KEYS). Prompts, completions, file contents, env vars, API
+keys and filesystem paths are never exported. guard_attributes() enforces it
+and tests/test_otel_export.py fails the build if a new key appears without
+being added to that list on purpose.
 
 CLI:
   python3 -m mini_ork.otel_export <task_run_id> [--db PATH] [--dry-run]
+                                  [--backend auto|langfuse|phoenix]
+                                  [--endpoint URL]
 
 --dry-run prints the OTLP payload to stdout and never opens a socket.
-Without credentials, live mode is a silent no-op (exit 0).
 """
 
 from __future__ import annotations
@@ -29,7 +57,9 @@ import hashlib
 import json
 import os
 import sqlite3
+import struct
 import sys
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -37,9 +67,115 @@ from mini_ork.dispatch.vault import vault_environment
 from mini_ork.sqlite_read import connect_readonly
 
 DEFAULT_ENDPOINT = "https://cloud.langfuse.com/api/public/otel/v1/traces"
+DEFAULT_PHOENIX_ENDPOINT = "http://localhost:6006"
+PHOENIX_TRACES_PATH = "/v1/traces"
+
+BACKEND_LANGFUSE = "langfuse"
+BACKEND_PHOENIX = "phoenix"
 
 OK, ERROR = 1, 2  # OTLP status codes
 
+# OpenInference span kinds. Phoenix reads these to decide how to render a span.
+KIND_CHAIN = "CHAIN"
+KIND_AGENT = "AGENT"
+KIND_TOOL = "TOOL"
+KIND_LLM = "LLM"
+
+# The only attribute keys this exporter may emit. Adding one is a deliberate
+# privacy decision, not an accident: see the module docstring. Values are
+# IDs, slugs, counts, durations and statuses — never text from a prompt, a
+# completion, a file, the environment or a filesystem path.
+ALLOWED_ATTRIBUTE_KEYS = frozenset(
+    {
+        # resource
+        "service.name",
+        # openinference
+        "openinference.span.kind",
+        # mini-ork identity
+        "mini-ork.task_run_id",
+        "mini-ork.task_class",
+        "mini-ork.recipe",
+        "mini-ork.plan_task_id",
+        "mini-ork.node_id",
+        "mini-ork.trace_id",
+        "mini-ork.status",
+        "mini-ork.attempt",
+        # llm
+        "llm.model_name",
+        "llm.token_count.prompt",
+        "llm.token_count.completion",
+        "llm.token_count.total",
+        "llm.usage.total_cost_usd",
+        # tool
+        "tool.name",
+        # session correlation (existing Langfuse dashboards key on this)
+        "langfuse.session.id",
+    }
+)
+
+
+class PrivacyError(RuntimeError):
+    """A span attribute was not on the allowlist."""
+
+
+def guard_attributes(attrs) -> None:
+    """Raise PrivacyError if any attribute key is outside the allowlist."""
+    bad = [a["key"] for a in attrs if a["key"] not in ALLOWED_ATTRIBUTE_KEYS]
+    if bad:
+        raise PrivacyError(
+            "otel_export: attribute key(s) not on the privacy allowlist: "
+            + ", ".join(sorted(set(bad)))
+        )
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_get(environment, key: str) -> str | None:
+    """Read one setting from an explicit environment, else the process env.
+
+    ``environment`` is either a mapping (tests) or the vault handle that
+    ``vault_environment()`` returns, which exposes ``resolve()`` and not
+    ``get()``. Falling back to ``os.environ`` keeps the historical contract:
+    ``MO_OTEL_EXPORT=0`` in the real environment always opts out.
+    """
+    value = None
+    if environment is not None:
+        resolver = getattr(environment, "resolve", None)
+        if callable(resolver):
+            try:
+                value = resolver(key)
+            except Exception:  # noqa: BLE001 — an unavailable vault reads as unset
+                value = None
+        else:
+            getter = getattr(environment, "get", None)
+            if callable(getter):
+                value = getter(key)
+    if value is None:
+        value = os.environ.get(key)
+    return None if value is None else str(value)
+
+
+def phoenix_endpoint(environment=None) -> str | None:
+    """Resolve the Phoenix traces URL, or raise ValueError when misconfigured.
+
+    Returns None when the Phoenix backend is not enabled at all. An enabled
+    backend with an unusable endpoint raises: telemetry must fail closed and
+    say why rather than export into the void.
+    """
+    if not _truthy(_env_get(environment, "MO_PHOENIX")):
+        return None
+    raw = (_env_get(environment, "MO_PHOENIX_ENDPOINT") or DEFAULT_PHOENIX_ENDPOINT).strip()
+    parts = urllib.parse.urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(
+            f"MO_PHOENIX_ENDPOINT is not a usable http(s) URL: {raw!r} — "
+            "expected e.g. http://localhost:6006"
+        )
+    if parts.path.rstrip("/").endswith("/v1/traces"):
+        return raw.rstrip("/")
+    return raw.rstrip("/") + PHOENIX_TRACES_PATH
 
 
 def _hex_id(seed: str, nbytes: int) -> str:
@@ -71,6 +207,7 @@ def _attr(key: str, value):
 
 
 def _span(trace_id, span_id, name, start_ns, end_ns, attrs, status_code, parent=None):
+    guard_attributes(attrs)
     s = {
         "traceId": trace_id,
         "spanId": span_id,
@@ -86,7 +223,42 @@ def _span(trace_id, span_id, name, start_ns, end_ns, attrs, status_code, parent=
     return s
 
 
-def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, root_id):
+def _get(row, key, default=None):
+    """sqlite3.Row column access that tolerates older schemas."""
+    try:
+        value = row[key]
+    except (IndexError, KeyError):
+        return default
+    return default if value is None else value
+
+
+def _table_exists(con, name: str) -> bool:
+    row = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+    return row is not None
+
+
+def _plan_task_ids(plan_path: str | None) -> list[str]:
+    """Decomposition step ids from a run's plan.json, or [] when unavailable."""
+    if not plan_path:
+        return []
+    try:
+        with open(plan_path, "r", encoding="utf-8") as fh:
+            plan = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    steps = plan.get("decomposition") or plan.get("steps") or []
+    ids: list[str] = []
+    for step in steps:
+        if isinstance(step, dict):
+            sid = step.get("id") or step.get("step_id")
+            if isinstance(sid, str) and sid:
+                ids.append(sid)
+    return ids
+
+
+def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
     """llm_call spans for a run, parented onto agent spans by node name."""
     spans = []
     try:
@@ -99,26 +271,69 @@ def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, root_id):
     except sqlite3.Error:
         return spans
     for c in calls:
-        node = (c["feature_name"] or "").split(":")[-1]
-        parent = agent_by_node.get(node, root_id)
-        c_end = _iso_to_ns(c["ts"])
-        c_start = c_end - int(c["duration_ms"] or 0) * 1_000_000
+        node = (_get(c, "feature_name", "") or "").split(":")[-1]
+        parent = agent_by_node.get(node, fallback_parent)
+        c_end = _iso_to_ns(_get(c, "ts"))
+        c_start = c_end - int(_get(c, "duration_ms", 0) or 0) * 1_000_000
+        prompt_tokens = int(_get(c, "input_tokens", 0) or 0)
+        completion_tokens = int(_get(c, "output_tokens", 0) or 0)
         attrs = [
-            _attr("llm.model_name", c["model_id"]),
-            _attr("llm.token_count.prompt", int(c["input_tokens"] or 0)),
-            _attr("llm.token_count.completion", int(c["output_tokens"] or 0)),
-            _attr("llm.usage.total_cost_usd", float(c["cost_usd"] or 0)),
+            _attr("openinference.span.kind", KIND_LLM),
+            _attr("llm.model_name", _get(c, "model_id", "")),
+            _attr("llm.token_count.prompt", prompt_tokens),
+            _attr("llm.token_count.completion", completion_tokens),
+            _attr("llm.token_count.total", prompt_tokens + completion_tokens),
+            _attr("llm.usage.total_cost_usd", float(_get(c, "cost_usd", 0) or 0)),
             _attr("mini-ork.task_run_id", task_run_id),
             _attr("mini-ork.node_id", node),
         ]
-        if c["session_id"]:
-            attrs.append(_attr("langfuse.session.id", c["session_id"]))
+        session_id = _get(c, "session_id")
+        if session_id:
+            attrs.append(_attr("langfuse.session.id", session_id))
         spans.append(
             _span(
                 trace_id, _hex_id(f"{task_run_id}/llm/{c['id']}", 8),
                 f"llm_call {node}", c_start, c_end, attrs,
-                ERROR if c["status"] == "failed" else OK,
+                ERROR if _get(c, "status") == "failed" else OK,
                 parent=parent,
+            )
+        )
+    return spans
+
+
+def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
+    """tool spans from tool_receipts. Absent table (old DBs) yields none."""
+    spans = []
+    try:
+        con = connect_readonly(db_path)
+        con.row_factory = sqlite3.Row
+        if not _table_exists(con, "tool_receipts"):
+            con.close()
+            return spans
+        rows = con.execute(
+            "SELECT * FROM tool_receipts WHERE run_id = ? ORDER BY created_at",
+            (task_run_id,),
+        ).fetchall()
+        con.close()
+    except sqlite3.Error:
+        return spans
+    for r in rows:
+        node = _get(r, "node_id", "") or ""
+        t_end = _iso_to_ns(_get(r, "created_at"))
+        attrs = [
+            _attr("openinference.span.kind", KIND_TOOL),
+            _attr("tool.name", _get(r, "tool_name", "")),
+            _attr("mini-ork.task_run_id", task_run_id),
+            _attr("mini-ork.node_id", node),
+            _attr("mini-ork.attempt", int(_get(r, "attempt", 0) or 0)),
+            _attr("mini-ork.status", _get(r, "status", "") or ""),
+        ]
+        spans.append(
+            _span(
+                trace_id, _hex_id(f"{task_run_id}/tool/{r['receipt_id']}", 8),
+                f"tool {_get(r, 'tool_name', '')}", t_end, t_end, attrs,
+                ERROR if _get(r, "status") == "failed" else OK,
+                parent=agent_by_node.get(node, fallback_parent),
             )
         )
     return spans
@@ -143,50 +358,82 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
         con.close()
 
     trace_id = _hex_id(task_run_id, 16)  # proper 32-hex for external tracers
-    root_id = _hex_id(f"{task_run_id}/root", 8)
+    session_id = _hex_id(f"{task_run_id}/root", 8)
 
-    start_ns = int((run["created_at"] or 0) * 1e9)
-    end_ns = int((run["ended_at"] or run["updated_at"] or 0) * 1e9)
-    root_attrs = [
+    start_ns = int((_get(run, "created_at", 0) or 0) * 1e9)
+    end_ns = int((_get(run, "ended_at") or _get(run, "updated_at") or 0) * 1e9)
+    status = _get(run, "status")
+    session_attrs = [
+        _attr("openinference.span.kind", KIND_CHAIN),
         _attr("mini-ork.task_run_id", task_run_id),
-        _attr("mini-ork.task_class", run["task_class"]),
-        _attr("mini-ork.recipe", run["recipe"] or ""),
-        _attr("llm.usage.total_cost_usd", float(run["cost_usd"] or 0)),
+        _attr("mini-ork.task_class", _get(run, "task_class", "")),
+        _attr("mini-ork.recipe", _get(run, "recipe", "") or ""),
+        _attr("mini-ork.status", status or ""),
+        _attr("llm.usage.total_cost_usd", float(_get(run, "cost_usd", 0) or 0)),
     ]
     spans = [
         _span(
-            trace_id, root_id, f"task_run {task_run_id}", start_ns, end_ns,
-            root_attrs,
-            ERROR if run["status"] in ("failed", "rolled_back") else OK,
+            trace_id, session_id, f"session {task_run_id}", start_ns, end_ns,
+            session_attrs,
+            ERROR if status in ("failed", "rolled_back") else OK,
         )
     ]
 
-    # agent spans, keyed by node name (tr-<node>-<ts>-<pid>) so llm_calls
-    # can parent onto them via feature_name suffix
+    # task level: one span per plan decomposition step when the plan is
+    # readable, else a single task span so the required hierarchy always holds.
+    plan_tasks = _plan_task_ids(_get(run, "plan_path"))
+    if not plan_tasks:
+        plan_tasks = [_get(run, "task_class", "task") or "task"]
+    task_span_ids: dict[str, str] = {}
+    for name in plan_tasks:
+        sid = _hex_id(f"{task_run_id}/task/{name}", 8)
+        task_span_ids[name] = sid
+        spans.append(
+            _span(
+                trace_id, sid, f"task {name}", start_ns, end_ns,
+                [
+                    _attr("openinference.span.kind", KIND_CHAIN),
+                    _attr("mini-ork.plan_task_id", name),
+                    _attr("mini-ork.task_run_id", task_run_id),
+                    _attr("mini-ork.status", status or ""),
+                ],
+                ERROR if status in ("failed", "rolled_back") else OK,
+                parent=session_id,
+            )
+        )
+    default_task = task_span_ids[plan_tasks[0]]
+
+    # agent spans, keyed by node name (tr-<node>-<ts>-<pid>) so tool receipts
+    # and llm_calls can parent onto them via the node suffix.
     agent_by_node: dict[str, str] = {}
     for t in traces:
-        tid = t["trace_id"]
+        tid = _get(t, "trace_id") or ""
         span_id = _hex_id(f"{task_run_id}/{tid}", 8)
         node = tid.split("-")[1] if tid.count("-") >= 3 else tid
         agent_by_node.setdefault(node, span_id)
-        t_end = _iso_to_ns(t["created_at"])
-        t_start = t_end - int(t["duration_ms"] or 0) * 1_000_000
+        t_end = _iso_to_ns(_get(t, "created_at"))
+        t_start = t_end - int(_get(t, "duration_ms", 0) or 0) * 1_000_000
         spans.append(
             _span(
                 trace_id, span_id, f"agent {node}", t_start, t_end,
                 [
+                    _attr("openinference.span.kind", KIND_AGENT),
                     _attr("mini-ork.node_id", node),
                     _attr("mini-ork.trace_id", tid),
-                    _attr("mini-ork.task_class", t["task_class"]),
-                    _attr("llm.usage.total_cost_usd", float(t["cost_usd"] or 0)),
+                    _attr("mini-ork.task_class", _get(t, "task_class", "")),
+                    _attr("mini-ork.status", _get(t, "status", "") or ""),
+                    _attr("llm.usage.total_cost_usd", float(_get(t, "cost_usd", 0) or 0)),
                 ],
-                ERROR if t["status"] in ("failure",) else OK,
-                parent=root_id,
+                ERROR if _get(t, "status") in ("failure",) else OK,
+                parent=default_task,
             )
         )
 
     spans.extend(
-        _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, root_id)
+        _tool_spans(db_path, task_run_id, trace_id, agent_by_node, default_task)
+    )
+    spans.extend(
+        _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, default_task)
     )
 
     return {
@@ -199,6 +446,123 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
             }
         ]
     }
+
+
+# ── OTLP/protobuf ────────────────────────────────────────────────────────────
+# Phoenix (self-hosted) rejects OTLP/JSON with 415 "Unsupported content type"
+# and accepts only application/x-protobuf. Rather than add a protobuf
+# dependency, encode the very small OTLP trace subset this exporter produces:
+# the wire format is length-delimited fields and two scalar types.
+
+
+def _varint(value: int) -> bytes:
+    if value < 0:  # int64 negative -> two's complement, 10-byte varint
+        value += 1 << 64
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _tag(field: int, wire: int) -> bytes:
+    return _varint((field << 3) | wire)
+
+
+def _pb_varint(field: int, value: int) -> bytes:
+    return _tag(field, 0) + _varint(int(value))
+
+
+def _pb_fixed64(field: int, value: int) -> bytes:
+    return _tag(field, 1) + struct.pack("<Q", int(value) & 0xFFFFFFFFFFFFFFFF)
+
+
+def _pb_double(field: int, value: float) -> bytes:
+    return _tag(field, 1) + struct.pack("<d", float(value))
+
+
+def _pb_bytes(field: int, value: bytes) -> bytes:
+    return _tag(field, 2) + _varint(len(value)) + value
+
+
+def _pb_str(field: int, value: str) -> bytes:
+    return _pb_bytes(field, str(value).encode("utf-8"))
+
+
+def _pb_msg(field: int, body: bytes) -> bytes:
+    return _pb_bytes(field, body)
+
+
+def _pb_any_value(value: dict) -> bytes:
+    if "stringValue" in value:
+        return _pb_str(1, value["stringValue"])
+    if "boolValue" in value:
+        return _pb_varint(2, 1 if value["boolValue"] else 0)
+    if "intValue" in value:
+        return _pb_varint(3, int(value["intValue"]))
+    if "doubleValue" in value:
+        return _pb_double(4, value["doubleValue"])
+    return _pb_str(1, "")
+
+
+def _pb_key_value(kv: dict) -> bytes:
+    return _pb_str(1, kv["key"]) + _pb_msg(2, _pb_any_value(kv["value"]))
+
+
+def _pb_span(span: dict) -> bytes:
+    out = bytearray()
+    out += _pb_bytes(1, bytes.fromhex(span["traceId"]))
+    out += _pb_bytes(2, bytes.fromhex(span["spanId"]))
+    if span.get("parentSpanId"):
+        out += _pb_bytes(4, bytes.fromhex(span["parentSpanId"]))
+    out += _pb_str(5, span["name"])
+    out += _pb_varint(6, int(span.get("kind", 1)))
+    out += _pb_fixed64(7, int(span["startTimeUnixNano"]))
+    out += _pb_fixed64(8, int(span["endTimeUnixNano"]))
+    for attr in span.get("attributes", []):
+        out += _pb_msg(9, _pb_key_value(attr))
+    status = span.get("status") or {}
+    if status:
+        body = b""
+        if status.get("message"):
+            body += _pb_str(2, status["message"])
+        body += _pb_varint(3, int(status.get("code", 0)))
+        out += _pb_msg(15, body)
+    return bytes(out)
+
+
+def to_protobuf(payload: dict) -> bytes:
+    """Encode an OTLP/JSON ExportTraceServiceRequest as OTLP/protobuf."""
+    out = bytearray()
+    for rs in payload.get("resourceSpans", []):
+        body = bytearray()
+        # ResourceSpans.resource is field 1 and holds ONE Resource message.
+        # The Resource's repeated attributes are field 1 *inside* it — emitting
+        # each attribute as its own field-1 message makes the receiver parse a
+        # bare key string as a KeyValue and reject the whole request (HTTP 422).
+        resource = rs.get("resource") or {}
+        res_body = bytearray()
+        for attr in resource.get("attributes", []):
+            res_body += _pb_msg(1, _pb_key_value(attr))
+        if res_body:
+            body += _pb_msg(1, bytes(res_body))
+        for ss in rs.get("scopeSpans", []):
+            sbody = bytearray()
+            scope = ss.get("scope") or {}
+            if scope.get("name"):
+                sbody += _pb_msg(1, _pb_str(1, scope["name"]))
+            for span in ss.get("spans", []):
+                sbody += _pb_msg(2, _pb_span(span))
+            body += _pb_msg(2, bytes(sbody))
+        out += _pb_msg(1, bytes(body))
+    return bytes(out)
+
+
+# ── delivery ─────────────────────────────────────────────────────────────────
 
 
 def _credentials(environment=None) -> tuple[str, str, str] | None:
@@ -231,42 +595,71 @@ def _credentials(environment=None) -> tuple[str, str, str] | None:
     return (pk, sk, endpoint)
 
 
-def _deliver(payload: dict, dry_run: bool, *, environment=None) -> bool:
+def _deliver(payload: dict, dry_run: bool, *, backend: str = BACKEND_LANGFUSE,
+             endpoint: str | None = None, environment=None) -> bool:
     """Print (dry-run) or POST the payload. Returns True iff it was POSTed."""
     if dry_run:
         json.dump(payload, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return False
 
-    creds = _credentials(environment)
-    if creds is None:
-        # Legacy manual-CLI behaviour: nothing to send, say so and exit 0.
-        print("otel_export: LANGFUSE_PUBLIC_KEY/SECRET_KEY unset — no-op", file=sys.stderr)
-        return False
-    pk, sk, endpoint = creds
-
-    auth = base64.b64encode(f"{pk}:{sk}".encode()).decode()
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode(),
-        headers={
+    if backend == BACKEND_PHOENIX:
+        url = endpoint or phoenix_endpoint(environment)
+        if not url:
+            print("otel_export: Phoenix backend selected but not enabled", file=sys.stderr)
+            return False
+        body = to_protobuf(payload)
+        headers = {"Content-Type": "application/x-protobuf"}
+    else:
+        creds = _credentials(environment)
+        if creds is None:
+            # Legacy manual-CLI behaviour: nothing to send, say so and exit 0.
+            print("otel_export: LANGFUSE_PUBLIC_KEY/SECRET_KEY unset — no-op", file=sys.stderr)
+            return False
+        pk, sk, url = creds
+        body = json.dumps(payload).encode()
+        headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Basic {auth}",
-        },
-        method="POST",
-    )
+            "Authorization": "Basic "
+            + base64.b64encode(f"{pk}:{sk}".encode()).decode(),
+        }
+
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=15) as resp:
         n = sum(
             len(ss["spans"])
             for rs in payload["resourceSpans"]
             for ss in rs["scopeSpans"]
         )
-        print(f"otel_export: {n} spans -> {endpoint} ({resp.status})", file=sys.stderr)
+        print(f"otel_export: {n} spans -> {url} ({resp.status})", file=sys.stderr)
     return True
 
 
-def export(task_run_id: str, db_path: str, dry_run: bool = False) -> int:
-    _deliver(build_payload(db_path, task_run_id), dry_run)
+def _selected_backend(environment=None) -> str | None:
+    """Which backend to use, or None when telemetry is off. Cheap: env only."""
+    if _truthy(_env_get(environment, "MO_PHOENIX")):
+        return BACKEND_PHOENIX
+    if _credentials(environment) is not None:
+        return BACKEND_LANGFUSE
+    return None
+
+
+def export(task_run_id: str, db_path: str, dry_run: bool = False,
+           backend: str | None = None, endpoint: str | None = None) -> int:
+    chosen = backend if backend in (BACKEND_LANGFUSE, BACKEND_PHOENIX) else None
+    if chosen is None:
+        chosen = _selected_backend()
+    if chosen == BACKEND_PHOENIX:
+        try:
+            url = endpoint or phoenix_endpoint()
+        except ValueError as exc:
+            print(f"otel_export: {exc}", file=sys.stderr)
+            return 2
+    else:
+        url = endpoint
+        chosen = BACKEND_LANGFUSE
+    _deliver(build_payload(db_path, task_run_id), dry_run,
+             backend=chosen, endpoint=url)
     return 0
 
 
@@ -275,19 +668,24 @@ def export_after_run(
 ) -> bool:
     """Best-effort export of one finished run. Never raises.
 
-    Off unless both Langfuse keys resolve through the vault chain;
-    ``MO_OTEL_EXPORT=0`` opts out.
+    Returns immediately when neither backend is configured — no socket, no
+    database read, no span building. ``MO_OTEL_EXPORT=0`` opts out entirely.
     """
-    if os.environ.get("MO_OTEL_EXPORT") == "0":
+    if _env_get(environment, "MO_OTEL_EXPORT") == "0":
         return False
     try:
-        if _credentials(environment) is None:
+        backend = _selected_backend(environment)
+        if backend is None:
             return False
+        endpoint = None
+        if backend == BACKEND_PHOENIX:
+            endpoint = phoenix_endpoint(environment)
         payload = build_payload(db_path, task_run_id)
-        return _deliver(payload, False, environment=environment)
+        return _deliver(payload, False, backend=backend, endpoint=endpoint,
+                        environment=environment)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 — telemetry is best-effort
         print(
-            f"otel_export: export of {task_run_id} failed: {type(exc).__name__}",
+            f"otel_export: export of {task_run_id} failed: {type(exc).__name__}: {exc}",
             file=sys.stderr,
         )
         return False
@@ -298,8 +696,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("task_run_id")
     p.add_argument("--db", default=os.environ.get("MINI_ORK_DB", ".mini-ork/state.db"))
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--backend", choices=["auto", BACKEND_LANGFUSE, BACKEND_PHOENIX],
+                   default="auto")
+    p.add_argument("--endpoint", default=None)
     a = p.parse_args(argv)
-    return export(a.task_run_id, a.db, dry_run=a.dry_run)
+    backend = None if a.backend == "auto" else a.backend
+    return export(a.task_run_id, a.db, dry_run=a.dry_run,
+                  backend=backend, endpoint=a.endpoint)
 
 
 if __name__ == "__main__":
