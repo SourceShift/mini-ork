@@ -276,3 +276,72 @@ def test_inplace_revert_records_rolled_back_paths(tmp_path, monkeypatch):
     doc = json.loads((run_dir / "rolled-back.json").read_text())
     real = repo.resolve()
     assert doc == {"paths": sorted([str(real / "made.py"), str(real / "tracked.py")])}
+
+
+# ── base drift: a merge landing after the snapshot ──────────────────────────
+
+
+def test_a_merge_landing_after_the_snapshot_is_not_reverted(
+        tmp_path, monkeypatch, capsys):
+    """Base-drift regression (run-1798806796-92138, worktree wt/bug54350).
+
+    The run's ``pre-implementer-ref`` predates two fixes that landed on main.
+    A rollback compared HEAD with that stale baseline, classified the merged
+    content as "pre-run dirt", and checked the pre-image back over it —
+    silently undoing both merges. The worktree already matches HEAD here, so
+    the run left nothing to discard and the path must be kept."""
+    repo = _mk_repo(tmp_path)
+    run_dir = tmp_path / "run"
+    _snapshot(run_dir, repo, monkeypatch)
+    (repo / "tracked.py").write_text("run-edit\n")
+    (run_dir / "framework-edit.diff").write_text(_git(repo, "diff", "HEAD").stdout)
+    _git(repo, "checkout", "--", "tracked.py")
+    # a later merge touches the same path after the run started
+    (repo / "tracked.py").write_text("merged-fix\n")
+    _git(repo, "add", "tracked.py")
+    _git(repo, "commit", "-qm", "later merge")
+    assert _dirty(repo) == ""
+    monkeypatch.setenv("MO_TARGET_CWD", str(repo))
+
+    assert exh._revert_inplace_diff(str(run_dir), str(tmp_path)) is True
+    assert (repo / "tracked.py").read_text() == "merged-fix\n"
+    assert "guard: kept tracked.py" in capsys.readouterr().err
+
+
+def test_an_unrelated_later_commit_does_not_stop_the_revert(tmp_path, monkeypatch):
+    """Control: HEAD may move during a run without owning the touched path.
+    The ordinary pre-image restore must still happen."""
+    repo = _mk_repo(tmp_path)
+    run_dir = tmp_path / "run"
+    _snapshot(run_dir, repo, monkeypatch)
+    (repo / "tracked.py").write_text("run-edit\n")
+    (run_dir / "framework-edit.diff").write_text(_git(repo, "diff", "HEAD").stdout)
+    (repo / "other.py").write_text("unrelated\n")
+    _git(repo, "add", "other.py")
+    _git(repo, "commit", "-qm", "unrelated later commit")
+    monkeypatch.setenv("MO_TARGET_CWD", str(repo))
+
+    assert exh._revert_inplace_diff(str(run_dir), str(tmp_path)) is True
+    assert (repo / "tracked.py").read_text() == "original\n"
+
+
+def test_a_merge_plus_unresolved_local_edits_refuses_to_touch_the_file(
+        tmp_path, monkeypatch, capsys):
+    """Ambiguous state: a later merge touched the path AND the worktree also
+    carries an edit that matches neither HEAD nor the pre-image. Nothing is
+    reverted; the rollback reports the refusal instead of guessing."""
+    repo = _mk_repo(tmp_path)
+    run_dir = tmp_path / "run"
+    _snapshot(run_dir, repo, monkeypatch)
+    (repo / "tracked.py").write_text("run-edit\n")
+    (run_dir / "framework-edit.diff").write_text(_git(repo, "diff", "HEAD").stdout)
+    _git(repo, "checkout", "--", "tracked.py")
+    (repo / "tracked.py").write_text("merged-fix\n")
+    _git(repo, "add", "tracked.py")
+    _git(repo, "commit", "-qm", "later merge")
+    (repo / "tracked.py").write_text("local-wip\n")
+    monkeypatch.setenv("MO_TARGET_CWD", str(repo))
+
+    assert exh._revert_inplace_diff(str(run_dir), str(tmp_path)) is False
+    assert (repo / "tracked.py").read_text() == "local-wip\n"
+    assert "REFUSED" in capsys.readouterr().err

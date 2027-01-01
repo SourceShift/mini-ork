@@ -3444,6 +3444,25 @@ def _revert_working_tree(root: str, run_dir: str) -> bool:
     return True
 
 
+def _later_commit_touching(real_root: str, baseline: str, rel: str, git_ok) -> str:
+    """Short sha of the first commit after ``baseline`` that touched ``rel``.
+
+    Empty when HEAD did not move past the baseline for this path, so the
+    ordinary pre-image restore still applies.
+    """
+    if baseline == "HEAD":
+        return ""
+    if not git_ok("merge-base", "--is-ancestor", baseline, "HEAD"):
+        return ""
+    if git_ok("diff", "--quiet", baseline, "HEAD", "--", rel):
+        return ""
+    out = subprocess.run(
+        ["git", "-C", real_root, "log", "--format=%h", "-1",
+         f"{baseline}..HEAD", "--", rel],
+        capture_output=True, text=True)
+    return (out.stdout or "").strip()
+
+
 def _revert_inplace_diff(run_dir: str, root: str) -> bool:
     """``keep_run_artifacts_discard_worktree`` compensation for the in-place
     implementer: the agent edits MO_TARGET_CWD directly (and often stages), so a
@@ -3458,6 +3477,16 @@ def _revert_inplace_diff(run_dir: str, root: str) -> bool:
     so the rollback removes only this run's edit. Known limit: an edit another
     session makes to the SAME path WHILE the implementer runs is
     indistinguishable from the implementer's and is discarded with it.
+
+    Base-drift guard: a commit merged into HEAD AFTER the snapshot can touch
+    one of the diff's paths. The stale HEAD-vs-baseline comparison then reads
+    the merged content as "pre-run dirt" and would check the pre-image back
+    over it, silently undoing the merge (run-1798806796-92138 / wt/bug54350:
+    three files reverted to their pre-fix content). Such a path is never
+    restored. When the worktree already matches HEAD the run left nothing to
+    discard, so the path is kept and reported; when the worktree also carries
+    unresolved local edits the rollback refuses the path and fails the
+    compensation rather than guessing.
     """
     def log(msg):
         print(msg, file=sys.stderr, flush=True)
@@ -3518,16 +3547,27 @@ def _revert_inplace_diff(run_dir: str, root: str) -> bool:
     # against run-1788363267-21773-se1 left 3 index corpses).
     pre_dirty = []
     reverted = []
+    guarded = []
+    refused = []
     for rel in paths:
         real = os.path.realpath(os.path.join(real_root, rel))
         if real != real_root and not real.startswith(real_root + os.sep):
             log(f"  [rollback] reject-revert: path escapes target repo: {rel}")
             continue
-        reverted.append(rel)
         if baseline != "HEAD" and not git_ok("diff", "--quiet", "HEAD", baseline,
                                              "--", rel):
+            later = _later_commit_touching(real_root, baseline, rel, git_ok)
+            if later and git_ok("diff", "--quiet", "HEAD", "--", rel):
+                # A commit landed after the snapshot owns this path and the
+                # worktree already matches it: the run left nothing here.
+                guarded.append((rel, later))
+                continue
+            if later:
+                refused.append((rel, later))
+                continue
             # Dirty before the run (another session's work): restore the
             # snapshot content, then drop the agent's staging back to HEAD.
+            reverted.append(rel)
             pre_dirty.append(rel)
             if git_ok("cat-file", "-e", f"{baseline}:{rel}"):
                 git_ok("checkout", baseline, "--", rel)
@@ -3536,10 +3576,12 @@ def _revert_inplace_diff(run_dir: str, root: str) -> bool:
             git_ok("reset", "-q", "HEAD", "--", rel)
         elif git_ok("cat-file", "-e", f"HEAD:{rel}"):
             # checkout HEAD resets index AND worktree.
+            reverted.append(rel)
             git_ok("checkout", "HEAD", "--", rel)
         else:
             # Created by the run: keep a copy in the run dir, then unstage
             # and unlink.
+            reverted.append(rel)
             _preserve_created(run_dir, rel, real, log)
             git_ok("rm", "-f", "-q", "--cached", "--", rel)
             try:
@@ -3547,11 +3589,24 @@ def _revert_inplace_diff(run_dir: str, root: str) -> bool:
                     os.remove(real)
             except OSError:
                 log(f"  [rollback] could not remove created file: {rel}")
+    for rel, later in guarded:
+        log(f"  [rollback] guard: kept {rel} at HEAD — commit {later} landed "
+            f"after the pre-implementer snapshot {baseline[:12]}; restoring "
+            f"the pre-image would revert that merge")
+    for rel, later in refused:
+        log(f"  [rollback] guard: REFUSED to restore {rel} — commit {later} "
+            f"landed after the snapshot {baseline[:12]} and the worktree also "
+            f"has local edits; nothing was reverted for this path")
     log(f"  [rollback] discard_worktree: per-path restore over {len(paths)} path(s)"
-        + (f", {len(pre_dirty)} restored to pre-run dirty state" if pre_dirty else ""))
+        + (f", {len(pre_dirty)} restored to pre-run dirty state" if pre_dirty else "")
+        + (f", {len(guarded)} kept by the base-drift guard" if guarded else ""))
     # Same attribution record as revert_branch: the post-run verify must report
     # an artifact this rollback removed as rolled back, not as never produced.
     _record_rolled_back(run_dir, real_root, reverted)
+    if refused:
+        log(f"  [warn] rollback: {len(refused)} path(s) refused by the "
+            "base-drift guard; the target tree was left untouched for them")
+        return False
     clean = [p for p in paths if p not in pre_dirty]
     leftover = subprocess.run(
         ["git", "-C", real_root, "status", "--porcelain", "--", *clean],
@@ -3562,7 +3617,8 @@ def _revert_inplace_diff(run_dir: str, root: str) -> bool:
             + "\n".join(filter(None, [leftover, *drifted])))
         return False
     log(f"  [rollback] discard_worktree: target tree back to its pre-run state "
-        f"for the run's {len(paths)} path(s)")
+        f"for the run's {len(paths)} path(s)"
+        + (f" ({len(guarded)} kept — later commits own them)" if guarded else ""))
     return True
 
 
