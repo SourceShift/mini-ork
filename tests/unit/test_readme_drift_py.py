@@ -49,10 +49,26 @@ class Reply:
 def dr(monkeypatch, tmp_path):
     module = _load()
     monkeypatch.setattr(module, "load_secrets", lambda: None)
-    monkeypatch.setattr(module, "git", lambda *args: "")
+
+    # The gatekeeper now skips at $0 when the README is not in the diff, and the
+    # panel refuses a lens whose subject text is absent. Both are real
+    # behaviours, so the fixture models a claim-drift push: README.md is one of
+    # the changed files, and the README carries the anchors the lenses target.
+    def fake_git(*args):
+        if args[:2] == ("diff", "--name-only"):
+            return "README.md"
+        return ""
+
+    monkeypatch.setattr(module, "git", fake_git)
     monkeypatch.setattr(module, "lens_lanes", lambda: module.LANES)
     readme = tmp_path / "README.md"
-    readme.write_text("# mini-ork\n\nA task OS.\n", encoding="utf-8")
+    readme.write_text(
+        "# mini-ork\n\nA task OS.\n\n"
+        "## Quick start\n\nRun `mini-ork onboard`.\n\n"
+        "## Everyday commands\n\nSee docs/WHY.md.\n\n"
+        "## Learn more\n\n## Requirements\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("MO_README", str(readme))
     return module
 

@@ -81,6 +81,20 @@ def readme_path() -> Path:
     return Path(os.environ.get("MO_README") or "README.md")
 
 
+def readme_rel() -> str:
+    """The README as a repo-relative path, matching what `git diff` reports.
+
+    MO_README may be absolute (tests point it at a temp file), and comparing an
+    absolute path against `git diff --name-only` output never matches — which
+    silently turned every such push into "README not changed".
+    """
+    path = readme_path()
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except (ValueError, OSError):
+        return path.name
+
+
 def load_secrets() -> None:
     """Fold the local secret store into the environment, guarded.
 
@@ -187,7 +201,31 @@ def gatekeeper() -> int:
         return 2
 
     upstream = "origin/main" if git("rev-parse", "origin/main").strip() else "HEAD~1"
-    changed = git("diff", "--name-only", f"{upstream}...HEAD").splitlines()[:50]
+    changed_all = git("diff", "--name-only", f"{upstream}...HEAD").splitlines()
+
+    # $0 decisions first. A diff that does not touch the README cannot change a
+    # claim inside it, so asking a paid router is waste; and a panel whose lenses
+    # have no subject on the page cannot measure anything.
+    if readme_rel() not in changed_all:
+        _write_stderr(
+            {
+                "verdict": "PANEL_SKIP",
+                "reason": "README.md not in this diff — no claim in it can drift",
+                "cost_estimate_usd": 0,
+            }
+        )
+        return 1
+    live = live_lenses()
+    if len(live) < 2:
+        _write_stderr(
+            {
+                "verdict": "PANEL_SKIP",
+                "reason": f"only {len(live)} live lens(es) after target check: {live}",
+                "cost_estimate_usd": 0,
+            }
+        )
+        return 1
+    changed = changed_all[:50]
     readme_stat = git("diff", "--stat", f"{upstream}...HEAD", "--", str(readme_path())).strip().splitlines()
     roadmap_stat = git("diff", "--stat", f"{upstream}...HEAD", "--", "ROADMAP.md").strip().splitlines()
     structural = sum(
@@ -239,6 +277,61 @@ def gatekeeper() -> int:
         }
     )
     return 2
+
+
+def stale_lenses(readme_text: str | None = None) -> list[dict]:
+    """Lenses whose subject text is no longer in the README.
+
+    A lens auditing a deleted section cannot return NO_DRIFT honestly — there is
+    nothing to compare — so it either times out or invents drift. Either way it
+    costs money and produces noise. The comparison-table lens did exactly this
+    for months. This makes the condition explicit instead of silent.
+    """
+    text = readme_text if readme_text is not None else _read_text(readme_path())
+    stale = []
+    for lens, anchors in LENS_TARGETS.items():
+        missing = [a for a in anchors if a not in text]
+        if missing:
+            stale.append({"lens": lens, "missing_anchors": missing})
+    return stale
+
+
+def live_lenses(readme_text: str | None = None) -> list[str]:
+    """Lens seats whose subject text is still present in the README."""
+    stale = {entry["lens"] for entry in stale_lenses(readme_text)}
+    return [lens for lens in LENS_PROMPTS if lens not in stale]
+
+
+def dryrun() -> int:
+    """Decide WITHOUT any model call. $0, for pre-merge checks and tests."""
+    readme = _read_text(readme_path())
+    upstream = "origin/main" if git("rev-parse", "origin/main").strip() else "HEAD~1"
+    changed = git("diff", "--name-only", f"{upstream}...HEAD").splitlines()
+    stale = stale_lenses(readme)
+    live = live_lenses(readme)
+
+    if readme_rel() not in changed:
+        verdict, reason = "PANEL_SKIP", "README.md not in this diff"
+    elif len(live) < 2:
+        verdict, reason = "PANEL_SKIP", f"only {len(live)} live lens(es): {live}"
+    else:
+        verdict, reason = "WOULD_ASK_GATEKEEPER", (
+            "README.md changed and at least 2 lenses have a subject to audit"
+        )
+
+    emit(
+        {
+            "verdict": verdict,
+            "reason": reason,
+            "cost_estimate_usd": 0,
+            "readme_changed": readme_rel() in changed,
+            "changed_files": changed[:20],
+            "stale_lenses": stale,
+            "live_lenses": live,
+            "dry_run": True,
+        }
+    )
+    return 0 if verdict == "WOULD_ASK_GATEKEEPER" else 1
 
 
 def _line_after(text: str, label: str) -> str:
@@ -326,31 +419,51 @@ def _timed_out(result) -> bool:
 
 LENS_PROMPTS = {
     "codex_lens": (
-        "Lens role: TECHNICAL ACCURACY. Verify every numerical claim, file path, and "
-        "schema enum cited in the README against the repo inventory above. Flag any "
-        "count that's wrong, any cited path that doesn't exist, any schema enum that "
-        "doesn't match."
+        "Lens role: TECHNICAL ACCURACY. Verify every numerical claim, command, flag "
+        "and file path cited in the README against the repo inventory above. Flag any "
+        "count that's wrong, any cited path that doesn't exist, any command or flag "
+        "the CLI does not accept."
     ),
     "kimi_lens": (
         "Lens role: NARRATIVE CONSISTENCY. Read the README as a story. Are the claims "
-        "in section N still supported by section M? Does the architecture diagram "
-        "match the recipe table? Is the v0.3 status section consistent with the "
-        "Roadmap pointer? Flag any internal contradictions or stale narrative arcs."
+        "in one section still supported by another? Does the Quick start agree with "
+        "Everyday commands and Requirements on what has to be installed first? Does "
+        "the verification section describe the same gates the earlier sections "
+        "promise? Flag any internal contradiction or stale narrative arc."
     ),
+    # Rewritten 2027-01-01: this seat used to audit a 7-axis comparison table that
+    # ROADMAP.md:71-73 records as removed from the README. It fired DRIFT against
+    # a section that no longer existed, on every README-touching merge.
     "minimax_lens": (
-        "Lens role: COMPARISON-TABLE FAIRNESS. Look at the table comparing mini-ork to "
-        "Claude Code / OpenAI Agents SDK / LangGraph dynamic workflows. Is each row "
-        "still fair? Has any row become misleading because of changes in those "
-        "external tools? Has any row become misleading because of what mini-ork has "
-        "shipped or removed? Flag stale comparisons."
+        "Lens role: COMMAND AND INTERFACE ACCURACY. Every command, subcommand and "
+        "flag shown in the README must be one the shipped CLI actually accepts, and "
+        "every config key or env var it names must exist. Flag any documented command "
+        "that would fail if a reader typed it, and any removed command still shown."
     ),
+    # Rewritten 2027-01-01: the README now carries no arXiv citations at all
+    # (`grep -c arxiv.org README.md` = 0), so the old 6-paper lens had nothing to
+    # read and reported drift against claims that were not on the page.
     "glm_lens": (
-        "Lens role: CITATION ACCURACY. The README cites 6 arXiv papers (Nasser 2026, "
-        "Rajan 2025, Karanam 2025, Zietsman 2026, Shehata 2026, Song 2026). For each "
-        "citation, verify the claim being attached to the citation is one the paper "
-        "actually supports. Flag any case where the README's gloss of a paper has "
-        "drifted from what the paper actually argues."
+        "Lens role: LINK AND REFERENCE RESOLUTION. Every relative link and path the "
+        "README points at must resolve to something that exists in the repo, and "
+        "every doc it defers to must still carry the material the README says it "
+        "does. Flag broken links, moved files, and pointers to content that has since "
+        "been deleted."
     ),
+}
+
+# Anchor text each lens depends on being PRESENT in the README.
+#
+# A lens written against a section that is later deleted keeps running, keeps
+# costing money, and — worse — reports drift against text that is not on the
+# page. That is exactly what happened to the comparison-table and citation
+# lenses. These anchors make the failure loud instead: a lens whose subject has
+# vanished is reported as stale and does not run.
+LENS_TARGETS = {
+    "codex_lens": ("Quick start", "Requirements"),
+    "kimi_lens": ("Quick start", "Everyday commands"),
+    "minimax_lens": ("Everyday commands", "mini-ork "),
+    "glm_lens": ("docs/", "Learn more"),
 }
 
 
@@ -447,7 +560,29 @@ def panel() -> int:
         return lens_name, parsed
 
     with ThreadPoolExecutor(max_workers=len(LANES)) as pool:
-        lens_results = dict(pool.map(run_lens, lens_lanes()))
+        live = set(live_lenses())
+        seats = tuple((lens, lane) for lens, lane in lens_lanes() if lens in live)
+        if len(seats) < len(lens_lanes()):
+            skipped = sorted(set(l for l, _ in lens_lanes()) - live)
+            _write_stderr(
+                {
+                    "verdict": "LENS_SKIPPED",
+                    "reason": "lens subject text is no longer in the README",
+                    "skipped": skipped,
+                    "cost_estimate_usd": 0,
+                }
+            )
+        if len(seats) < 2:
+            _write_stderr(
+                {
+                    "verdict": "INDETERMINATE",
+                    "reason": f"only {len(seats)} live lens(es) — a panel this thin "
+                    "cannot measure drift",
+                    "cost_estimate_usd": 0.0,
+                }
+            )
+            return 1
+        lens_results = dict(pool.map(run_lens, seats))
     parallel_wall = int(round(time.monotonic() - started))
 
     # A lens counts as responsive when it produced a real verdict — not a
@@ -573,13 +708,18 @@ def _report_markdown(arbiter: dict, stamp: str, parallel_wall: int, run_dir: Pat
 
 # ── entrypoint ───────────────────────────────────────────────────────────────
 
-_COMMANDS = {"gatekeeper": gatekeeper, "doctor": doctor, "panel": panel}
+_COMMANDS = {
+    "gatekeeper": gatekeeper,
+    "doctor": doctor,
+    "panel": panel,
+    "dryrun": dryrun,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 1 or args[0] not in _COMMANDS:
-        sys.stderr.write("usage: readme_drift.py {gatekeeper|doctor|panel}\n")
+        sys.stderr.write("usage: readme_drift.py {gatekeeper|doctor|panel|dryrun}\n")
         return 2
     return _COMMANDS[args[0]]()
 
