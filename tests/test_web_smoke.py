@@ -1827,6 +1827,24 @@ def test_agents_yaml_has_capabilities_section() -> None:
         assert {"vision", "tools", "reasoning", "search"} <= set(capabilities[family])
 
 
+def _shipped_config_only(monkeypatch) -> None:
+    """Pin capability resolution to THIS checkout's tracked agents.yaml.
+
+    ``assert_lane_capability`` resolves the LANE map run-dir first
+    (``$MINI_ORK_RUN_DIR/config/agents.yaml``) and the CAPABILITIES map from
+    ``$MINI_ORK_ROOT/config/agents.yaml``. Inside a run those are two different
+    policies: the run snapshot carries the operator's overlay, which retargets
+    ``kimi_lens`` at a family the tracked capabilities map does not declare, so
+    the gate raised ``RuntimeError: vision`` and both capability tests failed —
+    only under a run env (framework-edit's test verifier hands a kickoff's
+    ``pytest -q`` command that run dir), never in CI. A capability assertion is
+    about the SHIPPED config, so the ambient run/home config is dropped.
+    """
+    monkeypatch.setenv("MINI_ORK_ROOT", str(ROOT))
+    for key in ("MINI_ORK_RUN_DIR", "MINI_ORK_HOME"):
+        monkeypatch.delenv(key, raising=False)
+
+
 def test_capability_check_passes_when_family_supports_all(monkeypatch) -> None:
     # kimi_lens is the canonical "supports vision + tools" lane after the
     # 2026-06-13 no-opus standing directive removed opus_lens from
@@ -1836,14 +1854,14 @@ def test_capability_check_passes_when_family_supports_all(monkeypatch) -> None:
     # resolves under the override; codex / glm / minimax all lack vision.
     from mini_ork.dispatch.lane_helpers import assert_lane_capability
 
-    monkeypatch.setenv("MINI_ORK_ROOT", str(ROOT))
+    _shipped_config_only(monkeypatch)
     assert_lane_capability("kimi_lens", "vision,tools")
 
 
 def test_capability_check_fails_when_family_missing_one(monkeypatch) -> None:
     from mini_ork.dispatch.lane_helpers import assert_lane_capability
 
-    monkeypatch.setenv("MINI_ORK_ROOT", str(ROOT))
+    _shipped_config_only(monkeypatch)
     with pytest.raises(RuntimeError, match="^vision$"):
         assert_lane_capability("codex_lens", "vision,tools")
 

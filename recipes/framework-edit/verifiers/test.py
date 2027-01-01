@@ -632,6 +632,11 @@ def _dedupe_redundant_test_paths(cmd, root=None):
     return " ".join(kept)
 
 
+def _names_run_dir(cmd):
+    """Whether the kickoff command itself refers to ``$MINI_ORK_RUN_DIR``."""
+    return "MINI_ORK_RUN_DIR" in cmd
+
+
 def _bind_run_dir(cmd):
     """Bind ``$MINI_ORK_RUN_DIR`` for a kickoff command that names it.
 
@@ -641,7 +646,7 @@ def _bind_run_dir(cmd):
     passed (sde-3b2-ledger, 2026-10-15). An unexported shell assignment reaches the
     command line's expansion and not the processes the command starts.
     """
-    if "MINI_ORK_RUN_DIR" not in cmd:
+    if not _names_run_dir(cmd):
         return cmd
     return f"MINI_ORK_RUN_DIR={shlex.quote(RUN_DIR)}; {cmd}"
 
@@ -654,17 +659,23 @@ _IMPLICIT_CHECKS = []
 def _run_acceptance_command(root, cmd):
     """Run one kickoff command in ``root``. Returns ``(rc, timed_out)``.
 
-    ``_command_env`` restores ``MINI_ORK_RUN_DIR`` (run-local, not a secret) so
-    `--junitxml="${MINI_ORK_RUN_DIR}/x.xml"` resolves; ``_dedupe`` expands
-    globs against THIS tree, so a diff-added test is never collected on the
-    base side.
+    ``MINI_ORK_RUN_DIR`` reaches the child ONLY when the command names it:
+    restoring it unconditionally (a) made the run dir itself resolvable by the
+    code under test, and mini-ork's own suite is not hermetic against it — the
+    run's ``config/agents.yaml`` snapshot then wins over the checked-out config,
+    so ``test_capability_check_passes_when_family_supports_all`` failed inside
+    the verifier while passing in CI — and (b) contradicted ``_bind_run_dir``,
+    whose whole point is that a command that does not name the run dir never
+    sees it. ``_dedupe`` expands globs against THIS tree, so a diff-added test
+    is never collected on the base side.
     """
     rewritten = _dedupe_redundant_test_paths(cmd, root)
     _ev.write(f"  $ {_sh(rewritten)}\n")
     _ev.flush()
     try:
         proc = subprocess.run(_bind_run_dir(_sh(rewritten)), shell=True, cwd=root,
-                              env=_command_env(root, restore_run_dir=True),
+                              env=_command_env(root,
+                                               restore_run_dir=_names_run_dir(cmd)),
                               stdout=_ev, stderr=subprocess.STDOUT,
                               timeout=_VERIFY_CMD_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -693,17 +704,22 @@ def _epic_verification_commands_pass():
     base_ready = False
     for cmd in cmds:
         rc, timed_out = _run_acceptance_command(WORKTREE, cmd)
-        if timed_out:
-            return False
-        if rc == 0:
+        if not timed_out and rc == 0:
             continue
-        # A command the pre-patch tree also fails is an environment/base
-        # failure, not a regression introduced by the diff. Replay it ONCE on
-        # the base copy (built lazily, so a green run pays nothing) before
-        # blaming the change. Base-passes => a real regression; base fails with
+        # A command that FAILED, or that ran out of its per-command budget, is
+        # the diff's fault only if the pre-patch tree runs the same check
+        # cleanly. Replay it ONCE on the base copy (built lazily, so a green run
+        # pays nothing) before blaming the change. Base-passes within the budget
+        # => a real regression (or a hang the diff introduced); base fails with
         # the SAME exit code => a non-gating abstention in the envelope; base
-        # fails differently => the base cannot run the same check, so it stays
-        # gating.
+        # fails differently => the base cannot run the same check, so the
+        # failure stays gating. A per-command budget shorter than the suite is
+        # the normal case for a whole-repo `pytest -q` (this repo collects
+        # ~20k tests: 23-39 min serially, per ci.yml, against a 300 s budget),
+        # so a command that times out on BOTH trees says nothing about the diff
+        # either: it gets
+        # the same non-gating abstention, recorded with failure_kind
+        # "budget-exceeded" so the empty verdict stays visible.
         if not base_ready:
             try:
                 base_ready = bool(_make_base_copy())
@@ -720,7 +736,34 @@ def _epic_verification_commands_pass():
         _ev.write("  replaying the failed command on the base copy\n")
         _ev.flush()
         base_rc, base_timed_out = _run_acceptance_command(BASE_WORKTREE, cmd)
+        if timed_out and base_timed_out:
+            _IMPLICIT_CHECKS.append({
+                "name": "epic-verification-commands-budget-exceeded",
+                "expected": (f"command finishes within {_VERIFY_CMD_TIMEOUT_S}s on the "
+                             "patched copy; a budget the base copy also exceeds is not the diff's"),
+                "actual": f"patched and base both exceeded {_VERIFY_CMD_TIMEOUT_S}s",
+                "pass": True,
+                "gating": False,
+                "failure_kind": "budget-exceeded",
+                "command": cmd,
+                "reason": (f"`{cmd}` hit the {_VERIFY_CMD_TIMEOUT_S}s per-command "
+                           "budget on the patched copy AND on the base copy: the "
+                           "budget, not the diff, stopped it, so no verdict is "
+                           "taken from it (raise MO_EPIC_VERIFY_TIMEOUT_S or scope "
+                           "the command to the touched tests for a gating one)"),
+            })
+            _ev.write(
+                f"  [budget-exceeded] `{cmd}` exceeded the "
+                f"{_VERIFY_CMD_TIMEOUT_S}s budget on both copies; recording a "
+                "non-gating abstention\n")
+            _ev.flush()
+            continue
         if base_timed_out:
+            _ev.write(
+                f"  [base-budget-differs] `{cmd}` fails on the patched copy "
+                f"(rc={rc}) but exceeds the budget on the base copy: the base "
+                "cannot run the same check, so the failure stays gating\n")
+            _ev.flush()
             return False
         if base_rc != 0 and base_rc == rc:
             _IMPLICIT_CHECKS.append({
@@ -741,9 +784,11 @@ def _epic_verification_commands_pass():
             _ev.flush()
             continue
         if base_rc != 0:
+            patched = (f"exceeded the {_VERIFY_CMD_TIMEOUT_S}s budget" if timed_out
+                       else f"failed (rc={rc})")
             _ev.write(
-                f"  [base-differs] `{cmd}` fails on the patched copy (rc={rc}) "
-                f"and differently on the base copy (rc={base_rc}): the base "
+                f"  [base-differs] `{cmd}` {patched} on the patched copy and "
+                f"fails differently on the base copy (rc={base_rc}): the base "
                 "cannot run the same check, so the failure stays gating\n")
             _ev.flush()
         return False

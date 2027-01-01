@@ -16,6 +16,11 @@ Covered (see the kickoff's mechanism list):
    code; a different base exit code, or a patched-only failure, stays a
    gating regression.
 4. Two overlapping glob tokens reach pytest as concrete files, each once.
+5. ``MINI_ORK_RUN_DIR`` reaches the child only when the command names it, so a
+   whole-repo ``pytest -q`` resolves the checkout's config, not the run's.
+6. A command that exceeds the per-command budget on BOTH copies is the same
+   kind of non-gating abstention (``budget-exceeded``); one that exceeds it
+   only on the patched copy stays a gating regression.
 """
 from __future__ import annotations
 
@@ -296,3 +301,67 @@ def test_failure_with_a_different_exit_code_on_the_base_stays_gating(tmp_path: P
     assert data["pass"] is False, data
     assert data["failed_checks"], data
     assert "[base-differs]" in (run / "verifier-test.log").read_text()
+
+
+def test_a_command_that_does_not_name_the_run_dir_never_sees_it(tmp_path: Path) -> None:
+    """The run dir is bound only for a command that names it.
+
+    Restoring ``MINI_ORK_RUN_DIR`` unconditionally put the live run dir in front
+    of the config the code under test resolves: a whole-repo ``pytest -q`` then
+    read the run's ``config/agents.yaml`` snapshot (the operator's overlay, no
+    ``capabilities:`` section) instead of the checkout's, and
+    ``test_capability_check_passes_when_family_supports_all`` failed inside the
+    verifier while passing in CI. A command that never mentions the variable
+    must see the same scrubbed env CI gives it.
+    """
+    out = tmp_path / "child-env.txt"
+    repo, ref = _target_repo(tmp_path, {"marker.txt": "BASE\n"})
+    run = _run_dir(tmp_path, repo, ref, ["{ env; } > " + shlex.quote(str(out))])
+
+    data = _envelope(_run_verifier(VERIFIER_TEST, repo, run))
+
+    assert data["pass"] is True, data
+    assert "MINI_ORK_RUN_DIR=" not in out.read_text(), \
+        "the run dir leaked into a command that never named it"
+
+
+def test_a_command_over_budget_on_both_copies_abstains_without_gating(tmp_path: Path) -> None:
+    """A budget the base copy also exceeds is not evidence about the diff.
+
+    This repo collects ~20k tests; a whole-repo ``pytest -q`` needs 25-40 min
+    serially (``.github/workflows/ci.yml`` measures 23-39 min per unit shard)
+    against a 300 s per-command budget, so the timeout branch fires on every
+    framework-edit epic here. Timing out on BOTH trees says the budget, not the
+    diff, stopped the command — the same doctrine as ``base-fails`` — and the
+    row keeps the empty verdict visible instead of hiding it.
+    """
+    repo, ref = _target_repo(tmp_path, {"marker.txt": "BASE\n"})
+    run = _run_dir(tmp_path, repo, ref, ["sleep 30"])
+
+    data = _envelope(_run_verifier(VERIFIER_TEST, repo, run, MO_EPIC_VERIFY_TIMEOUT_S="1"))
+
+    abstentions = [c for c in data["checks"] if c.get("failure_kind") == "budget-exceeded"]
+    assert abstentions, data["checks"]
+    for check in abstentions:
+        assert check["gating"] is False, check
+        assert "sleep 30" in json.dumps(check), check
+    assert data["pass"] is True, data
+    assert data["failed_checks"] == [], data["failed_checks"]
+
+
+def test_a_command_over_budget_on_the_patched_copy_only_stays_gating(tmp_path: Path) -> None:
+    """The abstention must not excuse a hang the diff introduced.
+
+    The patched marker makes the command sleep past the budget; on the base it
+    short-circuits and exits 0. Patched-times-out / base-passes is a regression,
+    so the failure stays gating and no ``budget-exceeded`` row may appear.
+    """
+    repo, ref = _target_repo(tmp_path, {"marker.txt": "BASE\n"})
+    run = _run_dir(tmp_path, repo, ref, ["grep -q PATCHED marker.txt && sleep 30; exit 0"])
+
+    data = _envelope(_run_verifier(VERIFIER_TEST, repo, run, MO_EPIC_VERIFY_TIMEOUT_S="1"))
+
+    assert not [c for c in data["checks"] if c.get("failure_kind") == "budget-exceeded"], \
+        data["checks"]
+    assert data["pass"] is False, data
+    assert data["failed_checks"], data
