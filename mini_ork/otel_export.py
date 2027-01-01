@@ -5,13 +5,17 @@ to either a Langfuse OTLP endpoint (OTLP/JSON, HTTP basic auth) or a
 self-hosted Arize Phoenix (OTLP/protobuf, no auth). Stdlib only — no
 opentelemetry-sdk, no protobuf runtime.
 
-Span tree (OpenInference-shaped):
+Span tree (OpenInference-shaped). Everything hangs directly off the run
+because no reliable key ties a plan step, an LLM call or a tool call to the
+agent that produced it (see the "everything hangs off the run" note in
+docs/operator/arize-phoenix.md):
 
-    session   (the run)              openinference.span.kind = CHAIN
-      task    (plan step, or one)    openinference.span.kind = CHAIN
-        agent (one execution_trace)  openinference.span.kind = AGENT
-          tool (one tool_receipt)    openinference.span.kind = TOOL
-          llm_call (one llm_calls)   openinference.span.kind = LLM
+    run       (the task_run)         openinference.span.kind = CHAIN
+      task      (plan step)          CHAIN
+      agent     (execution_trace)    AGENT
+      tool      (tool_receipt or
+                 tool_calls entry)   TOOL
+      llm_call  (llm_calls row)      LLM
 
 Env gating (telemetry never leaves the host without opt-in):
 
@@ -25,8 +29,12 @@ Env gating (telemetry never leaves the host without opt-in):
 
   MO_OTEL_EXPORT=0                              opt out of the post-run export
 
-Phoenix is OFF unless MO_PHOENIX is truthy, and then a bad or missing endpoint
-is a loud failure (stderr + non-zero exit from the CLI), never a silent drop.
+Phoenix is OFF unless MO_PHOENIX is a recognised on value; a typo such as
+`MO_PHOENIX=enable` is reported rather than read as "off", and a bad or missing
+endpoint is a loud failure (stderr + non-zero exit from the CLI), never a silent
+drop. **When MO_PHOENIX is on, Phoenix wins over Langfuse for that run** — the
+hook sends to exactly one backend, so enabling Phoenix stops the Langfuse
+export; it does not double-send.
 With both backends unconfigured the post-run hook returns immediately: no
 socket, no span building, no database read.
 
@@ -232,11 +240,26 @@ def _hex_id(seed: str, nbytes: int) -> str:
     return hashlib.sha256(seed.encode()).hexdigest()[: nbytes * 2]
 
 
-def _iso_to_ns(iso: str | None) -> int:
-    if not iso:
+def _iso_to_ns(iso) -> int:
+    """Timestamp to epoch nanoseconds, from an ISO-8601 string OR an epoch number.
+
+    The columns disagree: ``execution_traces.created_at`` is TEXT (ISO) while
+    ``tool_receipts.created_at`` is INTEGER epoch seconds. Parsing only ISO put
+    every tool span at epoch 0, which stretched the trace back to 1970.
+    """
+    if iso is None or iso == "":
         return 0
+    if isinstance(iso, bool):  # bool is an int subclass; never a timestamp
+        return 0
+    if isinstance(iso, (int, float)):
+        return int(float(iso) * 1e9)
+    text = str(iso).strip()
+    try:  # an epoch stored as text
+        return int(float(text) * 1e9)
+    except ValueError:
+        pass
     try:
-        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return int(dt.timestamp() * 1e9)
@@ -771,7 +794,9 @@ def _deliver(payload: dict, dry_run: bool, *, backend: str = BACKEND_LANGFUSE,
             # Legacy manual-CLI behaviour: nothing to send, say so and exit 0.
             print("otel_export: LANGFUSE_PUBLIC_KEY/SECRET_KEY unset — no-op", file=sys.stderr)
             return False
-        pk, sk, url = creds
+        pk, sk, creds_url = creds
+        # an explicit --endpoint wins for the Langfuse backend too
+        url = endpoint or creds_url
         body = json.dumps(payload).encode()
         headers = {
             "Content-Type": "application/json",
@@ -815,20 +840,48 @@ def _selected_backend(environment=None) -> str | None:
     return None
 
 
+def _validate_endpoint(raw: str) -> str:
+    """An explicit endpoint must be usable, or the caller is told plainly."""
+    parts = urllib.parse.urlsplit(str(raw).strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(f"endpoint is not a usable http(s) URL: {raw!r}")
+    return str(raw).strip()
+
+
 def export(task_run_id: str, db_path: str, dry_run: bool = False,
            backend: str | None = None, endpoint: str | None = None) -> int:
-    chosen = backend if backend in (BACKEND_LANGFUSE, BACKEND_PHOENIX) else None
+    """CLI entry point. Returns 0 on success, 2 on a configuration error."""
+    explicit = backend in (BACKEND_LANGFUSE, BACKEND_PHOENIX)
+    chosen = backend if explicit else _selected_backend()
     if chosen is None:
-        chosen = _selected_backend()
+        chosen = BACKEND_LANGFUSE
+
     if chosen == BACKEND_PHOENIX:
         try:
-            url = endpoint or phoenix_endpoint()
+            url = _validate_endpoint(endpoint) if endpoint else phoenix_endpoint()
         except ValueError as exc:
             print(f"otel_export: {exc}", file=sys.stderr)
             return 2
+        if not url:
+            # --backend phoenix was asked for explicitly but the flag is off:
+            # exiting 0 here would look like a successful (empty) export.
+            print(
+                "otel_export: --backend phoenix was requested but MO_PHOENIX is"
+                " not enabled — set MO_PHOENIX=1, or pass --endpoint",
+                file=sys.stderr,
+            )
+            return 2
     else:
-        url = endpoint
+        if endpoint:
+            try:
+                url = _validate_endpoint(endpoint)
+            except ValueError as exc:
+                print(f"otel_export: {exc}", file=sys.stderr)
+                return 2
+        else:
+            url = None
         chosen = BACKEND_LANGFUSE
+
     _deliver(build_payload(db_path, task_run_id), dry_run,
              backend=chosen, endpoint=url)
     return 0

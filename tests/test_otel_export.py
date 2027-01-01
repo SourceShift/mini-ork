@@ -17,6 +17,7 @@ from mini_ork.otel_export import (
     DEFAULT_PHOENIX_ENDPOINT,
     PrivacyError,
     _attr,
+    _iso_to_ns,
     _status_code,
     build_payload,
     export,
@@ -431,6 +432,32 @@ def test_export_reports_bad_phoenix_endpoint(db, monkeypatch, capsys):
     monkeypatch.setenv("MO_PHOENIX_ENDPOINT", "not-a-url")
     assert export(RUN_ID, db, dry_run=False) == 2
     assert "MO_PHOENIX_ENDPOINT" in capsys.readouterr().err
+
+
+def test_explicit_phoenix_backend_without_flag_is_an_error(db, capsys):
+    """Asking for phoenix while MO_PHOENIX is off must not exit 0 silently."""
+    assert export(RUN_ID, db, dry_run=False, backend="phoenix") == 2
+    err = capsys.readouterr().err
+    assert "MO_PHOENIX" in err
+
+
+def test_explicit_bad_endpoint_is_rejected(db, capsys):
+    assert export(RUN_ID, db, dry_run=False, backend="phoenix",
+                  endpoint="localhost:6006") == 2
+    assert "not a usable http(s) URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (1700000000, 1700000000 * 10**9),          # integer epoch (tool_receipts)
+    ("1700000000", 1700000000 * 10**9),        # epoch as text
+    ("2023-11-14T22:13:20.000Z", 1700000000 * 10**9),  # ISO (execution_traces)
+    (None, 0),
+    ("", 0),
+])
+def test_timestamps_accept_both_column_shapes(raw, expected):
+    """execution_traces.created_at is TEXT/ISO but tool_receipts.created_at is
+    INTEGER epoch seconds; parsing only ISO put every tool span at 1970."""
+    assert _iso_to_ns(raw) == expected
 
 
 # ── zero overhead + existing behaviour ───────────────────────────────────────
