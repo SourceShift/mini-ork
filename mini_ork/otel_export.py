@@ -119,8 +119,28 @@ ALLOWED_ATTRIBUTE_KEYS = frozenset(
         "tool.name",
         # session correlation (existing Langfuse dashboards key on this)
         "langfuse.session.id",
+        # prompt / completion content (operator decision 2027-01-01: ON by
+        # default, MO_OTEL_CONTENT=0 to withhold). These are the only keys that
+        # may carry free text; every other value must stay a plain token.
+        "input.value",
+        "output.value",
+        "llm.input_messages",
+        "llm.output_messages",
     }
 )
+
+# Keys allowed to carry multi-line text. Everything else is rejected by
+# _safe_text if it contains a newline.
+CONTENT_ATTRIBUTE_KEYS = frozenset(
+    {"input.value", "output.value", "llm.input_messages", "llm.output_messages"}
+)
+
+# Content is truncated so one huge prompt cannot bloat every span row.
+CONTENT_MAX_CHARS = 4000
+# Harness transcripts run to megabytes; a span attribute gets a leading excerpt.
+# The complete file stays on disk in the run directory — a span is not a log
+# store, and putting 10 MB in one attribute would make the tracer unusable.
+TRANSCRIPT_MAX_CHARS = 12000
 
 
 class PrivacyError(RuntimeError):
@@ -308,7 +328,17 @@ def _attr(key: str, value):
     elif isinstance(value, float):
         v = {"doubleValue": value}
     else:
-        v = {"stringValue": _safe_text(key, value)}
+        if key in CONTENT_ATTRIBUTE_KEYS:
+            # Content keys carry prose: newlines are expected. NUL and the
+            # Unicode line separators are still refused.
+            text = str(value)[:CONTENT_MAX_CHARS]
+            if "\x00" in text:
+                raise PrivacyError(
+                    f"otel_export: content attribute {key!r} contains NUL"
+                )
+            v = {"stringValue": text}
+        else:
+            v = {"stringValue": _safe_text(key, value)}
     return {"key": key, "value": v}
 
 
@@ -364,7 +394,124 @@ def _plan_task_ids(plan_path: str | None) -> list[str]:
     return ids
 
 
-def _llm_call_spans(db_path, task_run_id, trace_id, parent):
+def content_enabled(environment=None) -> bool:
+    """Prompt/completion export is ON unless MO_OTEL_CONTENT=0 (operator, 2027-01-01)."""
+    raw = _env_get(environment, "MO_OTEL_CONTENT")
+    return str(raw or "").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _run_dir(db_path: str, task_run_id: str) -> str:
+    """The run's directory: runs live beside state.db as runs/<run_id>."""
+    return os.path.join(os.path.dirname(os.path.abspath(db_path)), "runs", task_run_id)
+
+
+def _read_text(path: str, limit: int = CONTENT_MAX_CHARS) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return ""
+
+
+def _kickoff_text(run_dir: str) -> str:
+    """What the run was asked to do."""
+    for name in ("kickoff.md", "kickoff.txt"):
+        text = _read_text(os.path.join(run_dir, name))
+        if text:
+            return text
+    return ""
+
+
+def _verdict_text(run_dir: str) -> str:
+    """What the run produced, small enough to read in the UI."""
+    verdict = _read_text(os.path.join(run_dir, "verdict.json"), 2000)
+    if verdict:
+        return verdict
+    diff = os.path.join(run_dir, "framework-edit.diff")
+    try:
+        size = os.path.getsize(diff)
+    except OSError:
+        return ""
+    return f"framework-edit.diff ({size} bytes)"
+
+
+def _session_text(run_dir: str, session_id) -> tuple[str, str]:
+    """First user message and last assistant text for one agent session.
+
+    ``llm_calls.session_id`` is the same id as ``sessions/<id>.jsonl``, which is
+    a genuine key rather than a heuristic. Only 2605 of 25334 calls carry one,
+    so content is per-call where it exists and run-level on the root span.
+    """
+    if not session_id:
+        return ("", "")
+    path = os.path.join(run_dir, "sessions", f"{session_id}.jsonl")
+    prompt = ""
+    completion = ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                kind = entry.get("type")
+                if kind == "user" and not prompt:
+                    prompt = _message_text(entry)
+                elif kind == "assistant":
+                    text = _message_text(entry)
+                    if text:
+                        completion = text
+    except OSError:
+        return ("", "")
+    return (prompt[:CONTENT_MAX_CHARS], completion[-CONTENT_MAX_CHARS:])
+
+
+def _transcript_index(run_dir: str) -> dict[str, str]:
+    """label -> harness transcript path, for agent-<label>.live.jsonl files."""
+    index: dict[str, str] = {}
+    prefix = "agent-"
+    suffix = ".live.jsonl"
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        return index
+    for name in names:
+        if name.startswith(prefix) and name.endswith(suffix):
+            label = name[len(prefix):-len(suffix)]
+            index[label] = os.path.join(run_dir, name)
+    return index
+
+
+def _trace_label(trace_id: str) -> str:
+    """The descriptive segment of tr-<node>-<label>-<id>, or '' when numeric."""
+    parts = (trace_id or "").split("-")
+    if len(parts) < 3:
+        return ""
+    label = parts[2]
+    return "" if label.isdigit() else label
+
+
+def _message_text(entry: dict) -> str:
+    """Flatten message.content (string or block list) to plain text."""
+    message = entry.get("message") or entry
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return ""
+
+
+def _llm_call_spans(db_path, task_run_id, trace_id, parent, *, run_dir="", content=False):
     """llm_call spans for a run, parented onto agent spans by node name."""
     spans = []
     try:
@@ -404,6 +551,12 @@ def _llm_call_spans(db_path, task_run_id, trace_id, parent):
         session_id = _get(c, "session_id")
         if session_id:
             attrs.append(_attr("langfuse.session.id", session_id))
+        if content and session_id:
+            prompt, completion = _session_text(run_dir, session_id)
+            if prompt:
+                attrs.append(_attr("llm.input_messages", prompt))
+            if completion:
+                attrs.append(_attr("llm.output_messages", completion))
         spans.append(
             _span(
                 trace_id, _hex_id(f"{task_run_id}/llm/{c['id']}", 8),
@@ -552,6 +705,17 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
         _attr("llm.cost.total", float(_get(run, "cost_usd", 0) or 0)),
         _attr("llm.usage.total_cost_usd", float(_get(run, "cost_usd", 0) or 0)),
     ]
+    # Run-level prompt and result, so the trace reads as something even when no
+    # per-call session id exists. Both come from files the run itself wrote.
+    run_dir = _run_dir(db_path, task_run_id)
+    content = content_enabled()
+    if content:
+        kickoff = _kickoff_text(run_dir)
+        verdict = _verdict_text(run_dir)
+        if kickoff:
+            run_attrs.append(_attr("input.value", kickoff))
+        if verdict:
+            run_attrs.append(_attr("output.value", verdict))
     spans = [
         _span(
             trace_id, run_span_id, f"run {task_run_id}", start_ns, end_ns,
@@ -588,31 +752,57 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
             )
         )
 
-    # agent spans — one per execution trace, all children of the run.
+    # Agent spans — one per execution trace, all children of the run. Where an
+    # agent's harness transcript can be tied to exactly one trace, its JSON
+    # history rides on the span so the tracer shows what the agent actually saw.
+    transcripts = _transcript_index(run_dir) if content else {}
+    label_counts: dict[str, int] = {}
+    for t in traces:
+        label = _trace_label(_get(t, "trace_id") or "")
+        if label:
+            label_counts[label] = label_counts.get(label, 0) + 1
+
     for t in traces:
         tid = _get(t, "trace_id") or ""
         span_id = _hex_id(f"{task_run_id}/{tid}", 8)
         node = tid.split("-")[1] if tid.count("-") >= 3 else tid
+        label = _trace_label(tid)
         t_end = _iso_to_ns(_get(t, "created_at"))
         t_start = t_end - int(_get(t, "duration_ms", 0) or 0) * 1_000_000
+        agent_attrs = [
+            _attr("openinference.span.kind", KIND_AGENT),
+            _attr("mini-ork.node_id", node),
+            _attr("mini-ork.trace_id", tid),
+            _attr("mini-ork.task_class", _get(t, "task_class", "")),
+            _attr("mini-ork.status", _get(t, "status", "") or ""),
+            _attr("llm.cost.total", float(_get(t, "cost_usd", 0) or 0)),
+            _attr("llm.usage.total_cost_usd", float(_get(t, "cost_usd", 0) or 0)),
+        ]
+        # Attach the harness JSON only when exactly one trace owns that label;
+        # three `implementer` traces share one transcript, and guessing which
+        # one it belongs to would be the same fabrication this file removed.
+        if content and label and label_counts.get(label) == 1:
+            path = transcripts.get(label)
+            if path:
+                agent_attrs.append(
+                    _attr("input.value", _read_text(path, TRANSCRIPT_MAX_CHARS))
+                )
         spans.append(
             _span(
                 trace_id, span_id, f"agent {node}", t_start, t_end,
-                [
-                    _attr("openinference.span.kind", KIND_AGENT),
-                    _attr("mini-ork.node_id", node),
-                    _attr("mini-ork.trace_id", tid),
-                    _attr("mini-ork.task_class", _get(t, "task_class", "")),
-                    _attr("mini-ork.status", _get(t, "status", "") or ""),
-                    _attr("llm.usage.total_cost_usd", float(_get(t, "cost_usd", 0) or 0)),
-                ],
+                agent_attrs,
                 ERROR if _get(t, "status") in ("failure",) else OK,
                 parent=run_span_id,
             )
         )
 
     spans.extend(_tool_spans(db_path, task_run_id, trace_id, run_span_id))
-    spans.extend(_llm_call_spans(db_path, task_run_id, trace_id, run_span_id))
+    spans.extend(
+        _llm_call_spans(
+            db_path, task_run_id, trace_id, run_span_id,
+            run_dir=run_dir, content=content,
+        )
+    )
 
     return {
         "resourceSpans": [

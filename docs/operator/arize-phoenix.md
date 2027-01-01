@@ -56,6 +56,30 @@ The root is named `run`, not `session`: `task_runs` carries no session id
 session id is `llm_calls.session_id`, and it is emitted per call on the LLM
 span as `langfuse.session.id`.
 
+## Prompt, completion and harness history
+
+Content is **on by default** (operator decision 2027-01-01). `MO_OTEL_CONTENT=0`
+withholds it per run. What appears where:
+
+| span | attribute | source |
+|---|---|---|
+| `run` | `input.value` | the run's `kickoff.md` |
+| `run` | `output.value` | `verdict.json`, else the diff size |
+| `llm_call` | `llm.input_messages` / `llm.output_messages` | `sessions/<session_id>.jsonl` — only when `llm_calls.session_id` is set (2,605 of 25,334 calls) |
+| `agent` | `input.value` | `agent-<label>.live.jsonl`, the harness JSON history |
+
+The agent transcript attaches only where `tr-<node>-<label>-<id>` names a label
+that **exactly one** trace in the run owns. A run with three `implementer`
+traces and one `agent-implementer.live.jsonl` gets no attachment on any of
+them — picking one would be a guess. Transcripts are capped at
+`TRANSCRIPT_MAX_CHARS` (12,000) and prompts at `CONTENT_MAX_CHARS` (4,000);
+the complete files stay in the run directory, because a span is not a log
+store and a 10 MB attribute makes the tracer unusable.
+
+Turning content on means **prompt text, including any code or secret that
+reaches a model, is written to the Phoenix database**. It stays local, but it
+is no longer the redacted-by-default behaviour the exporter shipped with.
+
 Attributes are limited to an explicit allowlist: model name, prompt/completion
 token counts, total cost, tool name, statuses, ids and durations. The guard is
 enforced twice — the key must be on `ALLOWED_ATTRIBUTE_KEYS`, and every string

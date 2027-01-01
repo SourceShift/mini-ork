@@ -346,6 +346,95 @@ def test_every_emitted_key_is_allowlisted(db):
             assert attr["key"] in ALLOWED_ATTRIBUTE_KEYS, attr["key"]
 
 
+def _run_dir_with_content(db):
+    """Create runs/<run_id>/ beside the fixture db with a kickoff and a session."""
+    run_dir = Path(db).parent / "runs" / RUN_ID
+    (run_dir / "sessions").mkdir(parents=True, exist_ok=True)
+    (run_dir / "kickoff.md").write_text("KICKOFF: fix the publisher attribution bug")
+    (run_dir / "verdict.json").write_text('{"pass": false, "tests_pass": false}')
+    session = run_dir / "sessions" / "sess-aaa.jsonl"
+    session.write_text(
+        json.dumps({"type": "user", "message": {"content": "PROMPT: why did it fail?"}}) + "\n"
+        + json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "COMPLETION: the transcript replayed mid-way."}]}}) + "\n"
+    )
+    return run_dir
+
+
+def test_content_is_exported_when_available(db):
+    _run_dir_with_content(db)
+    spans = _spans(build_payload(db, RUN_ID))
+    root = spans[0]
+    rattrs = _attrs(root)
+    assert "KICKOFF: fix the publisher" in rattrs["input.value"]["stringValue"]
+    assert "pass" in rattrs["output.value"]["stringValue"]
+
+    call = next(s for s in spans if s["name"] == "llm_call codex_lens")
+    cattrs = _attrs(call)
+    assert "PROMPT: why did it fail?" in cattrs["llm.input_messages"]["stringValue"]
+    assert "COMPLETION: the transcript replayed" in cattrs["llm.output_messages"]["stringValue"]
+
+
+def test_harness_transcript_attaches_to_the_one_agent_that_owns_it(db):
+    """tr-<node>-<label>-<id> joins agent-<label>.live.jsonl, but only when
+    exactly one trace carries that label."""
+    run_dir = Path(db).parent / "runs" / RUN_ID
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "agent-code_impact_lens.live.jsonl").write_text(
+        '{"seq":1,"line":"{\\"type\\":\\"user\\",\\"message\\":{\\"content\\":\\"HARNESS JSON HERE\\"}}"}\n'
+    )
+    con = sqlite3.connect(db)
+    con.execute("UPDATE execution_traces SET trace_id = ? WHERE trace_id = ?",
+                ("tr-researcher-code_impact_lens-1700000010-1", "tr-researcher-1700000010-1"))
+    con.commit()
+    con.close()
+
+    spans = _spans(build_payload(db, RUN_ID))
+    agent = next(s for s in spans if s["name"] == "agent researcher"
+                 and "input.value" in _attrs(s))
+    assert "HARNESS JSON HERE" in _attrs(agent)["input.value"]["stringValue"]
+
+
+def test_ambiguous_label_is_not_attached(db):
+    """Three implementer traces share one transcript; attaching it to each, or
+    to a guessed one, would invent ownership."""
+    run_dir = Path(db).parent / "runs" / RUN_ID
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "agent-implementer.live.jsonl").write_text('{"SHOULD_NOT_APPEAR":1}\n')
+    con = sqlite3.connect(db)
+    con.execute("UPDATE execution_traces SET trace_id = ? WHERE trace_id = ?",
+                ("tr-implementer-implementer-1-1", "tr-researcher-1700000010-1"))
+    con.execute("UPDATE execution_traces SET trace_id = ? WHERE trace_id = ?",
+                ("tr-implementer-implementer-2-2", "tr-reviewer-1700000040-1"))
+    con.commit()
+    con.close()
+    blob = json.dumps(_spans(build_payload(db, RUN_ID)))
+    assert "SHOULD_NOT_APPEAR" not in blob
+
+
+def test_content_can_be_withheld(db, monkeypatch):
+    _run_dir_with_content(db)
+    monkeypatch.setenv("MO_OTEL_CONTENT", "0")
+    spans = _spans(build_payload(db, RUN_ID))
+    blob = json.dumps(spans)
+    assert "KICKOFF:" not in blob
+    assert "PROMPT: why did it fail?" not in blob
+    assert "COMPLETION:" not in blob
+
+
+def test_content_keys_allow_newlines_but_still_reject_nul():
+    attr = _attr("input.value", "line one\nline two")
+    assert "\n" in attr["value"]["stringValue"]
+    with pytest.raises(PrivacyError):
+        _attr("input.value", "bad\x00value")
+
+
+def test_non_content_keys_still_reject_newlines():
+    """The relaxation is scoped to content keys only."""
+    with pytest.raises(PrivacyError):
+        _attr("mini-ork.status", "ok\nmore")
+
+
 def test_guard_rejects_unknown_key():
     with pytest.raises(PrivacyError):
         guard_attributes([{"key": "llm.prompt", "value": {"stringValue": "hi"}}])
