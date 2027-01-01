@@ -242,7 +242,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e .
-          pip install pytest "${{ matrix.req }}"
+          # `renderers` is pinned to 0.4.0 on purpose. verifiers 0.2.0 and
+          # 0.4.0 import `renderers.base.MultiModalData` and
+          # `renderers.OverlongPromptError`, which renderers 0.5.0 removed, and
+          # verifiers declares only `renderers>=0.1.8.dev40` — so an unpinned
+          # install resolves 0.5.0 and the v1 namespace never imports.
+          #
+          # The pin is `==0.4.0`, not `<0.5`: the looser bound still admits
+          # 0.4.2.dev44, which has also dropped `MultiModalData` and fails for
+          # verifiers 0.2.0 exactly the same way. 0.4.0 is the release measured
+          # to work for both ends of the pin.
+          #
+          # This constrains the HARNESS for the pin under test, not mini-ork's
+          # own dependency: `pip install -e .` above still resolves the
+          # package's declared ranges untouched.
+          pip install pytest "${{ matrix.req }}" "renderers==0.4.0"
 
       - name: Crucible runtime tests
         run: |
