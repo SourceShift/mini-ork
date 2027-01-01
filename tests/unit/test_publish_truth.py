@@ -262,6 +262,49 @@ def test_non_gating_verifier_failure_does_not_block(scenario):
     assert _row(s.db)[0] == "published"
 
 
+# ── unresolved reviewer falls back to the run-level verdict (bug 33041) ─────
+
+def test_unresolved_reviewer_falls_back_to_run_level_verdict(scenario):
+    """A reviewer that never resolved ('unknown') is not a rejection.
+
+    The observed run wrote a rubric-shaped review with no pass/fail word, so
+    the engine envelope carried ``verdict: 'unknown'`` while the recipe's own
+    verdict.json said pass and every gating verifier passed. The publisher
+    withheld the commit. The run-level verdict decides in that case.
+    """
+    s = scenario(with_reviewer=True)
+    _write_json(s.run_dir / "review-verdict.json", {"verdict": "unknown"})
+    _write_json(s.run_dir / "verdict.json", {"verdict": "pass", "files_changed": 1})
+    _verifier(s.run_dir, "docs", {"pass": True, "gating": True})
+    _write_json(s.run_dir / "implementer-summary.json", {"files_changed": ["notes.txt"]})
+    head_before = _head(s.repo)
+
+    rc, finish = _publish(s)
+
+    assert (rc, finish) == (0, "done")
+    assert _head(s.repo) != head_before
+    assert _abstain(s.run_dir) is None
+    assert _row(s.db)[0] == "published"
+
+
+def test_explicit_reviewer_fail_blocks_despite_run_level_pass(scenario):
+    """The fallback must never turn a real rejection into an approval."""
+    s = scenario(with_reviewer=True)
+    _write_json(s.run_dir / "review-verdict.json", {"verdict": "fail"})
+    _write_json(s.run_dir / "verdict.json", {"verdict": "pass", "files_changed": 1})
+    _verifier(s.run_dir, "docs", {"pass": True, "gating": True})
+    _write_json(s.run_dir / "implementer-summary.json", {"files_changed": ["notes.txt"]})
+    head_before = _head(s.repo)
+
+    _publish(s)
+
+    assert _head(s.repo) == head_before
+    abstain = _abstain(s.run_dir)
+    assert abstain is not None
+    assert abstain["reason"] == "publish-no-approval"
+    assert _row(s.db)[0] == "failed"
+
+
 # ── reviewer-less recipes ───────────────────────────────────────────────────
 
 def test_reviewer_less_all_verifiers_pass_commits_and_publishes(scenario):

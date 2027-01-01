@@ -77,6 +77,35 @@ def is_rubric_prescreen(path) -> bool:
     return set(data) <= _PRESCREEN_VERDICT_KEYS
 
 
+def _run_level_verdict(run_dir):
+    """The run's own verdict word, or ``''`` when it has none (bug 33041).
+
+    ``run-verdict.json`` is the run-level verdict every run writes;
+    a recipe whose delivery owns the word writes ``verdict.json`` instead
+    (epic-runner delivery does — see ``mini_ork.scheduler._verdict_from_log``,
+    which reads both in this order). Only a WORD or a bare ``pass: true``
+    counts here: a rubric pre-screen is a score, never a verdict, and a file
+    that does not parse stays silent rather than guessing.
+    """
+    for name in ("run-verdict.json", "verdict.json"):
+        path = os.path.join(run_dir, name)
+        if not os.path.isfile(path) or is_rubric_prescreen(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        seen = str(data.get("verdict", "")).strip().lower()
+        if data.get("pass") is True or seen in {"approve", "approved", "pass"}:
+            return "approve"
+        if seen and seen != "unknown":
+            return seen
+    return ""
+
+
 def _recipe_root(root):
     """Base dir for recipe assets. ``main.py`` resolves a recipe against the
     consumer's ``MINI_ORK_HOME`` overlay and threads the winning base via
@@ -552,6 +581,15 @@ def _publisher_try_commit_files(root, target_repo, run_dir, review_file, verdict
             pass
     if verdict != "approve" and (verdict_env or "").strip().lower() in {"approve", "approved", "pass"}:
         verdict = "approve"
+    if verdict in ("", "unknown") and run_dir:
+        # A reviewer that never RESOLVED is not a rejection (bug 33041): a
+        # rubric-shaped review file carries no pass/fail word, so the engine's
+        # envelope reads 'unknown' while the run's own gates already decided.
+        # Fall through to the run-level verdict. An explicit 'fail' above never
+        # reaches here, so fail-closed behaviour for a real rejection is intact.
+        level = _run_level_verdict(run_dir)
+        if level:
+            verdict = level
     if verdict != "approve":
         disp = verdict or (verdict_env or "").strip() or "<none>"
         msg = f"reviewer verdict (resolved: '{disp}') is not APPROVE — no commit"
