@@ -565,6 +565,20 @@ def _publisher_try_commit_files(root, target_repo, run_dir, review_file, verdict
         log(f"  [skip-publish] {msg}")
         _record_publish_abstain(run_dir, "publish-no-target", msg)
         return False
+    # Complete the run's own record BEFORE authorship is decided from it. The
+    # persisted implementer transcript is a checkpoint-time snapshot and the live
+    # sidecar is skipped once it has rotated, so a node that checkpointed mid-way
+    # replayed to an intermediate state and its own change was reported as "a
+    # peer edited it inside the run's window" (bug 54350, test_stats.py). This
+    # only ADDS the calls the run itself recorded; attribution, the final-content
+    # equality and every gate above it are unchanged.
+    try:
+        from mini_ork.stores.session_store import complete_run_transcript  # noqa: PLC0415
+        completed = complete_run_transcript(run_dir, "implementer")
+        if completed:
+            log(f"  [ok] publisher: completed the implementer transcript ({completed})")
+    except Exception as exc:  # noqa: BLE001 — evidence completion must never block delivery
+        log(f"  [warn] publisher: transcript completion skipped ({exc})")
     from mini_ork.cli import publisher_authored_patch as _pap  # noqa: PLC0415
     authored = _pap.resolve_authored_patch(run_dir, repo=target_repo)
     if isinstance(authored, _pap.Abstain):

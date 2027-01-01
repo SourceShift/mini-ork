@@ -387,9 +387,23 @@ def verify_proven(db: str, run_id: str, run_dir: str = "") -> tuple[bool, dict]:
         return False, detail
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
-        rows = con.execute(
-            "SELECT finish_reason, payload_json FROM run_events WHERE run_id = ? AND event_type = 'node_end'",
-            (run_id,)).fetchall()
+        try:
+            rows = con.execute(
+                "SELECT finish_reason, payload_json FROM run_events WHERE run_id = ? AND event_type = 'node_end'",
+                (run_id,)).fetchall()
+        except sqlite3.Error as exc:
+            # A home whose DB predates ``run_events`` cannot prove that a
+            # verifier ran, so the answer is NOT PROVEN — the same fail-closed
+            # reading ``_delegated_to_children`` takes of a missing
+            # ``run_spawns`` table. Raising here would abort the publisher on an
+            # old home and hide the refusal behind a traceback
+            # (test_publisher_delegated_outcome: the publish flow itself calls
+            # this with a DB that has no ``run_events`` table).
+            import sys
+
+            print(f"  [warn] probe_validity: cannot read run_events: {exc}",
+                  file=sys.stderr)
+            return False, detail
     finally:
         con.close()
     for finish_reason, payload in rows:
