@@ -105,7 +105,8 @@ ALLOWED_ATTRIBUTE_KEYS = frozenset(
         "llm.token_count.prompt",
         "llm.token_count.completion",
         "llm.token_count.total",
-        "llm.usage.total_cost_usd",
+        "llm.cost.total",          # OpenInference standard
+        "llm.usage.total_cost_usd",  # retained for existing Langfuse dashboards
         # tool
         "tool.name",
         # session correlation (existing Langfuse dashboards key on this)
@@ -132,13 +133,21 @@ def _truthy(value: str | None) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _env_get(environment, key: str) -> str | None:
+class VaultUnavailable(RuntimeError):
+    """The vault handle could not be read. Distinct from "key is absent"."""
+
+
+def _env_get(environment, key: str, *, loud: bool = False) -> str | None:
     """Read one setting from an explicit environment, else the process env.
 
     ``environment`` is either a mapping (tests) or the vault handle that
     ``vault_environment()`` returns, which exposes ``resolve()`` and not
-    ``get()``. Falling back to ``os.environ`` keeps the historical contract:
-    ``MO_OTEL_EXPORT=0`` in the real environment always opts out.
+    ``get()``.
+
+    A *key that is absent* reads as None and is normal. A *vault that cannot be
+    read at all* is not the same thing: swallowing it would silently disable
+    telemetry for a secure-tier install that keeps MO_PHOENIX in the vault. On
+    the decision path pass ``loud=True`` so the caller can report it instead.
     """
     value = None
     if environment is not None:
@@ -146,7 +155,9 @@ def _env_get(environment, key: str) -> str | None:
         if callable(resolver):
             try:
                 value = resolver(key)
-            except Exception:  # noqa: BLE001 — an unavailable vault reads as unset
+            except Exception as exc:  # noqa: BLE001 — classified, not swallowed
+                if loud:
+                    raise VaultUnavailable(type(exc).__name__) from exc
                 value = None
         else:
             getter = getattr(environment, "get", None)
@@ -283,6 +294,7 @@ def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_pare
             _attr("llm.token_count.prompt", prompt_tokens),
             _attr("llm.token_count.completion", completion_tokens),
             _attr("llm.token_count.total", prompt_tokens + completion_tokens),
+            _attr("llm.cost.total", float(_get(c, "cost_usd", 0) or 0)),
             _attr("llm.usage.total_cost_usd", float(_get(c, "cost_usd", 0) or 0)),
             _attr("mini-ork.task_run_id", task_run_id),
             _attr("mini-ork.node_id", node),
@@ -301,23 +313,62 @@ def _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_pare
     return spans
 
 
+def _tool_entries(raw) -> list[str]:
+    """Tool names from an execution_traces.tool_calls blob.
+
+    The column has held `"[]"` as a *string* (double-encoded), so decode twice.
+    Only the `tool` name is returned: the sibling `input` field carries file
+    paths and search patterns, which must never reach a span attribute.
+    """
+    if raw is None:
+        return []
+    value = raw
+    for _ in range(2):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return []
+    if not isinstance(value, list):
+        return []
+    names: list[str] = []
+    for entry in value:
+        if isinstance(entry, dict):
+            name = entry.get("tool") or entry.get("name")
+            if isinstance(name, str) and name:
+                names.append(name)
+    return names
+
+
 def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
-    """tool spans from tool_receipts. Absent table (old DBs) yields none."""
+    """tool spans from BOTH tool sources.
+
+    ``tool_receipts`` is the structured source but is empty in practice, and
+    ``execution_traces.tool_calls`` is only populated under MO_TRACE_RICH=1 —
+    across 16,651 execution rows exactly 2 carried a non-empty list. A real run
+    therefore yields zero TOOL spans today; that is an upstream capture gap, not
+    an export bug, and the docs say so plainly.
+    """
     spans = []
     try:
         con = connect_readonly(db_path)
         con.row_factory = sqlite3.Row
-        if not _table_exists(con, "tool_receipts"):
-            con.close()
-            return spans
-        rows = con.execute(
-            "SELECT * FROM tool_receipts WHERE run_id = ? ORDER BY created_at",
+        receipts = []
+        if _table_exists(con, "tool_receipts"):
+            receipts = con.execute(
+                "SELECT * FROM tool_receipts WHERE run_id = ? ORDER BY created_at",
+                (task_run_id,),
+            ).fetchall()
+        traces = con.execute(
+            "SELECT trace_id, tool_calls, created_at FROM execution_traces"
+            " WHERE run_id = ? ORDER BY created_at",
             (task_run_id,),
         ).fetchall()
         con.close()
     except sqlite3.Error:
         return spans
-    for r in rows:
+
+    for r in receipts:
         node = _get(r, "node_id", "") or ""
         t_end = _iso_to_ns(_get(r, "created_at"))
         attrs = [
@@ -336,6 +387,30 @@ def _tool_spans(db_path, task_run_id, trace_id, agent_by_node, fallback_parent):
                 parent=agent_by_node.get(node, fallback_parent),
             )
         )
+
+    for t in traces:
+        names = _tool_entries(_get(t, "tool_calls"))
+        if not names:
+            continue
+        tid = _get(t, "trace_id") or ""
+        node = tid.split("-")[1] if tid.count("-") >= 3 else tid
+        t_ns = _iso_to_ns(_get(t, "created_at"))
+        parent = agent_by_node.get(node, fallback_parent)
+        for index, name in enumerate(names):
+            spans.append(
+                _span(
+                    trace_id, _hex_id(f"{task_run_id}/toolcall/{tid}/{index}", 8),
+                    f"tool {name}", t_ns, t_ns,
+                    [
+                        _attr("openinference.span.kind", KIND_TOOL),
+                        _attr("tool.name", name),
+                        _attr("mini-ork.task_run_id", task_run_id),
+                        _attr("mini-ork.node_id", node),
+                    ],
+                    OK,
+                    parent=parent,
+                )
+            )
     return spans
 
 
@@ -358,39 +433,49 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
         con.close()
 
     trace_id = _hex_id(task_run_id, 16)  # proper 32-hex for external tracers
-    session_id = _hex_id(f"{task_run_id}/root", 8)
+    # Root span. Named `run`, not `session`: task_runs carries no session id
+    # (mini_orch_sessions is job/epic-scoped and has no run link), so calling it
+    # a session would assert an identity that does not exist. The one real
+    # session id in reach is llm_calls.session_id, per call, and only that.
+    run_span_id = _hex_id(f"{task_run_id}/root", 8)
 
     start_ns = int((_get(run, "created_at", 0) or 0) * 1e9)
     end_ns = int((_get(run, "ended_at") or _get(run, "updated_at") or 0) * 1e9)
     status = _get(run, "status")
-    session_attrs = [
+    run_attrs = [
         _attr("openinference.span.kind", KIND_CHAIN),
         _attr("mini-ork.task_run_id", task_run_id),
         _attr("mini-ork.task_class", _get(run, "task_class", "")),
         _attr("mini-ork.recipe", _get(run, "recipe", "") or ""),
         _attr("mini-ork.status", status or ""),
+        _attr("llm.cost.total", float(_get(run, "cost_usd", 0) or 0)),
         _attr("llm.usage.total_cost_usd", float(_get(run, "cost_usd", 0) or 0)),
     ]
     spans = [
         _span(
-            trace_id, session_id, f"session {task_run_id}", start_ns, end_ns,
-            session_attrs,
+            trace_id, run_span_id, f"run {task_run_id}", start_ns, end_ns,
+            run_attrs,
             ERROR if status in ("failed", "rolled_back") else OK,
         )
     ]
 
-    # task level: one span per plan decomposition step when the plan is
-    # readable, else a single task span so the required hierarchy always holds.
+    # Task level: one LEAF span per plan decomposition step, child of the run.
+    #
+    # Deliberately leaves. A plan step cannot be tied to an execution node:
+    # decomposition entries carry only id/node_type/description/depends_on,
+    # execution_traces has no node column (the node is parsed out of
+    # `tr-<node>-<ts>-<pid>`), and node_type repeats — a real plan has two
+    # `researcher` and two `implementer` steps for one node name. Parenting
+    # agents onto a step would therefore invent an attribution the data does
+    # not support, so task spans stay leaves and agents hang off the run.
     plan_tasks = _plan_task_ids(_get(run, "plan_path"))
     if not plan_tasks:
         plan_tasks = [_get(run, "task_class", "task") or "task"]
-    task_span_ids: dict[str, str] = {}
     for name in plan_tasks:
-        sid = _hex_id(f"{task_run_id}/task/{name}", 8)
-        task_span_ids[name] = sid
         spans.append(
             _span(
-                trace_id, sid, f"task {name}", start_ns, end_ns,
+                trace_id, _hex_id(f"{task_run_id}/task/{name}", 8),
+                f"task {name}", start_ns, end_ns,
                 [
                     _attr("openinference.span.kind", KIND_CHAIN),
                     _attr("mini-ork.plan_task_id", name),
@@ -398,10 +483,9 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
                     _attr("mini-ork.status", status or ""),
                 ],
                 ERROR if status in ("failed", "rolled_back") else OK,
-                parent=session_id,
+                parent=run_span_id,
             )
         )
-    default_task = task_span_ids[plan_tasks[0]]
 
     # agent spans, keyed by node name (tr-<node>-<ts>-<pid>) so tool receipts
     # and llm_calls can parent onto them via the node suffix.
@@ -425,15 +509,15 @@ def build_payload(db_path: str, task_run_id: str) -> dict:
                     _attr("llm.usage.total_cost_usd", float(_get(t, "cost_usd", 0) or 0)),
                 ],
                 ERROR if _get(t, "status") in ("failure",) else OK,
-                parent=default_task,
+                parent=run_span_id,
             )
         )
 
     spans.extend(
-        _tool_spans(db_path, task_run_id, trace_id, agent_by_node, default_task)
+        _tool_spans(db_path, task_run_id, trace_id, agent_by_node, run_span_id)
     )
     spans.extend(
-        _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, default_task)
+        _llm_call_spans(db_path, task_run_id, trace_id, agent_by_node, run_span_id)
     )
 
     return {
@@ -636,9 +720,22 @@ def _deliver(payload: dict, dry_run: bool, *, backend: str = BACKEND_LANGFUSE,
 
 
 def _selected_backend(environment=None) -> str | None:
-    """Which backend to use, or None when telemetry is off. Cheap: env only."""
-    if _truthy(_env_get(environment, "MO_PHOENIX")):
-        return BACKEND_PHOENIX
+    """Which backend to use, or None when telemetry is off.
+
+    The Phoenix flag is read with ``loud=True``: an unreadable vault must not be
+    mistaken for "Phoenix is off". The Langfuse probe below keeps its
+    long-standing auto-detect semantics — it is only reached on the live hook
+    path, never when ``MO_OTEL_EXPORT=0``.
+    """
+    try:
+        if _truthy(_env_get(environment, "MO_PHOENIX", loud=True)):
+            return BACKEND_PHOENIX
+    except VaultUnavailable as exc:
+        print(
+            f"otel_export: vault unavailable — no export ({exc})",
+            file=sys.stderr,
+        )
+        return None
     if _credentials(environment) is not None:
         return BACKEND_LANGFUSE
     return None
@@ -671,7 +768,10 @@ def export_after_run(
     Returns immediately when neither backend is configured — no socket, no
     database read, no span building. ``MO_OTEL_EXPORT=0`` opts out entirely.
     """
-    if _env_get(environment, "MO_OTEL_EXPORT") == "0":
+    # Read the opt-out from the real environment only. Probing the vault here
+    # would make "off" cost a vault read, and MO_OTEL_EXPORT is an operator
+    # switch that belongs in the process env, not in a secret store.
+    if os.environ.get("MO_OTEL_EXPORT") == "0":
         return False
     try:
         backend = _selected_backend(environment)

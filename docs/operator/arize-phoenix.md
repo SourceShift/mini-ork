@@ -13,12 +13,26 @@ This page is the operator guide. The exporter itself is
 A span tree per run, shaped for OpenInference:
 
 ```
-session  <run id>          openinference.span.kind = CHAIN
-  task   <plan step>       CHAIN         (one per plan decomposition step)
-    agent <node>           AGENT         (one per execution_trace)
-      tool <tool name>     TOOL          (one per tool_receipt)
-      llm_call <node>      LLM           (one per llm_calls row)
+run  <run id>              openinference.span.kind = CHAIN
+  task   <plan step>       CHAIN   leaf — one per plan decomposition step
+  agent  <node>            AGENT   one per execution_trace
+    tool   <tool name>     TOOL    when the run recorded one
+    llm_call <node>        LLM     one per llm_calls row
 ```
+
+**Why task spans are leaves.** A plan step cannot be tied to an execution node:
+decomposition entries carry only `id` / `node_type` / `description` /
+`depends_on`, `execution_traces` has no node column (the node is parsed out of
+`tr-<node>-<ts>-<pid>`), and `node_type` repeats — a real plan has two
+`researcher` and two `implementer` steps for one node name. Parenting an agent
+onto a step would invent an attribution the data does not support, so agents
+hang off the run and task spans stay leaves. An `llm_call` parents to its agent
+when the node names match, and to the run otherwise — never to a task.
+
+The root is named `run`, not `session`: `task_runs` carries no session id
+(`mini_orch_sessions` is job/epic-scoped with no run link). The one real
+session id is `llm_calls.session_id`, and it is emitted per call on the LLM
+span as `langfuse.session.id`.
 
 Attributes are limited to an explicit allowlist: model name, prompt/completion
 token counts, total cost, tool name, statuses, ids and durations.
@@ -47,6 +61,21 @@ docker run -d --name mo-phoenix -p 6006:6006 \
 
 UI: <http://localhost:6006>
 
+**Check who actually owns the port before you trust a `docker ps` row.** A
+container publishing `0.0.0.0:6006` and a separate process listening on
+`127.0.0.1:6006` can both exist — the binding is address-specific, so
+`docker run -p 6006:6006` succeeds even when `localhost` is already taken.
+`localhost` resolves to `127.0.0.1`, so the *other* process serves every
+request and your container receives nothing:
+
+```bash
+lsof -nP -iTCP@127.0.0.1:6006 -sTCP:LISTEN   # the process localhost really hits
+ps -o command= -p <pid>                       # confirm it is the one you think
+```
+
+Either process is a valid local Phoenix; the point is to know which one you
+are exporting to, because the docker row in `docker ps` proves neither.
+
 No Docker on the box? Phoenix is also a pure-Python package. Use a throwaway
 venv **outside** the repo so mini-ork gains no dependency:
 
@@ -59,8 +88,19 @@ PHOENIX_ENABLE_AUTH=False PHOENIX_SQL_DATABASE_URL="sqlite:////tmp/phoenix.db" \
 
 ## Turn it on
 
-The backend is **off** unless you ask for it. With it off, the post-run hook
-returns before reading the database — no socket, no span building, no cost.
+The backend is **off** unless you ask for it. What "off" guarantees, and what
+it does not:
+
+| you set | guaranteed |
+|---|---|
+| `MO_PHOENIX` unset, no Langfuse keys | no DB read, no span building, no socket |
+| `MO_OTEL_EXPORT=0` | the above, **and no vault access at all** — the opt-out is read from the process environment before any vault call |
+
+Langfuse deliberately keeps its long-standing auto-detect: the vault is probed
+on the live hook path to decide whether to export. That probe predates the
+Phoenix backend and is not skipped. If the vault cannot be read at all, the
+hook says so on stderr (`vault unavailable — no export (…)`) instead of
+reporting "off" — an unreadable vault and an absent key are different things.
 
 ```bash
 export MO_PHOENIX=1                          # enable the Phoenix backend
@@ -94,18 +134,31 @@ Runs started with `MO_PHOENIX=1` exported automatically at the end, via
 
 Trace `e130f91f4eeb33d140f98c8562471181` is the real run
 `run-1798806796-92138` (a `framework-edit` run), exported with the command
-above — **18 spans**: 1 session, 6 tasks (one per plan step), 5 agents,
-6 `llm_call`s.
+above — **21 spans**: 1 `run`, 6 tasks (one per plan step), 6 agents,
+8 `llm_call`s, 0 tools.
 
 ![Phoenix span tree for run-1798806796-92138](../assets/arize-phoenix-trace-tree.png)
 
-Phoenix reports the same count back, which is the check worth trusting:
+The count is read back from Phoenix, never taken from the POST's 200:
 
 ```bash
 curl -s localhost:6006/graphql -H 'content-type: application/json' \
   -d '{"query":"{ getTraceByOtelId(traceId:\"e130f91f4eeb33d140f98c8562471181\"){ traceId numSpans } }"}'
-# {"data":{"getTraceByOtelId":{"traceId":"e130f91f4eeb33d140f98c8562471181","numSpans":18}}}
 ```
+
+Parentage was verified from Phoenix's own sqlite file rather than the UI. In
+that trace every `agent` and every `task` span parents to the root span
+`76c6706403829c54`, and no span is parented to a task span. Note that Phoenix
+stores `spans.parent_id` as the **OTel parent span id**, not as an internal row
+id — comparing it to a row id silently yields "nothing is parented correctly".
+
+**No TOOL spans, and that is the honest result.** Two tool sources are read:
+`tool_receipts` (empty in practice) and `execution_traces.tool_calls`, which is
+only populated under `MO_TRACE_RICH=1` — across 16,651 `execution_traces` rows
+exactly **2** ever carried a non-empty list, and one of those stores `"[]"` as
+a *string*. Spans built from that column carry only the tool name; its sibling
+`input` field holds file paths and search patterns and is deliberately dropped.
+Closing this needs upstream capture, not an exporter change.
 
 The trace id is deterministic: `sha256(run_id)[:32]`, so you can compute it
 without the exporter.
@@ -125,5 +178,7 @@ serves the Langfuse backend and `--dry-run`.
 | `415 Unsupported content type` | posted OTLP/JSON | exporter already sends protobuf; check you are not `curl`ing JSON at `/v1/traces` |
 | `422 invalid ExportTraceServiceRequest` | malformed protobuf | check `to_protobuf` tests; a resource attribute emitted outside its `Resource` message produces exactly this |
 | Export says 200 but UI shows nothing | Phoenix auth is on | restart with `PHOENIX_ENABLE_AUTH=False` |
+| Re-export changes nothing | Phoenix **keeps the first ingest** for a span id | span and trace ids are deterministic, so a re-export is ignored. Purge the trace before re-ingesting, or you will verify stale parentage and think your fix did not apply |
 | Traces vanish after a restart | no persistent DB | set `PHOENIX_SQL_DATABASE_URL` |
-| No `tool` spans | the run recorded no tool receipts | `tool_receipts` is empty for most runs today; the level is covered by tests, not live data |
+| No `tool` spans | the run recorded no tool calls | `tool_receipts` is empty and `tool_calls` is only written under `MO_TRACE_RICH=1` (2 of 16,651 rows). Covered by tests, not by live data |
+| Export looks fine but the UI disagrees | `localhost` served by a different process | `lsof -nP -iTCP@127.0.0.1:6006 -sTCP:LISTEN` and confirm the pid |

@@ -48,7 +48,7 @@ def db(tmp_path):
         CREATE TABLE execution_traces (
           trace_id TEXT PRIMARY KEY, run_id TEXT, task_class TEXT,
           cost_usd REAL, duration_ms INTEGER, status TEXT, created_at TEXT,
-          files_read TEXT, files_written TEXT
+          files_read TEXT, files_written TEXT, tool_calls TEXT
         );
         CREATE TABLE llm_calls (
           id INTEGER PRIMARY KEY, run_id TEXT, feature_name TEXT, model_id TEXT,
@@ -69,12 +69,12 @@ def db(tmp_path):
          1700000000, 1700000100, 1700000100, None, SECRET_PROMPT),
     )
     con.executemany(
-        "INSERT INTO execution_traces VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO execution_traces VALUES (?,?,?,?,?,?,?,?,?,?)",
         [
             ("tr-researcher-1700000010-1", RUN_ID, "obs_smoke", 0.30, 25000,
-             "success", "2023-11-14T22:13:55.000Z", SECRET_PATH, SECRET_PATH),
+             "success", "2023-11-14T22:13:55.000Z", SECRET_PATH, SECRET_PATH, "[]"),
             ("tr-reviewer-1700000040-1", RUN_ID, "obs_smoke", 0.12, 9000,
-             "failure", "2023-11-14T22:14:25.000Z", "", ""),
+             "failure", "2023-11-14T22:14:25.000Z", "", "", "[]"),
         ],
     )
     con.executemany(
@@ -125,7 +125,7 @@ def test_span_tree_shape(db):
     assert len(spans) == 8
 
     root = spans[0]
-    assert root["name"] == f"session {RUN_ID}"
+    assert root["name"] == f"run {RUN_ID}"
     assert "parentSpanId" not in root
     assert re.fullmatch(r"[0-9a-f]{32}", root["traceId"])
     assert re.fullmatch(r"[0-9a-f]{16}", root["spanId"])
@@ -138,7 +138,9 @@ def test_span_tree_shape(db):
     agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
     assert set(agents) == {"agent researcher", "agent reviewer"}
     for a in agents.values():
-        assert a["parentSpanId"] == tasks[0]["spanId"]
+        # agents hang off the run: no plan step can be attributed to an
+        # execution node, so defaulting them into a task would be an invention
+        assert a["parentSpanId"] == root["spanId"]
         assert a["traceId"] == root["traceId"]
         assert _attrs(a)["openinference.span.kind"]["stringValue"] == "AGENT"
     assert agents["agent reviewer"]["status"]["code"] == 2  # failure -> ERROR
@@ -163,9 +165,59 @@ def test_tool_spans(db):
     assert tools["tool run_tests"]["status"]["code"] == 2
 
 
+def test_tool_calls_column_is_a_second_source(db):
+    """execution_traces.tool_calls holds [{"tool": ..., "input": {...}}]. Only
+    the tool name may be exported — `input` carries paths and search patterns."""
+    con = sqlite3.connect(db)
+    con.execute(
+        "UPDATE execution_traces SET tool_calls = ? WHERE trace_id = ?",
+        (
+            json.dumps([
+                {"tool": "Read", "input": {"file_path": SECRET_PATH}},
+                {"tool": "Grep", "input": {"pattern": SECRET_PROMPT}},
+            ]),
+            "tr-reviewer-1700000040-1",
+        ),
+    )
+    con.commit()
+    con.close()
+
+    payload = build_payload(db, RUN_ID)
+    spans = _spans(payload)
+    names = {s["name"] for s in spans if s["name"].startswith("tool ")}
+    assert {"tool Read", "tool Grep"} <= names
+    # the fixture also has two tool_receipts rows, so both sources are present
+    assert {"tool read_file", "tool run_tests"} <= names
+
+    blob = json.dumps(payload)
+    assert SECRET_PATH not in blob
+    assert SECRET_PROMPT not in blob
+
+    # a tool_calls span parents to the agent that produced it
+    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
+    read = next(s for s in spans if s["name"] == "tool Read")
+    assert read["parentSpanId"] == agents["agent reviewer"]["spanId"]
+
+
+def test_double_encoded_empty_tool_calls_yields_none(db):
+    """The column has held '"[]"' as a string; that must not become a span."""
+    con = sqlite3.connect(db)
+    con.execute(
+        "UPDATE execution_traces SET tool_calls = ? WHERE trace_id = ?",
+        ('"[]"', "tr-reviewer-1700000040-1"),
+    )
+    con.commit()
+    con.close()
+    names = {s["name"] for s in _spans(build_payload(db, RUN_ID))}
+    assert not any(n in {"tool []", "tool None"} for n in names)
+
+
 def test_task_spans_come_from_plan(db, tmp_path):
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"decomposition": [{"id": "step-a"}, {"id": "step-b"}]}))
+    plan.write_text(json.dumps({"decomposition": [
+        {"id": "step-a", "node_type": "researcher"},
+        {"id": "step-b", "node_type": "researcher"},
+    ]}))
     con = sqlite3.connect(db)
     con.execute("UPDATE task_runs SET plan_path = ? WHERE id = ?", (str(plan), RUN_ID))
     con.commit()
@@ -174,9 +226,59 @@ def test_task_spans_come_from_plan(db, tmp_path):
     spans = _spans(build_payload(db, RUN_ID))
     tasks = sorted(s["name"] for s in spans if s["name"].startswith("task "))
     assert tasks == ["task step-a", "task step-b"]
-    session = spans[0]
+    root = spans[0]
     for t in (s for s in spans if s["name"].startswith("task ")):
-        assert t["parentSpanId"] == session["spanId"]
+        assert t["parentSpanId"] == root["spanId"]
+
+
+def test_no_span_is_parented_to_an_arbitrary_plan_task(db, tmp_path):
+    """Regression: agents/llm/tool spans used to be parented to
+    task_span_ids[plan_tasks[0]], which made one task look like the owner of
+    every execution while the other tasks owned nothing. With no true
+    step<->node attribution, nothing may hang off a task span."""
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"decomposition": [
+        {"id": "first-step", "node_type": "researcher"},
+        {"id": "second-step", "node_type": "implementer"},
+    ]}))
+    con = sqlite3.connect(db)
+    con.execute("UPDATE task_runs SET plan_path = ? WHERE id = ?", (str(plan), RUN_ID))
+    con.commit()
+    con.close()
+
+    spans = _spans(build_payload(db, RUN_ID))
+    root = spans[0]
+    task_ids = {s["spanId"] for s in spans if s["name"].startswith("task ")}
+
+    agent_ids = {s["spanId"] for s in spans if s["name"].startswith("agent ")}
+
+    # Nothing may hang off a task span: that attribution does not exist.
+    for s in spans:
+        assert s.get("parentSpanId") not in task_ids, s["name"]
+
+    # Agents hang off the run; llm/tool nest under their agent or the run.
+    for s in spans:
+        if s["name"].startswith("agent "):
+            assert s["parentSpanId"] == root["spanId"], s["name"]
+        elif s["name"].startswith(("llm_call ", "tool ")):
+            assert s["parentSpanId"] in agent_ids | {root["spanId"]}, s["name"]
+
+    # and the task spans are leaves
+    owned = {s.get("parentSpanId") for s in spans}
+    for span_id in task_ids:
+        assert span_id not in owned, "a task span owns a child"
+
+
+def test_agent_and_llm_parents_are_the_run_span(db):
+    spans = _spans(build_payload(db, RUN_ID))
+    root = spans[0]
+    for s in spans:
+        if s["name"].startswith("agent "):
+            assert s["parentSpanId"] == root["spanId"]
+    # llm spans still nest under their agent when one exists
+    agents = {s["name"]: s for s in spans if s["name"].startswith("agent ")}
+    call = next(s for s in spans if s["name"] == "llm_call researcher")
+    assert call["parentSpanId"] == agents["agent researcher"]["spanId"]
 
 
 def test_llm_call_attributes(db):
@@ -187,6 +289,8 @@ def test_llm_call_attributes(db):
     assert attrs["llm.token_count.prompt"]["intValue"] == "1200"
     assert attrs["llm.token_count.completion"]["intValue"] == "340"
     assert attrs["llm.token_count.total"]["intValue"] == "1540"
+    # OpenInference key, plus the older one kept for existing dashboards
+    assert attrs["llm.cost.total"]["doubleValue"] == 0.30
     assert attrs["llm.usage.total_cost_usd"]["doubleValue"] == 0.30
     assert attrs["langfuse.session.id"]["stringValue"] == "sess-aaa"
     # timestamps: end - duration == start
@@ -265,6 +369,45 @@ def test_export_reports_bad_phoenix_endpoint(db, monkeypatch, capsys):
 
 
 # ── zero overhead + existing behaviour ───────────────────────────────────────
+
+
+class _BoobyTrappedVault:
+    """A vault handle that explodes if anything touches it."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def resolve(self, key):
+        self.calls += 1
+        raise RuntimeError("vault backend is down")
+
+
+def test_opt_out_does_no_vault_work(monkeypatch, tmp_path):
+    """MO_OTEL_EXPORT=0 must return before any vault call, DB read or socket."""
+    monkeypatch.setenv("MO_OTEL_EXPORT", "0")
+    trap = _BoobyTrappedVault()
+    missing = str(tmp_path / "does-not-exist.db")
+    assert export_after_run(RUN_ID, missing, environment=trap) is False
+    assert trap.calls == 0
+
+
+def test_vault_outage_is_loud_not_silent(monkeypatch, tmp_path, capsys):
+    """An unreadable vault must not read as 'Phoenix is off'. The old code
+    swallowed the exception and fell back to os.environ, silently disabling
+    telemetry for a secure-tier install whose MO_PHOENIX lives in the vault."""
+    trap = _BoobyTrappedVault()
+    missing = str(tmp_path / "does-not-exist.db")
+    assert export_after_run(RUN_ID, missing, environment=trap) is False
+    err = capsys.readouterr().err
+    assert "vault unavailable" in err
+    assert trap.calls >= 1
+
+
+def test_vault_outage_does_not_raise(monkeypatch, tmp_path):
+    """Loud, but the hook is best-effort: it must still return, not throw."""
+    trap = _BoobyTrappedVault()
+    missing = str(tmp_path / "does-not-exist.db")
+    assert export_after_run(RUN_ID, missing, environment=trap) is False
 
 
 def test_export_after_run_is_noop_and_touches_no_db(monkeypatch, tmp_path):

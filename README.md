@@ -371,9 +371,11 @@ export MO_PHOENIX_ENDPOINT=http://localhost:6006      # default
 python3 -m mini_ork.otel_export <run_id> --db .mini-ork/state.db --backend phoenix
 ```
 
-The tree is `session -> task -> agent -> tool / llm_call`, with
+The tree is `run -> task` and `run -> agent -> tool / llm_call`, with
 OpenInference span kinds and attributes limited to ids, model name, token
-counts, cost, tool names and statuses. Prompts, completions, file contents,
+counts, cost, tool names and statuses. Task spans are leaves on purpose: a plan
+step cannot be attributed to an execution node, so agents are never nested under
+a guessed one. Prompts, completions, file contents,
 environment variables and paths are never exported — an explicit allowlist
 enforced by `guard_attributes()` and a test.
 
