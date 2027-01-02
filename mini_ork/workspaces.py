@@ -51,6 +51,14 @@ class Workspace:
     #: existed still load and still describe themselves truthfully — those runs
     #: really did branch from HEAD.
     base_source: str = "HEAD"
+    #: How many commits ``origin/main`` was ahead of the launching checkout when
+    #: this worktree was created, and that checkout's HEAD. Both are 0/"" for a
+    #: fresh record read back by ``load`` — placement only warns on create.
+    base_behind: int = 0
+    base_head: str = ""
+    #: The ``MO_STALE_BASE`` policy in force at creation, so placement reports
+    #: the decision that was actually made instead of re-reading the environment.
+    stale_policy: str = "warn"
     #: ``True`` when the workspace adopted an existing linked worktree
     #: (``adopt``) instead of minting a new one (``create``). ``merge`` and
     #: ``discard`` branch on this — Zed owns the worktree and the branch.
@@ -326,8 +334,51 @@ def _read_record(home: Path, run_id: str) -> dict[str, Any] | None:
         return None
 
 
+STALE_BASE_ENV = "MO_STALE_BASE"
+STALE_BASE_POLICIES = ("warn", "refuse", "allow")
+
+
+def stale_base_policy(env: Mapping[str, str] | None = None) -> str:
+    """``MO_STALE_BASE``: ``warn`` (default) | ``refuse`` | ``allow``.
+
+    An unrecognised value raises rather than falling back to a default. A typo
+    that silently became "warn" would be invisible in exactly the environments
+    that bothered to set it — and those are the strict ones.
+    """
+    src = os.environ if env is None else env
+    raw = src.get(STALE_BASE_ENV)
+    text = "" if raw is None else str(raw).strip().lower()
+    if not text:
+        return "warn"
+    if text not in STALE_BASE_POLICIES:
+        raise ValueError(
+            f"{STALE_BASE_ENV}={raw!r} is not a recognised policy; use one of: "
+            + ", ".join(STALE_BASE_POLICIES)
+        )
+    return text
+
+
+def commits_behind(project: Path, head: str, origin_main: str) -> int:
+    """How many commits ``origin_main`` is ahead of ``head``; 0 when not behind.
+
+    Counted from refs already on disk — nothing here fetches.
+    """
+    rc, out, _ = _git(["rev-list", "--count", f"{head}..{origin_main}"], project)
+    if rc != 0:
+        return 0
+    try:
+        return max(0, int(out.strip() or 0))
+    except ValueError:
+        return 0
+
+
 def create(
-    project: Path, home: Path, run_id: str, *, name: str | None = None
+    project: Path,
+    home: Path,
+    run_id: str,
+    *,
+    name: str | None = None,
+    stale_policy: str | None = None,
 ) -> Workspace:
     """Mint a fresh task worktree on its own ``mini-ork/<run_id>`` branch.
 
@@ -378,11 +429,34 @@ def create(
         ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], project
     )
     origin_main = origin_main.strip()
+    behind_count = 0
     if rc == 0 and origin_main:
         behind, _, _ = _git(["merge-base", "--is-ancestor", head, origin_main], project)
         if behind == 0:
             base_sha = origin_main
             base_source = "origin/main"
+            behind_count = commits_behind(project, head, origin_main)
+
+    # MO_STALE_BASE decides what a behind checkout means. Read once, here, so a
+    # typo is caught on every run rather than only on the runs that happen to be
+    # stale.
+    # Placement passes the policy it read from ITS environment, so the value
+    # under test is the one the caller saw rather than a second read of
+    # os.environ. Direct callers get the declared default from the environment.
+    policy = stale_base_policy() if stale_policy is None else stale_policy
+    if policy not in STALE_BASE_POLICIES:
+        raise ValueError(
+            f"{STALE_BASE_ENV}={policy!r} is not a recognised policy; use one of: "
+            + ", ".join(STALE_BASE_POLICIES)
+        )
+    if behind_count > 0 and policy == "refuse":
+        # Raised BEFORE `git worktree add`, so a refusal leaves nothing behind.
+        raise RuntimeError(
+            f"refusing to start {run_id}: HEAD {head[:12]} is "
+            f"{behind_count} commit(s) behind origin/main {origin_main[:12]}. "
+            "Run `git fetch` and retry, or set "
+            f"{STALE_BASE_ENV}=allow to run from the stale checkout anyway."
+        )
     # Resolve the directory of the project's main checkout (NOT the project
     # path itself — a linked worktree passed as ``project`` should still
     # mint the new worktree under the main checkout's worktree_dir).
@@ -414,6 +488,9 @@ def create(
         base_branch=base_branch,
         base_sha=base_sha,
         base_source=base_source,
+        base_behind=behind_count,
+        base_head=head,
+        stale_policy=policy,
         project=main,
         home=home,
     )

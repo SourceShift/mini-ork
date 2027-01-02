@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping
@@ -152,8 +153,14 @@ def prepare(run_dir: str, roots, *, env: Mapping[str, str] | None = None):
         # Idempotent: a resumed run keeps the checkout it started in, exactly as
         # persist_run_roots promises for roots.
         return replace(roots, target=str(existing.path), placement="worktree")
+    # Read once, here, from the environment this call was given — the same one
+    # `declared()` above saw. An unrecognised value raises out of this call
+    # rather than being swallowed into the worktree failure text below.
+    policy = workspaces.stale_base_policy(src)
     try:
-        ws = workspaces.create(Path(roots.target), Path(home), run_id)
+        ws = workspaces.create(
+            Path(roots.target), Path(home), run_id, stale_policy=policy
+        )
     except RuntimeError as exc:
         raise PlacementError(
             f"worktree placement was declared for {run_id} but the worktree could not "
@@ -162,4 +169,15 @@ def prepare(run_dir: str, roots, *, env: Mapping[str, str] | None = None):
             f"checkout would grade this run on a tree other sessions also edit. "
             f"Set {SPLIT_ENV}=0 to run in place deliberately."
         ) from exc
+    # The run was started from a checkout that was behind origin/main. It based
+    # on origin/main anyway (M1-1a), so the tree is right — but the operator's
+    # own checkout is stale and will keep producing stale review/merge context
+    # until it is updated. One line, only when the policy says warn, only when
+    # there is something to say.
+    if ws.base_behind and ws.stale_policy == "warn":
+        sys.stderr.write(
+            f"[workspace] run {run_id} based on origin/main {ws.base_sha[:12]} "
+            f"(HEAD {ws.base_head[:12]} is {ws.base_behind} commit(s) behind); "
+            "fetch or rebase when convenient\n"
+        )
     return replace(roots, target=str(ws.path), placement="worktree")
