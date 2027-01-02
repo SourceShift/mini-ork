@@ -651,6 +651,25 @@ def _artifact_summary_without(run_dir: str, ignored: set[str]) -> str:
         shutil.rmtree(view, ignore_errors=True)
 
 
+def may_build_panel_verdict(meta: dict) -> bool:
+    """Whether a rubric payload may become a promotion-gate panel score.
+
+    A parse-error payload never may, even when item salvage recovered a score:
+    the score is recorded evidence, `parse_error` is the caveat. The old `-1`
+    score sentinel enforced this by accident — every parse-error payload failed
+    the `score != -1` test — so removing the sentinel removed the protection.
+    Without this guard a 2-of-3 fragment of an 8-item rubric becomes a 25/100
+    promotion score, which is a partial set scaled to look complete.
+
+    A negative score is still refused for artefacts written before the sentinel
+    was removed.
+    """
+    score = meta.get("score", -1)
+    if score is None or score == -1 or score < 0:
+        return False
+    return not meta.get("parse_error")
+
+
 def mo_rubric_run_score(
     kickoff_path: str,
     run_dir: str,
@@ -787,7 +806,7 @@ def mo_rubric_run_score(
     # replaced by {panel_score, pass, source: rubric-prescreen}). Existing
     # keys stay authoritative (setdefault); the payload also lands under a
     # namespaced "prescreen" key so the score is refreshable on re-runs.
-    if score != -1:
+    if may_build_panel_verdict(meta):
         prescreen = build_panel_verdict(int(score), passed, task_class)
         existing: dict = {}
         try:

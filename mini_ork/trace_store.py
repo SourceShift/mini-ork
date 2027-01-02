@@ -382,14 +382,21 @@ def grade_run_reward(run_dir: str, run_id: str, db: str | None = None) -> int:
     try:
         with open(rubric_path, encoding="utf-8") as fh:
             rubric = json.load(fh)
-        score = float(rubric.get("score"))
+        # `score` is ABSENT when the document parsed into nothing salvageable —
+        # absence, not a sentinel, so read it as "no score" rather than relying
+        # on float() raising.
+        raw_score = rubric.get("score")
+        score = float(raw_score) if raw_score is not None else None
     except (ValueError, TypeError, KeyError, OSError):
         return 0
-    # A rubric that failed to parse writes {"parse_error": true, "score": -1}.
-    # That -1 is a grader-failure SENTINEL, not a real 0/8 — normalizing it would
-    # stamp reward_g=-1 on every trace of the run, punishing the whole run for the
-    # grader's own failure and poisoning the GRPO signal. No-op instead.
-    if rubric.get("parse_error") or score < 0:
+    # A rubric that failed to parse carries parse_error: true. That is a
+    # grader-failure flag, not a real 0/8 — normalizing it would stamp
+    # reward_g=-1 on every trace of the run, punishing the whole run for the
+    # grader's own failure and poisoning the GRPO signal. Excluded from reward
+    # in BOTH shapes: a salvaged rubric still has a score (recorded evidence)
+    # but parse_error stays true (the caveat). Negative scores are also skipped
+    # for artefacts written before the sentinel was removed.
+    if rubric.get("parse_error") or score is None or score < 0:
         return 0
     val = max(0.0, min(1.0, score / 8.0))
     anchor = 0.5

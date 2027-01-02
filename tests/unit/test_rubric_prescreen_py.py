@@ -408,9 +408,12 @@ def test_build_parse_error_payload():
     diag = "the last 800 chars of model output — e.g. truncated"
     log_path = "/tmp/iter-1/rubric.log"
 
+    # `score` is ABSENT here, not -1. The sentinel made every consumer learn a
+    # magic number, and "score present ⇔ salvaged" is the contract now: nothing
+    # was salvaged, so there is no score to report. `parse_error` still marks
+    # the document as a grader failure, and trace_store still excludes it.
     assert rp.build_parse_error_payload(diag=diag, log_path=log_path) == {
         "pass": False,
-        "score": -1,
         "parse_error": True,
         "items": [],
         "parse_error_diagnostic": diag,
@@ -420,7 +423,6 @@ def test_build_parse_error_payload():
     # No-log_path variant (the dispatch-failure branch): hint omitted.
     assert rp.build_parse_error_payload(diag=diag, log_path=None) == {
         "pass": False,
-        "score": -1,
         "parse_error": True,
         "items": [],
         "parse_error_diagnostic": diag,
@@ -530,3 +532,42 @@ def test_run_score_fresh_dir_keeps_prescreen_shape(tmp_path, monkeypatch):
     assert doc["panel_score"] == 25.0
     assert doc["pass"] is False
     assert doc["prescreen"]["panel_score"] == 25.0
+
+
+# ── R6: a salvaged parse-error rubric never becomes a promotion score ───────
+#
+# Removing the `-1` score sentinel removed an ACCIDENTAL guard: every
+# parse-error payload used to fail `score != -1`, so none ever reached
+# build_panel_verdict. Item salvage gives such a payload a score again, so the
+# exclusion has to be stated. Without it, 2 PASS recovered from a 3-item
+# fragment of an 8-item rubric becomes a 25/100 promotion score.
+
+
+def test_r6_salvaged_parse_error_never_builds_a_panel_verdict():
+    from mini_ork.gates.rubric_scoring import build_parse_error_payload
+
+    payload = build_parse_error_payload(diag="truncated", salvaged=[
+        {"label": "tests pass", "verdict": "PASS"},
+        {"label": "docs updated", "verdict": "FAIL"},
+        {"label": "no regressions", "verdict": "PASS"},
+    ])
+    # the dangerous shape: a score IS present, so `score != -1` alone is true
+    assert payload["score"] == 2
+    assert payload["parse_error"] is True
+    assert rp.may_build_panel_verdict(payload) is False
+
+
+def test_r6b_a_normal_rubric_still_builds_the_panel_verdict():
+    assert rp.may_build_panel_verdict({"pass": True, "score": 6}) is True
+
+
+def test_r6c_the_old_sentinel_shape_is_still_refused():
+    """Artefacts written before the sentinel was removed keep being excluded."""
+    assert rp.may_build_panel_verdict({"pass": False, "score": -1,
+                                       "parse_error": True}) is False
+    assert rp.may_build_panel_verdict({"pass": False, "score": -1}) is False
+
+
+def test_r6d_a_salvaged_payload_without_parse_error_would_pass_which_is_why_it_is_guarded():
+    """The guard keys on parse_error, not on how the score was produced."""
+    assert rp.may_build_panel_verdict({"score": 2, "salvaged_items": True}) is True

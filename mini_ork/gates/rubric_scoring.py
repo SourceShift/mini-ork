@@ -343,26 +343,95 @@ def artifact_summary(run_dir: str, max_chars: int = 12000) -> str:
 # JSON payload builders
 # ─────────────────────────────────────────────────────────────────────────────
 
+_VERDICTS = frozenset({"PASS", "FAIL", "SKIP"})
+
+
+def salvage_items(text: str) -> list[dict[str, Any]]:
+    """Item-shaped objects recovered from a document that would not parse whole.
+
+    The rubric template asks for
+    ``{"items": [{"label": ..., "verdict": "PASS|FAIL|SKIP", "note": ...}]}``,
+    so the item schema is learned from the template, not guessed from prose:
+    an object counts only with a string ``label`` and a ``verdict`` from the
+    template's three values. Nothing else is admitted — a sentence containing
+    the word PASS is not an item, and inventing one would manufacture a score
+    out of an apology.
+
+    Duplicate labels are kept once (first wins): a truncated document commonly
+    repeats the last item as it is cut, and counting it twice would inflate the
+    score by exactly the amount the truncation destroyed.
+    """
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    decoder = json.JSONDecoder()
+    index = 0
+    while True:
+        start = text.find("{", index)
+        if start < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except ValueError:
+            index = start + 1
+            continue
+        index = end
+        if not isinstance(obj, dict):
+            continue
+        label = obj.get("label")
+        verdict = obj.get("verdict")
+        if not isinstance(label, str) or not isinstance(verdict, str):
+            continue
+        verdict = verdict.strip().upper()
+        if verdict not in _VERDICTS:
+            continue
+        key = label.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        item: dict[str, Any] = {"label": key, "verdict": verdict}
+        note = obj.get("note")
+        if isinstance(note, str) and note:
+            item["note"] = note
+        found.append(item)
+    return found
+
+
 def build_parse_error_payload(
     diag: str = "",
     log_path: Optional[str] = None,
+    salvaged: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Mirror bash jq -n at lines 187-191.
+    """The payload for a rubric that did NOT parse as one document.
 
-    When ``log_path`` is provided, the payload includes
-    ``parse_error_diagnostic`` (last 800 chars of the model output)
-    and ``parse_error_log_hint`` ("inspect last 200 lines of <path>")
-    so the operator can diagnose why all 4 extraction strategies
-    missed. When ``log_path`` is None, the diagnostic fields are
-    omitted (mirrors the dispatch-failure branch at lines 323-325
-    which only emits ``parse_error_diagnostic``).
+    ``parse_error: true`` means THE DOCUMENT failed to parse as one object. It
+    does **not** mean "the score is meaningless". The discriminator is
+    **score present ⇔ salvaged**:
+
+    - salvaged: ``score`` present (count of PASS among the recovered items),
+      ``salvaged_items: true``, the recovered ``items``, ``items_total`` and
+      ``items_salvaged`` so the partiality is visible, plus the bounded raw
+      tail. Never scaled to look complete.
+    - nothing salvaged: ``score`` ABSENT (it used to be ``-1``, a sentinel
+      consumers had to know about), ``items: []``, the bounded raw tail.
+
+    Both carry ``parse_error: true`` so ``trace_store`` keeps excluding them
+    from reward: the salvaged score is recorded evidence, the flag is the
+    caveat.
+
+    ``log_path`` adds the operator hint (mirrors the bash branch that only
+    emits ``parse_error_diagnostic`` when there is no log to point at).
     """
+    items = list(salvaged or [])
     payload: dict[str, Any] = {
         "pass": False,
-        "score": -1,
         "parse_error": True,
-        "items": [],
+        "items": items,
     }
+    if items:
+        payload["score"] = sum(1 for item in items if item.get("verdict") == "PASS")
+        payload["salvaged_items"] = True
+        payload["items_salvaged"] = len(items)
+        payload["items_total"] = None  # unknown: the document never parsed
     if log_path is not None:
         payload["parse_error_diagnostic"] = diag
         payload["parse_error_log_hint"] = f"inspect last 200 lines of {log_path}"

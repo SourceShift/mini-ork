@@ -517,3 +517,45 @@ def test_trace_write_ignores_lane_from_another_node(tmp_path, monkeypatch):
         "status": "success", "agent_version_id": "deepseek-v4-flash",
     }, db=db)
     assert trace_store.trace_get("lane-gated", db=db)["agent_version_id"] == "deepseek-v4-flash"
+
+
+# ── R3/R4: a parse-error rubric stays out of reward, in BOTH shapes ─────────
+#
+# The rubric now has two parse-error shapes and only one of them carries a
+# score. `grade_run_reward` must refuse both: a salvaged score is recorded
+# evidence, `parse_error` is the caveat. And the no-score shape must be a clean
+# no-op rather than a crash.
+
+
+def _grade(db, rd, payload):
+    """One unstamped trace plus the rubric — the shape grade_run_reward fills."""
+    rd.mkdir(exist_ok=True)
+    (rd / "rubric.json").write_text(json.dumps(payload))
+    trace_store.trace_write(
+        {"trace_id": f"pe-{rd.name}", "run_id": "pe-run", "task_class": "code-fix",
+         "status": "success", "reward_anchor": 0.5,
+         "reward_direction": "higher_is_better"},
+        db=db)
+    return trace_store.grade_run_reward(str(rd), "pe-run", db=db)
+
+
+def test_r3_salvaged_parse_error_is_excluded_from_reward(db, tmp_path):
+    stamped = _grade(db, tmp_path / "r3", {
+        "pass": False, "parse_error": True, "score": 2,
+        "salvaged_items": True, "items_salvaged": 2, "items": [],
+    })
+    assert stamped == 0, "a salvaged partial score must not become reward"
+
+
+def test_r4_absent_score_is_a_clean_no_op(db, tmp_path):
+    stamped = _grade(db, tmp_path / "r4", {
+        "pass": False, "parse_error": True, "items": [],
+        "parse_error_diagnostic": "no rubric at all",
+    })
+    assert stamped == 0
+
+
+def test_r4_a_real_score_still_stamps(db, tmp_path):
+    """The control that proves the exclusion is about parse_error, not scores."""
+    stamped = _grade(db, tmp_path / "r4b", {"pass": True, "score": 6})
+    assert stamped >= 1
