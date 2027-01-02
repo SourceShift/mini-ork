@@ -27,6 +27,7 @@ enforced.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from collections.abc import Iterable, Mapping
@@ -107,6 +108,55 @@ def lane_family(lane: str) -> str:
     return model_family(lane_model(lane))
 
 
+def served_lanes_from_sidecars(run_dir: str, nodes) -> dict[str, dict]:
+    """``node -> {"lane", "family"}`` from ``<run_dir>/.lane-<node>.json``.
+
+    The harness writes one sidecar per dispatched node naming the lane that
+    actually served it. A markdown-only judge has its lane *only* there — it
+    stamps nothing into its artifact — so a panel verifier that reads only
+    ``llm_calls`` or artifact stamps sees nothing for that judge and silently
+    skips it. That is the gap this fills.
+
+    ``foreign_models`` wins for the family. A lane labelled ``opus`` that a
+    provider's own receipt says was answered by a DeepSeek model is not the
+    Anthropic family, and calling it Anthropic would manufacture the
+    heterogeneity the panel is meant to prove.
+
+    Non-recursive (a run dir is flat) and never raises: missing or unreadable
+    sidecars simply do not appear, and absence stays "unknown" rather than
+    becoming a fabricated lane.
+    """
+    found: dict[str, dict] = {}
+    if not run_dir:
+        return found
+    for node in nodes or ():
+        name = str(node)
+        if not name:
+            continue
+        path = os.path.join(run_dir, f".lane-{name}.json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        served = record.get("served")
+        if not served:
+            continue
+        foreign = record.get("foreign_models")
+        if isinstance(foreign, str):
+            foreign = [foreign]
+        model = ""
+        if isinstance(foreign, list) and foreign:
+            model = str(foreign[0])
+        found[name] = {
+            "lane": str(served),
+            "family": model_family(model) if model else lane_family(str(served)),
+        }
+    return found
+
+
 def default_db_path() -> str:
     """The state DB the check reads when no ``db=`` is given.
 
@@ -161,6 +211,7 @@ def check_panel(
     *,
     db: str | None = None,
     expect: Mapping[str, Iterable[str]] | None = None,
+    sidecar_lanes: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Grade the family diversity of the panel that served ``run_id``.
 
@@ -179,6 +230,17 @@ def check_panel(
     ``skipped``   a reason string — and ``ok=True`` with no problems — when the
                   DB, the table, or every row for the run is missing.
 
+    ``sidecar_lanes``
+                  optional alias → ``{"lane", "family"}`` map (see
+                  :func:`served_lanes_from_sidecars`). It fills ONLY an alias
+                  the ledger says nothing about at all — a markdown-only judge
+                  whose lane exists only in ``.lane-<node>.json``. The LEDGER
+                  WINS: a sidecar never overwrites or merges into lanes that
+                  came from ``llm_calls``, and when neither source knows an
+                  alias the behaviour is exactly what it was before this
+                  parameter existed (``no_calls:<alias>``). ``None`` is
+                  byte-identical to the old signature.
+
     Reads ``llm_calls`` read-only for ``run_id`` and the given actor aliases.
     """
     aliases = [str(alias) for alias in (aliases or [])]
@@ -189,16 +251,44 @@ def check_panel(
         "families": {},
         "skipped": None,
     }
-    rows, skipped = _fetch(db or default_db_path(), run_id, aliases)
+    resolved_db = db or default_db_path()
+    rows, skipped = _fetch(resolved_db, run_id, aliases)
     if rows is None:
-        outcome["skipped"] = skipped
-        return outcome
+        # An ABSENT database is not "no rows for this run": the ledger is
+        # unreadable, and a sidecar must not stand in for it. Only a readable
+        # store with no rows for this run can be answered from sidecars.
+        # A run with no ledger rows at all is normally unknowable. If the
+        # sidecars cover every alias, they ARE the evidence — skipping here
+        # would defeat the feature for the exact case it exists for (a run of
+        # markdown-only judges that logged no llm_calls). With no coverage the
+        # skip is unchanged.
+        covered = {
+            str(alias)
+            for alias, info in (sidecar_lanes or {}).items()
+            if isinstance(info, Mapping) and info.get("lane")
+        }
+        if not covered or not os.path.exists(resolved_db):
+            outcome["skipped"] = skipped
+            return outcome
+        rows = []
 
     served: dict[str, set[str]] = {}
     failed: dict[str, set[str]] = {}
     for actor, model, status in rows:
         bucket = served if str(status) == "success" else failed
         bucket.setdefault(str(actor), set()).add(str(model))
+
+    # A judge that stamped nothing into its artifact has its lane only in the
+    # per-node sidecar. Fill those aliases the ledger cannot speak for — and
+    # only those, so a real ledger row always beats a sidecar.
+    if sidecar_lanes:
+        for alias, info in sidecar_lanes.items():
+            alias = str(alias)
+            if alias not in aliases or alias in served or alias in failed:
+                continue
+            lane = info.get("lane") if isinstance(info, Mapping) else None
+            if lane:
+                served[alias] = {str(lane)}
 
     problems: list[str] = []
     for alias in aliases:

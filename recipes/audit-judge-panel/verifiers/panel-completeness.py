@@ -295,7 +295,19 @@ else:
 # pins of one Anthropic family, and the lane-alias overlay can point both at
 # the same gateway. See mini_ork/verify/panel_heterogeneity.py.
 _run_id = os.environ.get("MINI_ORK_RUN_ID") or os.path.basename(RUN_DIR.rstrip("/"))
-_panel = panel_heterogeneity.check_panel(_run_id, JUDGE_ALIASES)
+# A markdown-only judge stamps nothing into its artifact, so its served lane
+# exists only in <run_dir>/.lane-<node>.json. Offer those to the panel gate for
+# aliases the ledger has no row for; the ledger always wins where it has one.
+_sidecar_lanes = panel_heterogeneity.served_lanes_from_sidecars(
+    RUN_DIR, [entry[1] for entry in LANES])
+_panel = panel_heterogeneity.check_panel(
+    _run_id, JUDGE_ALIASES,
+    sidecar_lanes={
+        alias: _sidecar_lanes[entry[1]]
+        for entry, alias in zip(LANES, JUDGE_ALIASES)
+        if entry[1] in _sidecar_lanes
+    },
+)
 if _panel["skipped"]:
     ev.write(f"served_models: skipped ({_panel['skipped']})\n")
 else:

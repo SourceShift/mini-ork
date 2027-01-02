@@ -358,7 +358,19 @@ def check_served_models(fail, ev) -> dict | None:
     skipped) so the verdict JSON can report the per-judge lanes."""
     run_id = os.environ.get("MINI_ORK_RUN_ID") or os.path.basename(RUN_DIR.rstrip("/"))
     aliases = [alias for _l, _n, alias in LANES]
-    result = panel_heterogeneity.check_panel(run_id, aliases, expect=_expected_models())
+    # A markdown-only judge stamps nothing into its artifact, so its served lane
+    # exists only in <run_dir>/.lane-<node>.json. Offer those for aliases the
+    # ledger has no row for; the ledger always wins where it has one.
+    _sidecar = panel_heterogeneity.served_lanes_from_sidecars(
+        RUN_DIR, [node for _lane, node, _alias in LANES])
+    result = panel_heterogeneity.check_panel(
+        run_id, aliases, expect=_expected_models(),
+        sidecar_lanes={
+            alias: _sidecar[node]
+            for _lane, node, alias in LANES
+            if node in _sidecar
+        },
+    )
     if result["skipped"]:
         ev.write(f"served_models: skipped ({result['skipped']})\n")
         return None
