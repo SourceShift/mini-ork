@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -288,7 +289,14 @@ def test_keep_judge_reports_discard_synthesis(tmp_path, monkeypatch, capsys):
     assert "unhandled rollback_strategy" not in err
     for name in judge_reports:
         assert (run_dir / name).is_file(), f"judge report {name!r} must be kept"
-    assert not (run_dir / synthesis).exists(), f"synthesis {synthesis!r} must be removed"
+    # The synthesis is no longer deleted: it is renamed beside itself so the
+    # rejected document survives as evidence. See
+    # tests/unit/test_synthesis_rejected_keep_py.py for the full contract.
+    stem, suffix = os.path.splitext(synthesis)
+    rejected = run_dir / f"{stem}.rejected{suffix}"
+    assert not (run_dir / synthesis).exists(), f"synthesis {synthesis!r} must leave its name"
+    assert rejected.is_file(), f"synthesis {synthesis!r} must be kept as {rejected.name!r}"
+    assert rejected.read_text(encoding="utf-8") == f"# {synthesis}\n"
 
 
 # ── RB-47: wave aggregator verdict ─────────────────────────────────────────

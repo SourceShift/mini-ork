@@ -3274,6 +3274,23 @@ def _rollback_strategy(workflow_path: str) -> str:
         return ""
 
 
+def _rejected_sibling(target: str) -> str:
+    """``<stem>.rejected<suffix>``, with a deterministic ``-2``, ``-3`` on collision.
+
+    ``synthesis.md`` becomes ``synthesis.rejected.md``; a second rejection in the
+    same run dir becomes ``synthesis.rejected-2.md`` and leaves the first alone.
+    Deterministic so a replayed rollback lands on the same names instead of
+    spraying timestamps through the run directory.
+    """
+    stem, suffix = os.path.splitext(target)
+    candidate = f"{stem}.rejected{suffix}"
+    n = 2
+    while os.path.exists(candidate):
+        candidate = f"{stem}.rejected-{n}{suffix}"
+        n += 1
+    return candidate
+
+
 def _rollback_artifact_contract(ctx: NodeDispatch) -> dict:
     """The artifact contract a file-manipulating rollback strategy reads (RB-46).
 
@@ -3930,8 +3947,10 @@ def _handle_rollback(ctx: NodeDispatch):
               file=sys.stderr, flush=True)
     elif strategy == "keep_judge_reports_discard_synthesis":
         # Declared by recipes/audit-judge-panel/workflow.yaml (and its -3l/-4l
-        # siblings): the judge reports are human evidence and stay, while the
-        # synthesis they feed is discarded when verification fails. Read the
+        # siblings): the judge reports are human evidence and stay, and the
+        # synthesis they feed is moved aside to `<stem>.rejected<suffix>` when
+        # verification fails — kept as evidence, under a name no later step will
+        # mistake for the live artifact. Read the
         # names from the recipe's artifact contract rather than guessing —
         # ``outputs`` lists the run-local reports, ``source_artifact`` names the
         # synthesis. Previously unimplemented and reported as
@@ -3941,25 +3960,31 @@ def _handle_rollback(ctx: NodeDispatch):
                    if str(name).strip()]
         synthesis = str(contract.get("source_artifact") or "").strip() or "synthesis.md"
         judge_reports = [name for name in outputs if name != synthesis]
-        removed = False
+        kept_as = ""
         if run_dir:
             target = os.path.abspath(os.path.join(run_dir, synthesis))
             base = os.path.abspath(run_dir)
             if os.path.commonpath([base, target]) == base:
                 try:
-                    os.remove(target)
-                    removed = True
+                    kept_as = _rejected_sibling(target)
+                    # RENAME, never unlink: the rejected synthesis is the exact
+                    # document a reviewer needs to see what the panel produced
+                    # and why it failed. It stays in the run dir under a name no
+                    # later step will mistake for the live artifact.
+                    os.replace(target, kept_as)
                 except FileNotFoundError:
-                    pass
+                    kept_as = ""
                 except OSError as exc:
-                    print(f"  [warn] rollback: could not discard synthesis {synthesis!r}: {exc}",
+                    kept_as = ""
+                    print(f"  [warn] rollback: could not preserve synthesis {synthesis!r}: {exc}",
                           file=sys.stderr, flush=True)
             else:
                 print(f"  [warn] rollback: synthesis {synthesis!r} escapes the run dir — not removed",
                       file=sys.stderr, flush=True)
         print(f"  [ok] rollback: strategy {strategy} — kept {len(judge_reports)} judge report(s); "
-              f"discarded synthesis {synthesis!r}"
-              + ("" if removed else " (already absent)"), file=sys.stderr, flush=True)
+              + (f"synthesis {synthesis!r} kept as {os.path.basename(kept_as)!r}"
+                 if kept_as else f"synthesis {synthesis!r} (already absent)"),
+              file=sys.stderr, flush=True)
     elif strategy:
         print(f"  [warn] rollback: unhandled rollback_strategy {strategy!r} — "
               "no working-tree compensation applied", file=sys.stderr, flush=True)
