@@ -1,10 +1,19 @@
 # framework-edit runs branch from the primary's stale HEAD, not origin/main
 
-Status: **open**
+Status: **partly fixed** — section 1 fixed by `92aa9918` + `8141529e` (2027-01-02);
+section 2 (engine-root hunk) still open.
 Opened: 2026-11-25
 Found by: landing `run-1795604701-80144` (memory backend seam S1) by hand
 
 ## 1. A run's workspace base is the primary checkout's HEAD
+
+**Fixed 2027-01-02.** `workspaces.create` now resolves `refs/remotes/origin/main` and adopts
+it when HEAD is an ancestor (ahead keeps HEAD, so local commits are never dropped); there is
+no fetch inside `create()`. The chosen base and its source are recorded (`base_source`), and
+`MO_STALE_BASE` (`warn` default | `refuse` | `allow`; unknown value is a loud error) reports
+or refuses a behind checkout at launch. Regression coverage: `tests/unit/test_workspaces.py`
+T1-T4 and `tests/unit/test_stale_base_policy_py.py`. Commits: `92aa9918` (base selection),
+`8141529e` (policy). The paragraph below is the original report, kept for context.
 
 `workspaces.create` branches from whatever the launching clone has checked out.
 The primary here was 48 behind `origin/main`, so the S1 run branched from
