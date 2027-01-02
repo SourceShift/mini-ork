@@ -280,13 +280,31 @@ def test_ws_load_returns_none_for_missing_record(tmp_path):
     home = _init_home(tmp_path)
     assert ws_mod.load(home, "never-existed") is None
 
-def test_merge_uses_the_repos_identity_and_refuses_a_non_ff_merge_over_local_edits(tmp_path):
+def test_merge_uses_the_repos_identity_and_refuses_a_non_ff_merge_over_local_edits(
+    tmp_path, monkeypatch
+):
     """Leftover changes are committed as the user (repo identity), and a merge
     that needs a merge commit is refused while the project has uncommitted
     edits to tracked files — a conflicted merge could not restore them."""
     import subprocess
 
     from mini_ork import workspaces as w
+
+    # This test is about the REPO's configured identity, so an ambient one must
+    # not leak in. The merge driver now requires GIT_AUTHOR_*/GIT_COMMITTER_* to
+    # be exported for the whole `make worktree-merge` command; inherited by this
+    # test, those override `git config user.email` and the commit comes out as
+    # the operator instead of the fixture's `ada@example.com`. Same env-leak
+    # class as a verifier inheriting the run's directories: the assertion is
+    # about the repo, so the environment is cleared rather than the assertion
+    # relaxed.
+    for _var in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ):
+        monkeypatch.delenv(_var, raising=False)
 
     proj = tmp_path / "proj"
     proj.mkdir()
