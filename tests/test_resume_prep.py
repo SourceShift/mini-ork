@@ -110,3 +110,67 @@ def test_prepare_resume_turn_empty_when_no_session(db_path, claude_home, tmp_pat
     _seed_node(db_path, "r1", "impl", "", "")
     assert rpre.prepare_node_resume(db_path, "r1", "impl", run_dir=str(run_dir),
                                     model="minimax", cwd=FAKE_CWD) == ""
+
+
+# ── a discarded artifact means the conversation must not be reused ──────────
+#
+# `keep_judge_reports_discard_synthesis` now keeps the rejected synthesis as
+# `<stem>.rejected<suffix>` in the run dir (M2-2a). A synthesis that was
+# discarded for failing verification describes a world that no longer exists:
+# resuming the provider session would re-enter the same conclusion with the
+# contradiction silently repaired. These pin "start clean" instead.
+
+
+def _seed_runnable_node(db_path, tmp_path):
+    run_dir = tmp_path / "run"
+    (run_dir / "sessions").mkdir(parents=True)
+    (run_dir / "sessions" / "sess-77.jsonl").write_text('{"turn":9}\n')
+    _seed_node(db_path, "r1", "critic", "sess-77", "sessions/sess-77.jsonl")
+    return run_dir
+
+
+def test_r1_node_resume_refuses_when_an_artifact_was_discarded(db_path, claude_home, tmp_path):
+    run_dir = _seed_runnable_node(db_path, tmp_path)
+    (run_dir / "synthesis.rejected.md").write_text("rejected\n")
+
+    sid = rpre.prepare_node_resume(db_path, "r1", "critic", run_dir=str(run_dir),
+                                   model="minimax", cwd=FAKE_CWD)
+    assert sid == "", "a discarded artifact must force a cold start"
+
+
+def test_r2_control_no_artifact_still_resumes(db_path, claude_home, tmp_path):
+    run_dir = _seed_runnable_node(db_path, tmp_path)
+    sid = rpre.prepare_node_resume(db_path, "r1", "critic", run_dir=str(run_dir),
+                                   model="minimax", cwd=FAKE_CWD)
+    assert sid == "sess-77"
+
+
+def test_r3_round_resume_refuses_when_an_artifact_was_discarded(db_path, claude_home, tmp_path):
+    run_dir = _seed_runnable_node(db_path, tmp_path)
+    (run_dir / ".sessions").mkdir()
+    (run_dir / ".sessions" / "critic.session").write_text("sess-77", encoding="utf-8")
+    # make the transcript live so the round resume WOULD succeed on old code
+    assert rpre.prepare_node_resume(db_path, "r1", "critic", run_dir=str(run_dir),
+                                    model="minimax", cwd=FAKE_CWD) == "sess-77"
+    assert rpre.prepare_round_resume(str(run_dir), "critic", cwd=FAKE_CWD) == "sess-77"
+
+    (run_dir / "synthesis.rejected.md").write_text("rejected\n")
+    assert rpre.prepare_round_resume(str(run_dir), "critic", cwd=FAKE_CWD) == ""
+
+
+def test_r4_an_unrelated_file_is_not_a_discarded_artifact(db_path, claude_home, tmp_path):
+    """"notes.txt" is not a rejection; the guard must not fire on it."""
+    run_dir = _seed_runnable_node(db_path, tmp_path)
+    (run_dir / "notes.txt").write_text("just notes\n")
+    assert rpre.prepare_node_resume(db_path, "r1", "critic", run_dir=str(run_dir),
+                                    model="minimax", cwd=FAKE_CWD) == "sess-77"
+
+
+def test_r5_rejected_file_in_another_directory_does_not_count(db_path, claude_home, tmp_path):
+    run_dir = _seed_runnable_node(db_path, tmp_path)
+    elsewhere = tmp_path / "other"
+    (elsewhere / "nested").mkdir(parents=True)
+    (elsewhere / "synthesis.rejected.md").write_text("x\n")
+    (elsewhere / "nested" / "deep.rejected.md").write_text("x\n")
+    assert rpre.prepare_node_resume(db_path, "r1", "critic", run_dir=str(run_dir),
+                                    model="minimax", cwd=FAKE_CWD) == "sess-77"

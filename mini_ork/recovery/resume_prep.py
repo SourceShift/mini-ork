@@ -83,6 +83,27 @@ def node_session_ref(db: str, run_id: str, node_id: str) -> tuple[str, str]:
     return (session_id, session_ref)
 
 
+def _artifact_discarded(run_dir: str) -> bool:
+    """Whether a rollback left a discarded artifact in this run dir.
+
+    A rejected synthesis is kept as ``<stem>.rejected<suffix>`` (M2-2a). That
+    document argued a conclusion the run then rejected, so the conversation
+    which produced it describes a world that no longer exists — resuming it
+    would re-enter the same conclusion with the contradiction quietly repaired.
+
+    Non-recursive on purpose: a run dir is flat, and matching deeper would let
+    an unrelated file in a nested scratch directory force cold starts. Never
+    raises — a resume decision must not become the thing that fails.
+    """
+    if not run_dir:
+        return False
+    try:
+        names = os.listdir(run_dir)
+    except Exception:  # noqa: BLE001 — an unreadable run dir means "not discarded"
+        return False
+    return any(".rejected." in name for name in names)
+
+
 def prepare_node_resume(
     db: str,
     run_id: str,
@@ -112,6 +133,10 @@ def prepare_node_resume(
     # safe (a non-claude command is left unchanged).
     norm = (model or "").split("_")[0]
     if norm in {"codex", "gemini"}:
+        return ""
+    if _artifact_discarded(run_dir):
+        _log(f"prepare_node_resume: {run_id}/{node_id}: run dir carries a "
+             "discarded artifact — starting clean instead of resuming")
         return ""
     session_id, session_ref = node_session_ref(db, run_id, node_id)
     if not session_id:
@@ -156,6 +181,10 @@ def prepare_round_resume(
     if (model or "").split("_")[0] in {"codex", "gemini"}:
         return ""
     if not run_dir or not node_id:
+        return ""
+    if _artifact_discarded(run_dir):
+        _log(f"prepare_round_resume: {node_id}: run dir carries a discarded "
+             "artifact — starting the round clean instead of resuming")
         return ""
     try:
         session_id = open(
