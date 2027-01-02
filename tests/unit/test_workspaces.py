@@ -575,3 +575,83 @@ def test_changed_paths_and_base_text(tmp_path: Path) -> None:
     assert ws_mod.changed_paths(ws) == [("M", "README.md"), ("A", "fresh.md"), ("D", "gone.txt")]
     assert ws_mod.base_text(ws, "README.md") == "hi\n"
     assert ws_mod.base_text(ws, "fresh.md") is None
+
+
+# ── base resolution: origin/main wins only when the checkout is behind ───────
+#
+# A run started from a checkout that was 48 commits behind origin/main branched
+# from the stale HEAD, re-created an already-merged doc as new, and produced a
+# diff that could not apply (run-1795604701-80144). These pin the rule: use
+# origin/main when HEAD is behind or equal, otherwise keep HEAD so local commits
+# are never dropped.
+
+
+def _commit_elsewhere(project: Path, branch: str, filename: str) -> str:
+    """Commit a new file on *branch* and return its sha, leaving HEAD untouched."""
+    assert _git(["checkout", "-q", "-b", branch], project).returncode == 0
+    (project / filename).write_text("x\n", encoding="utf-8")
+    assert _git(["add", filename], project).returncode == 0
+    assert _git(["commit", "-q", "-m", f"commit {filename}"], project).returncode == 0
+    sha = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    assert _git(["checkout", "-q", "main"], project).returncode == 0
+    return sha
+
+
+def test_t1_behind_uses_origin_main(tmp_path: Path) -> None:
+    """T1 (the bug): a checkout behind origin/main must base on origin/main."""
+    project = _init_repo(tmp_path)
+    home = _init_home(tmp_path)
+    c0 = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    c1 = _commit_elsewhere(project, "upstream", "next.md")
+    assert _git(["update-ref", "refs/remotes/origin/main", c1], project).returncode == 0
+    assert _git(["rev-parse", "HEAD"], project).stdout.strip() == c0
+
+    ws = ws_mod.create(project, home, "run-behind")
+    assert ws.base_sha == c1, "base must be origin/main, not the stale HEAD"
+    assert ws.base_source == "origin/main"
+
+
+def test_t2_no_origin_ref_falls_back_to_head(tmp_path: Path) -> None:
+    """T2 (offline): no origin/main ref, so HEAD is the only base. No network."""
+    project = _init_repo(tmp_path)
+    home = _init_home(tmp_path)
+    head = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    assert _git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"],
+                project).returncode != 0
+
+    ws = ws_mod.create(project, home, "run-offline")
+    assert ws.base_sha == head
+    assert ws.base_source == "HEAD"
+
+
+def test_t3_local_commits_ahead_keep_head(tmp_path: Path) -> None:
+    """T3 (local commits are sacred): ahead of origin/main must keep HEAD.
+
+    A naive "always use origin/main" fix passes T1 and fails here.
+    """
+    project = _init_repo(tmp_path)
+    home = _init_home(tmp_path)
+    c0 = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    (project / "local.md").write_text("local work\n", encoding="utf-8")
+    assert _git(["add", "local.md"], project).returncode == 0
+    assert _git(["commit", "-q", "-m", "local only"], project).returncode == 0
+    c2 = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    assert _git(["update-ref", "refs/remotes/origin/main", c0], project).returncode == 0
+
+    ws = ws_mod.create(project, home, "run-ahead")
+    assert ws.base_sha == c2, "local commit must not be dropped for a stale origin/main"
+    assert ws.base_source == "HEAD"
+
+
+def test_t4_detached_head_behind_uses_origin_main(tmp_path: Path) -> None:
+    """T4: a detached HEAD behind origin/main still bases on origin/main."""
+    project = _init_repo(tmp_path)
+    home = _init_home(tmp_path)
+    c0 = _git(["rev-parse", "HEAD"], project).stdout.strip()
+    c1 = _commit_elsewhere(project, "upstream", "next.md")
+    assert _git(["update-ref", "refs/remotes/origin/main", c1], project).returncode == 0
+    assert _git(["checkout", "-q", "--detach", c0], project).returncode == 0
+
+    ws = ws_mod.create(project, home, "run-detached")
+    assert ws.base_sha == c1
+    assert ws.base_source == "origin/main"

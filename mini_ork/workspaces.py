@@ -45,6 +45,12 @@ class Workspace:
     base_branch: str
     base_sha: str
     project: Path
+    #: Where ``base_sha`` came from: ``"origin/main"`` when the launching
+    #: checkout was behind (or equal to) the remote-tracking ref, ``"HEAD"``
+    #: otherwise. Defaults to ``"HEAD"`` so records written before this field
+    #: existed still load and still describe themselves truthfully — those runs
+    #: really did branch from HEAD.
+    base_source: str = "HEAD"
     #: ``True`` when the workspace adopted an existing linked worktree
     #: (``adopt``) instead of minting a new one (``create``). ``merge`` and
     #: ``discard`` branch on this — Zed owns the worktree and the branch.
@@ -300,6 +306,7 @@ def _write_record(home: Path, ws: Workspace) -> Path:
         "branch": ws.branch,
         "base_branch": ws.base_branch,
         "base_sha": ws.base_sha,
+        "base_source": ws.base_source,
         "project": str(ws.project),
         "adopted": ws.adopted,
         "clean_at_start": ws.clean_at_start,
@@ -332,8 +339,12 @@ def create(
     the record so old records with the legacy
     ``<home>/worktrees/<run_id>`` path keep working.
 
-    The base is the project's current branch (detached → the sha). If the
-    project is not a git repo (or the path does not exist on disk),
+    The base is ``origin/main`` when the project's HEAD is behind or equal to
+    it, and the project's current branch otherwise (detached → the sha); see
+    ``base_source``. Nothing here fetches, so the comparison is against the
+    remote-tracking ref as it stands — run ``git fetch`` first if you want the
+    freshest one. If the project is not a git repo (or the path does not exist
+    on disk),
     ``RuntimeError`` with git's stderr — the caller decides how to recover
     (the MCP ``start_run`` handler falls back to in-place with a ``note``).
     """
@@ -347,7 +358,31 @@ def create(
         raise RuntimeError(f"could not read HEAD: {err.strip()}")
     rc, branch_name, err = _git(["symbolic-ref", "--short", "HEAD"], project)
     base_branch = branch_name.strip() if rc == 0 else head_sha.strip()
-    base_sha = head_sha.strip()
+    head = head_sha.strip()
+    # Base on origin/main when this checkout is BEHIND it.
+    #
+    # A run started from a checkout 48 commits behind origin/main branched from
+    # that stale HEAD, re-created an already-merged doc as a brand-new file, and
+    # produced a diff that could not apply (run-1795604701-80144). Two
+    # conditions keep this safe:
+    #   * the ref must exist — an offline clone simply falls back to HEAD;
+    #   * HEAD must be an ANCESTOR of origin/main (behind or equal). When the
+    #     checkout is ahead, its local commits are the run's real starting point
+    #     and using origin/main would silently drop them.
+    # There is deliberately NO fetch here: creating a worktree must never need
+    # the network, so a stale remote-tracking ref is what we compare against.
+    # Run `git fetch` yourself if you want the freshest origin/main.
+    base_sha = head
+    base_source = "HEAD"
+    rc, origin_main, _ = _git(
+        ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], project
+    )
+    origin_main = origin_main.strip()
+    if rc == 0 and origin_main:
+        behind, _, _ = _git(["merge-base", "--is-ancestor", head, origin_main], project)
+        if behind == 0:
+            base_sha = origin_main
+            base_source = "origin/main"
     # Resolve the directory of the project's main checkout (NOT the project
     # path itself — a linked worktree passed as ``project`` should still
     # mint the new worktree under the main checkout's worktree_dir).
@@ -378,6 +413,7 @@ def create(
         branch=branch,
         base_branch=base_branch,
         base_sha=base_sha,
+        base_source=base_source,
         project=main,
         home=home,
     )
@@ -490,6 +526,8 @@ def load(home: Path, run_id: str) -> Workspace | None:
         branch=raw["branch"],
         base_branch=raw["base_branch"],
         base_sha=raw["base_sha"],
+        # Records written before base_source existed really did branch from HEAD.
+        base_source=raw.get("base_source", "HEAD"),
         project=Path(raw["project"]),
         adopted=bool(raw.get("adopted", False)),
         clean_at_start=bool(raw.get("clean_at_start", False)),
